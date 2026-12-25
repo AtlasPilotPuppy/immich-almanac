@@ -1,0 +1,71 @@
+import json
+from pathlib import Path
+
+import httpx
+import jsonschema
+import pytest
+
+from almanac.config import ConsentMode, Settings, cloud_allowed
+from almanac.models import ModelSpec, Request, RequestRejected
+from almanac.models.fireworks import Fireworks
+from almanac.source.paths import map_path
+
+ROOT = Path(__file__).resolve().parents[2]
+MODEL = ModelSpec("m", 1.0, 2.0, 100)
+REQ = Request("t1", "hi", {"type": "object"}, images=(b"x",))
+
+
+def test_example_settings_load():
+    s = Settings.load(ROOT / "deploy" / "almanac.example.toml")
+    assert s.consent_mode is ConsentMode.OPT_IN and s.date_floor.year == 2022
+
+
+def test_unknown_setting_is_an_error(tmp_path):
+    (tmp_path / "s.toml").write_text("budget = 5\n")
+    with pytest.raises(ValueError):
+        Settings.load(tmp_path / "s.toml")
+
+
+@pytest.mark.parametrize("mode,choice,allowed", [
+    (ConsentMode.OPT_IN, None, False), (ConsentMode.OPT_IN, True, True),
+    (ConsentMode.OPT_OUT, None, True), (ConsentMode.OPT_OUT, False, False)])
+def test_consent(mode, choice, allowed):
+    assert cloud_allowed(mode, choice) is allowed
+
+
+def test_path_mapping():
+    m = {"/usr/src/app/upload": "/immich"}
+    assert map_path("/usr/src/app/upload/thumbs/a.webp", m) == "/immich/thumbs/a.webp"
+    assert map_path("/usr/src/app/upload-other/a", m) is None
+    assert map_path("/usr/src/app/upload/../../etc/passwd", m) is None
+
+
+def test_contract_schemas_are_valid():
+    files = sorted((ROOT / "contracts" / "schemas").glob("*.json"))
+    assert len(files) == 5
+    for f in files:
+        jsonschema.Draft202012Validator.check_schema(json.loads(f.read_text()))
+
+
+def _client(handler):
+    return Fireworks("k", transport=httpx.MockTransport(handler), sleep=lambda s: None)
+
+
+def test_fireworks_retries_then_parses():
+    seen = []
+
+    def handler(request):
+        seen.append(json.loads(request.content))
+        if len(seen) == 1:
+            return httpx.Response(429, headers={"retry-after": "1"})
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}],
+                                         "usage": {"prompt_tokens": 7, "completion_tokens": 3}})
+
+    reply = _client(handler).complete(MODEL, REQ)
+    assert (reply.input_tokens, reply.output_tokens, len(seen)) == (7, 3, 2)
+    assert seen[0]["messages"][0]["content"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+
+
+def test_fireworks_client_error_is_not_billed():
+    with pytest.raises(RequestRejected):
+        _client(lambda r: httpx.Response(400)).complete(MODEL, REQ)

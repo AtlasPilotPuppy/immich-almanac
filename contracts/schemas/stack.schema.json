@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Stack",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "owner_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "asset_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "format": "uuid"
+      },
+      "minItems": 2,
+      "uniqueItems": true
+    },
+    "primary_asset_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "kind": {
+      "enum": [
+        "exact",
+        "near_exact",
+        "burst",
+        "scene"
+      ]
+    },
+    "score": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "owner_id",
+    "asset_ids",
+    "primary_asset_id",
+    "kind"
+  ]
+}

@@ -1,0 +1,37 @@
+# Disposable test environment. Internal network only: no published ports, no internet.
+name: almanac-test
+services:
+  db:
+    image: ${PG_IMAGE:-ghcr.io/immich-app/postgres:19-vectorchord1.5.0-upgrade}
+    environment:
+      POSTGRES_PASSWORD: ${TEST_DB_PASSWORD:?set by testbed.sh}
+      POSTGRES_USER: postgres
+      POSTGRES_DB: immich
+      POSTGRES_INITDB_ARGS: --data-checksums
+    volumes: [pgdata:/var/lib/postgresql/data]
+    shm_size: 1gb
+    cpus: 8
+    mem_limit: 12g
+    networks: [isolated]
+  redis:
+    image: valkey/valkey:8-alpine
+    networks: [isolated]
+  immich:
+    image: ghcr.io/immich-app/immich-server:${IMMICH_VERSION:-v4.0.0}
+    environment:
+      DB_HOSTNAME: db
+      DB_USERNAME: postgres
+      DB_PASSWORD: ${TEST_DB_PASSWORD}
+      DB_DATABASE_NAME: immich_probe
+      REDIS_HOSTNAME: redis
+    volumes: [library:/usr/src/app/upload]
+    depends_on: [db, redis]
+    cpus: 4
+    mem_limit: 4g
+    networks: [isolated]
+volumes:
+  pgdata:
+  library:
+networks:
+  isolated:
+    internal: true

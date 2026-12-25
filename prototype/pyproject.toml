@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "almanac"
+version = "0.0.1"
+license = { text = "MIT" }
+requires-python = ">=3.12"
+dependencies = ["psycopg[binary]>=3.2", "httpx>=0.27", "jsonschema>=4.22"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.setuptools.packages.find]
+include = ["almanac*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,98 @@
+"""Record of every intended or applied change and every model call."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from uuid import UUID
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+_BUDGET_LOCK = 0x616C6D62
+
+
+class BudgetExceeded(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class Change:
+    op: str
+    owner_id: UUID
+    target: dict
+    before: dict | None = None
+    after: dict | None = None
+
+
+INVERSE = {
+    "create_stack": "delete_stack",
+    "create_album": "delete_album",
+    "add_album_assets": "remove_album_assets",
+    "set_rating": "set_rating",
+    "set_visibility": "set_visibility",
+    "create_memory": "delete_memory",
+}
+
+
+class Ledger:
+    """Expects an autocommit connection."""
+
+    def __init__(self, conn: psycopg.Connection):
+        self.conn = conn
+
+    def start_run(self, stage: str, dry_run: bool) -> UUID:
+        return self.conn.execute("INSERT INTO almanac.run (stage, dry_run) VALUES (%s,%s) RETURNING id",
+                                 (stage, dry_run)).fetchone()[0]
+
+    def record(self, run_id: UUID, change: Change, status: str = "planned") -> int:
+        if change.op not in INVERSE:
+            raise ValueError(f"unknown operation {change.op}")
+        j = lambda v: None if v is None else Jsonb(v)
+        return self.conn.execute(
+            "INSERT INTO almanac.change (run_id, owner_id, op, target, before, after, status) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+            (run_id, change.owner_id, change.op, Jsonb(change.target), j(change.before),
+             j(change.after), status)).fetchone()[0]
+
+    def changes(self, run_id: UUID, status: str | None = None) -> list[Change]:
+        rows = self.conn.execute(
+            "SELECT op, owner_id, target, before, after FROM almanac.change "
+            "WHERE run_id=%s AND (%s::text IS NULL OR status=%s) ORDER BY id", (run_id, status, status))
+        return [Change(*r) for r in rows]
+
+    def undo_plan(self, run_id: UUID) -> list[Change]:
+        """Inverse of what was applied, newest first. Publishing it is the publisher's job."""
+        return [Change(INVERSE[c.op], c.owner_id, c.target, before=c.after, after=c.before)
+                for c in reversed(self.changes(run_id, "applied"))]
+
+    # --- model spend ---------------------------------------------------------
+
+    def spent(self) -> float:
+        return float(self.conn.execute(
+            "SELECT COALESCE(sum(cost_usd),0) FROM almanac.model_call").fetchone()[0])
+
+    def reserve(self, budget: float, estimate: float, *, cache_key: str, tier: str, model: str,
+                owner_ids: list[UUID]) -> int:
+        """Book the worst-case cost before calling, so parallel workers cannot overshoot."""
+        with self.conn.transaction():
+            self.conn.execute("SELECT pg_advisory_xact_lock(%s)", (_BUDGET_LOCK,))
+            if self.spent() + estimate > budget:
+                raise BudgetExceeded(f"budget {budget:.2f} USD would be exceeded")
+            return self.conn.execute(
+                "INSERT INTO almanac.model_call (cache_key, tier, model, owner_ids, status, cost_usd) "
+                "VALUES (%s,%s,%s,%s,'reserved',%s) RETURNING id",
+                (cache_key, tier, model, owner_ids, estimate)).fetchone()[0]
+
+    def settle(self, call_id: int, status: str, cost: float | None = None, response: dict | None = None,
+               input_tokens: int | None = None, output_tokens: int | None = None) -> None:
+        """cost=None keeps the reservation: use it when we cannot know whether we were billed."""
+        self.conn.execute(
+            "UPDATE almanac.model_call SET status=%s, cost_usd=COALESCE(%s, cost_usd), response=%s, "
+            "input_tokens=%s, output_tokens=%s WHERE id=%s",
+            (status, cost, None if response is None else Jsonb(response), input_tokens,
+             output_tokens, call_id))
+
+    def cached(self, cache_key: str) -> dict | None:
+        row = self.conn.execute(
+            "SELECT response FROM almanac.model_call WHERE cache_key=%s AND status='ok' "
+            "ORDER BY id DESC LIMIT 1", (cache_key,)).fetchone()
+        return row[0] if row else None

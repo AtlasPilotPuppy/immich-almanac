@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Decision",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "category": {
+      "enum": [
+        "people",
+        "pet",
+        "nature",
+        "landmark",
+        "food",
+        "object",
+        "document",
+        "screenshot",
+        "other"
+      ]
+    },
+    "is_portrait": {
+      "type": "boolean"
+    },
+    "composition": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5
+    },
+    "keep": {
+      "type": "boolean"
+    },
+    "notable": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "category",
+    "is_portrait",
+    "composition",
+    "keep",
+    "notable"
+  ]
+}

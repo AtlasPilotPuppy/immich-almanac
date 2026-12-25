@@ -1,0 +1,140 @@
+import uuid
+from datetime import date
+
+import pytest
+
+from almanac import store
+from almanac.config import Settings
+from almanac.jobs import Queue
+from almanac.ledger import BudgetExceeded, Change, Ledger
+from almanac.models import ConsentDenied, Gateway, InvalidModelOutput, ModelSpec, Reply, Request
+from almanac.publish import DryRunPublisher
+from almanac.source.db import ImmichDB, UnsupportedImmichVersion
+
+
+def test_migrations_apply_once_and_roll_back(conn):
+    assert store.migrate(conn) == []
+    assert store.rollback(conn) == "0001_init"
+    assert conn.execute("select to_regclass('almanac.job')").fetchone()[0] is None
+    assert store.migrate(conn) == ["0001_init"]
+
+
+def test_source_reads_in_pages_and_is_read_only(dsn, conn, make):
+    owner = make.user()
+    ids = [make.asset(owner) for _ in range(5)]
+    make.asset(owner, visibility="hidden")
+    src = ImmichDB(dsn)
+    assert src.require_supported_version() == "4.0.0"
+    assert [a.id for a in src.assets(owner, date(2022, 1, 1), page=2)] == ids
+    with pytest.raises(Exception, match="read-only"):
+        src.conn.execute("DELETE FROM public.asset")
+    conn.execute("INSERT INTO public.version_history (version) VALUES ('9.9.9')")
+    with pytest.raises(UnsupportedImmichVersion):
+        src.require_supported_version()
+
+
+def test_queue_is_idempotent_and_reclaims_dead_workers(conn):
+    q = Queue(conn)
+    assert q.enqueue("k", "a") is True and q.enqueue("k", "a") is False
+    first = q.claim("k", lease_seconds=0)          # worker dies holding it
+    second = q.claim("k")
+    assert second.id == first.id and second.attempts == 2
+    assert q.complete(first) is False              # the stale worker is fenced off
+    assert q.complete(second) is True and q.claim("k") is None
+
+
+def test_queue_gives_up_after_max_attempts(conn):
+    q = Queue(conn)
+    q.enqueue("k", "poison")
+    for _ in range(5):
+        assert q.claim("k", lease_seconds=0)
+    assert q.claim("k") is None
+    assert conn.execute("select state from almanac.job").fetchone()[0] == "dead"
+
+
+def _snapshot(conn):
+    return conn.execute('select a.id, a."updateId", e."updateId" from public.asset a '
+                        'join public.asset_exif e on e."assetId"=a.id order by 1').fetchall()
+
+
+def test_dry_run_protects_user_curation_and_writes_nothing(dsn, conn, make):
+    me, other = make.user(), make.user()
+    a, b, c = make.asset(me), make.asset(me), make.asset(me, rating=2)
+    theirs = make.asset(other)
+    before = _snapshot(conn)
+    ledger = Ledger(conn)
+    run = ledger.start_run("test", dry_run=True)
+    stack = lambda *i: Change("create_stack", me, {"asset_ids": [str(x) for x in i]})
+    rate = lambda i: Change("set_rating", me, {"asset_id": str(i)}, after={"rating": 4})
+    result = DryRunPublisher(ImmichDB(dsn), ledger).publish(run, [
+        stack(a, b), stack(b, c), stack(a, theirs), rate(a), rate(c), rate(theirs), rate(uuid.uuid4())])
+    assert [x.op for x in result.accepted] == ["create_stack", "set_rating"]
+    assert [reason for _, reason in result.rejected] == [
+        "already stacked in this run", "asset belongs to another user", "already rated",
+        "asset belongs to another user", "asset missing or deleted"]
+    assert _snapshot(conn) == before
+    assert conn.execute("select count(*) from public.stack").fetchone()[0] == 0
+
+
+def test_undo_plan_reverses_applied_changes_newest_first(conn):
+    ledger, me = Ledger(conn), uuid.uuid4()
+    run = ledger.start_run("test", dry_run=False)
+    ledger.record(run, Change("create_album", me, {"album_id": "x"}), status="applied")
+    ledger.record(run, Change("set_rating", me, {"asset_id": "y"}, {"rating": None}, {"rating": 4}), "applied")
+    ledger.record(run, Change("create_stack", me, {"asset_ids": []}))  # only planned: not undone
+    plan = ledger.undo_plan(run)
+    assert [c.op for c in plan] == ["set_rating", "delete_album"]
+    assert plan[0].after == {"rating": None}
+
+
+class FakeProvider:
+    def __init__(self, text='{"ok": true}'):
+        self.text, self.calls = text, 0
+
+    def complete(self, model, request):
+        self.calls += 1
+        return Reply(self.text, 1000, 100)
+
+
+MODEL = ModelSpec("m", 1.0, 1.0, 1000)
+REQ = Request("t1", "p", {"type": "object", "required": ["ok"]}, images=(b"img",))
+
+
+def _gateway(conn, provider, budget=1.0):
+    return Gateway(Settings(budget_usd=budget), conn, provider)
+
+
+def _consent(conn, owner, value):
+    conn.execute("insert into almanac.user_setting values (%s,%s) on conflict (owner_id) "
+                 "do update set cloud_consent=excluded.cloud_consent", (owner, value))
+
+
+def test_gateway_consent_cache_and_withdrawal(conn):
+    owner, provider = uuid.uuid4(), FakeProvider()
+    gw = _gateway(conn, provider)
+    with pytest.raises(ConsentDenied):
+        gw.run(MODEL, REQ, [owner])
+    with pytest.raises(ConsentDenied):
+        gw.run(MODEL, REQ, [])
+    _consent(conn, owner, True)
+    assert gw.run(MODEL, REQ, [owner]) == gw.run(MODEL, REQ, [owner]) == {"ok": True}
+    assert provider.calls == 1
+    _consent(conn, owner, False)
+    with pytest.raises(ConsentDenied):
+        gw.run(MODEL, REQ, [owner])
+    with pytest.raises(ConsentDenied):  # one refusal blocks a shared contact sheet
+        other = uuid.uuid4()
+        _consent(conn, other, True)
+        gw.run(MODEL, REQ, [other, owner])
+
+
+def test_gateway_budget_and_bad_output(conn):
+    owner = uuid.uuid4()
+    _consent(conn, owner, True)
+    provider = FakeProvider()
+    with pytest.raises(BudgetExceeded):
+        _gateway(conn, provider, budget=0.0001).run(MODEL, REQ, [owner])
+    assert provider.calls == 0
+    with pytest.raises(InvalidModelOutput):
+        _gateway(conn, FakeProvider("nonsense")).run(MODEL, REQ, [owner])
+    assert Ledger(conn).spent() == pytest.approx(0.0011)  # billed even though unusable

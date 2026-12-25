@@ -1,0 +1,7 @@
+consent_mode = "opt_in"      # or "opt_out"
+date_floor = 2022-01-01
+budget_usd = 50.0
+immich_url = "http://immich-server:2283"
+
+[path_map]
+"/usr/src/app/upload" = "/immich"

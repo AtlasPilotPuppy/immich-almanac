@@ -1,0 +1,111 @@
+"""Every model call goes through Gateway: consent, cache, budget, schema validation."""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from typing import Protocol
+from uuid import UUID
+
+import jsonschema
+import psycopg
+
+from almanac.config import Settings, cloud_allowed
+from almanac.ledger import Ledger
+
+
+class ConsentDenied(RuntimeError):
+    pass
+
+
+class InvalidModelOutput(RuntimeError):
+    pass
+
+
+class RequestRejected(RuntimeError):
+    """The provider refused the request, so nothing was billed."""
+
+
+@dataclass(frozen=True)
+class ModelSpec:
+    id: str
+    usd_per_mtok_in: float
+    usd_per_mtok_out: float
+    tokens_per_image: int  # upper estimate, for budget reservation
+
+    def cost(self, input_tokens: int, output_tokens: int) -> float:
+        return (input_tokens * self.usd_per_mtok_in + output_tokens * self.usd_per_mtok_out) / 1e6
+
+
+@dataclass(frozen=True)
+class Request:
+    tier: str
+    prompt: str
+    schema: dict
+    images: tuple[bytes, ...] = ()
+    max_tokens: int = 500
+
+
+@dataclass(frozen=True)
+class Reply:
+    text: str
+    input_tokens: int
+    output_tokens: int
+
+
+class Provider(Protocol):
+    def complete(self, model: ModelSpec, request: Request) -> Reply: ...
+
+
+def cache_key(model: ModelSpec, r: Request) -> str:
+    h = hashlib.sha256()
+    for part in (model.id, r.tier, r.prompt, json.dumps(r.schema, sort_keys=True), str(r.max_tokens)):
+        h.update(hashlib.sha256(part.encode()).digest())
+    for image in r.images:
+        h.update(hashlib.sha256(image).digest())
+    return h.hexdigest()
+
+
+class Gateway:
+    def __init__(self, settings: Settings, conn: psycopg.Connection, provider: Provider):
+        self.settings, self.conn, self.provider = settings, conn, provider
+        self.ledger = Ledger(conn)
+
+    def _require_consent(self, owner_ids: list[UUID]) -> None:
+        if not owner_ids:
+            raise ConsentDenied("a model call must name whose data it carries")
+        choices = dict(self.conn.execute(
+            "SELECT owner_id, cloud_consent FROM almanac.user_setting WHERE owner_id = ANY(%s)",
+            (owner_ids,)).fetchall())
+        for owner in owner_ids:
+            if not cloud_allowed(self.settings.consent_mode, choices.get(owner)):
+                raise ConsentDenied(f"user {owner} has not allowed cloud processing")
+
+    def run(self, model: ModelSpec, request: Request, owner_ids: list[UUID]) -> dict:
+        self._require_consent(owner_ids)  # before the cache: withdrawal applies at once
+        key = cache_key(model, request)
+        if (hit := self.ledger.cached(key)) is not None:
+            return hit
+        # ~3 characters per token over-counts English, which is the safe direction.
+        estimate_in = (len(request.prompt) + len(json.dumps(request.schema))) // 3 \
+            + model.tokens_per_image * len(request.images)
+        call = self.ledger.reserve(self.settings.budget_usd, model.cost(estimate_in, request.max_tokens),
+                                   cache_key=key, tier=request.tier, model=model.id, owner_ids=owner_ids)
+        try:
+            reply = self.provider.complete(model, request)
+        except RequestRejected:
+            self.ledger.settle(call, "failed", cost=0)
+            raise
+        except BaseException:
+            self.ledger.settle(call, "unknown")  # may have been billed: keep the reservation
+            raise
+        usage = {"cost": model.cost(reply.input_tokens, reply.output_tokens),
+                 "input_tokens": reply.input_tokens, "output_tokens": reply.output_tokens}
+        try:
+            data = json.loads(reply.text)
+            jsonschema.validate(data, request.schema)
+        except (json.JSONDecodeError, jsonschema.ValidationError) as e:
+            self.ledger.settle(call, "failed", **usage)
+            raise InvalidModelOutput(str(e).splitlines()[0]) from e
+        self.ledger.settle(call, "ok", response=data, **usage)
+        return data
