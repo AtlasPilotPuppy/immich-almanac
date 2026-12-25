@@ -2,14 +2,32 @@
 
 Agreed scope, not built yet. Each needs a full spec before its phase starts.
 
-## R1. Two-layer activities
+## R1. Dimensions
+A moment is described along separate dimensions. Mixing them in one list made people file "lake" and
+"children" as activities.
+
+| Dimension | Kind | Source |
+|---|---|---|
+| Activity | two layers, up to three | image model |
+| Scene (mountains, desert, snow, lake, city) | all that apply | image model |
+| Who and what (children, group, dog, food, scenery) | all that apply | image model; counts from faces |
+| Light and weather | all that apply, may be empty | image model |
+| Who with (family, friends, partner) | all that apply | local only: named faces and the user; never sent |
+| How much it matters | everyday, nice, special | image model as a hint, the user decides |
+| Place and time | from GPS, neighbours and dates | local, no model |
+
+All image dimensions are asked in one request, so the photos are paid for once. Each can filter
+search, albums and books ("desert trips with the dog"). Users can add options to every list except
+how much it matters. Defaults: `eval/facets.toml`.
+
+### Two-layer activities
 1. Every moment gets a **group** (snow sports, air sports, celebrations) and, when clear enough, a
    **specific activity** (backcountry skiing, resort skiing, snowboarding, snow kiting).
 2. Two steps: find the group, then choose only among that group's activities. "Cannot tell which"
    is a valid answer and keeps the group alone. A moment may have up to three activities.
 3. **Users can add to both layers** in the web UI, and rename or hide defaults for themselves. An
    admin can promote a user's addition to the whole server.
-4. Ids never change; names can. Merging two activities keeps the old id as an alias.
+4. Ids never change, in any dimension; names can. Merging two activities keeps the old id as an alias.
 5. Adding an activity rechecks only moments already in that group, newest first, within the budget
    and only for that user. The UI shows the estimated cost first. A new group rechecks moments marked
    "none of these" first.

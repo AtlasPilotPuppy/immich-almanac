@@ -28,7 +28,7 @@ EVENTS = {
 @dataclass(frozen=True)
 class Question:
     name: str
-    kind: str  # choice | score
+    kind: str  # choice | multi (all that apply) | score
     instructions: str
     options: tuple[tuple[str, str], ...] = ()  # choice: (value, description)
     levels: tuple[str, ...] = ()               # score: worst to best
@@ -164,8 +164,35 @@ def taxonomy():
     groups = tomllib.loads((Path(__file__).resolve().parents[1] / "activities.toml").read_text())
     own = FAMILY / "own.json"
     for g, added in (json.loads(own.read_text()) if own.exists() else {}).items():
+        if g.startswith("@"):  # an own option of a facet, see facets()
+            continue
         groups.setdefault(g, {"name": added["name"], "activities": {}})["activities"].update(added["activities"])
     return groups
+
+
+def facets(for_provider=False):
+    """{facet: {"name", "ask", "min", "options"}} with own options, which providers see only once approved."""
+    out = tomllib.loads((Path(__file__).resolve().parents[1] / "facets.toml").read_text())
+    own = json.loads((FAMILY / "own.json").read_text()) if (FAMILY / "own.json").exists() else {}
+    used = {(f, x) for _, label in approved("event") for f, xs in label.get("facets", {}).items()
+            for x in xs} if for_provider else set()
+    for f, v in out.items():
+        for k, text in own.get("@" + f, {"activities": {}})["activities"].items():
+            if k not in v["options"] and (not for_provider or (f, k) in used):
+                v["options"][k] = text
+    return {f: v for f, v in out.items() if not (for_provider and v.get("local"))}
+
+
+def _family_facets(tile=256, context=False):
+    """All dimensions in one request, so the images are paid for once."""
+    questions = [Question(f, "choice" if v.get("max") == 1 else "multi", v["ask"], tuple((k, d.split(" | ")[-1]) for k, d in v["options"].items()))
+                 for f, v in facets(for_provider=True).items()]
+    for m, label in approved("event"):
+        if "facets" in label:
+            yield Item(m["id"], "A contact sheet of photos taken on one occasion."
+                       + ("\n" + m["context"] if context else ""),
+                       [_shrink(FAMILY / "sheets" / f"{m['id']}.jpg", tile / 256)], questions,
+                       {"truth": label["facets"]})
 
 
 def sendable():
@@ -248,6 +275,8 @@ def family_rank_sets():
 TASKS = {f.__name__: f for f in (event, event_text, importance, importance_context, rank_sets, quality,
                                  family_importance, family_rank_sets)}
 TASKS |= {"family_flat": partial(_family_event, "flat"),
+          "family_facets": _family_facets,
+          "family_facets_context": partial(_family_facets, context=True),
           "family_group": partial(_family_event, "group"),
           "family_specific": partial(_family_event, "specific"),
           "family_group_context": partial(_family_event, "group", context=True),

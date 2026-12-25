@@ -113,11 +113,17 @@ def test_only_explicitly_approved_family_moments_are_returned(monkeypatch, tmp_p
         assert [i.id.split("/")[0] for i in tasks.TASKS[name]()] == ["yes"]
 
 
+FACETS = {"scene": ["lake", "mountains"], "subject": ["dog"], "light": [], "company": [], "matters": ["nice"]}
+
+
 def test_review_answers_default_to_not_sending():
     known = {"event:a": {"photos": []}, "best:a": {"photos": ["a_1", "a_2", "a_3", "a_4", "a_5"]}}
     assert family.clean({"key": "event:a", "send": "yes", "labels": ["home/pets"]}, known)[1] == {"send": False}
-    assert family.clean({"key": "event:a", "send": True, "labels": ["home/pets", "junk"]}, known)[1]["labels"] == ["home/pets"]
+    assert family.clean({"key": "event:a", "send": True, "labels": ["home/pets", "junk"],
+                         "facets": FACETS}, known)[1]["labels"] == ["home/pets"]
     for bad in ({"key": "event:zzz", "send": True}, {"key": "event:a", "send": True, "labels": []},
+                {"key": "event:a", "send": True, "labels": ["home/pets"], "facets": {**FACETS, "scene": []}},
+                {"key": "event:a", "send": True, "labels": ["home/pets"], "facets": {**FACETS, "matters": ["nice", "special"]}},
                 {"key": "best:a", "send": True, "best": ["a_1", "../x", "a_2", "a_3"]}):
         with pytest.raises((ValueError, KeyError)):
             family.clean(bad, known)
@@ -153,3 +159,42 @@ def test_two_layers_needs_both_answers_right():
     second = [row("a/snow", "snow/sledding", ["snow/sledding"]), row("b/snow", "snow/snowboarding", ["snow/sledding"]),
               row("c/snow", "snow/sledding", ["snow/sledding"])]
     assert report.two_layers(first, second) == {"a": 1.0, "b": 0.0, "c": 0.0}
+
+
+def test_earlier_answers_become_drafts(monkeypatch, tmp_path):
+    for module in (tasks, family):
+        monkeypatch.setattr(module, "FAMILY", tmp_path)
+    (tmp_path / "resort.json").write_text(json.dumps({"tags": {"trail/lake": {"scene": "lake"}},
+                                                      "words": {"cat": {"activity": "home/pets", "subject": "cat"}}}))
+    d = family.draft({"labels": ["other/other", "trail/lake"], "place": "Cat, lake"})
+    assert d["labels"] == ["home/pets"] and d["facets"]["scene"] == ["lake"] and d["facets"]["subject"] == ["cat"]
+
+
+def test_dimensions_are_asked_together_and_private_ones_are_not_sent(monkeypatch, tmp_path):
+    for module in (tasks, family):
+        monkeypatch.setattr(module, "FAMILY", tmp_path)
+    (tmp_path / "sheets").mkdir()
+    Image.new("RGB", (8, 6)).save(tmp_path / "sheets" / "a.jpg")
+    (tmp_path / "moments.json").write_text(json.dumps([{"id": "a", "stages": ["event"], "context": ""}]))
+    assert family.add_own({"facet": "scene", "activity": "Salt flats"}) == "@scene/salt_flats"
+    label = {"send": True, "labels": ["home/pets"], "facets": FACETS}
+    (tmp_path / "labels.json").write_text(json.dumps({"event:a": label}))
+    item, = tasks.TASKS["family_facets"]()
+    assert [q.name for q in item.questions] == ["scene", "subject", "light", "matters"]
+    assert "alt flats" not in str(item.questions)  # added, but not used in an approved answer
+    label["facets"] = {**FACETS, "scene": ["salt_flats"]}
+    (tmp_path / "labels.json").write_text(json.dumps({"event:a": label}))
+    item, = tasks.TASKS["family_facets"]()
+    assert "Salt flats" in str(item.questions)
+
+
+def test_all_that_apply_is_the_same_for_every_wire():
+    q = Question("scene", "multi", "Which?", options=(("lake", "a lake"), ("snow", "snow")))
+    item = Item("x", "", [], [q])
+    openai = {"answers": [{"type": "predicate", "name": "scene.lake", "probability": .9},
+                          {"type": "predicate", "name": "scene.snow", "probability": .1}]}
+    chat = {"choices": [{"message": {"content": '{"scene": ["lake", "lake"]}'}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+    assert len(body(arm("openai_decisions"), item)["questions"]) == 2
+    for wire, data in (("openai_decisions", openai), ("chat", chat)):
+        assert report.agreement(parse(arm(wire), item, data)[0]["scene"], ["lake"]) == 1
+    assert report.agreement({}, []) == 1 and report.agreement({"lake": 1.0}, ["snow"]) == 0

@@ -10,30 +10,34 @@ button,input,select{font:inherit;color:inherit;border:1px solid var(--b);border-
 button{cursor:pointer}button:hover{background:var(--soft)}button:disabled{opacity:.4;cursor:default}
 :focus-visible{outline:2px solid var(--a);outline-offset:1px}
 .go,button[aria-pressed=true]{background:var(--a)!important;border-color:var(--a);color:#fff}.no{border-color:#dc2626;color:#dc2626}
-#event{display:grid;grid-template-columns:minmax(0,1fr) 440px;gap:16px}
-#sheet{width:100%;max-height:calc(100vh - 150px);object-fit:contain;background:#000;border-radius:8px;position:sticky;top:12px}
-#panel{display:flex;flex-direction:column;gap:10px;height:calc(100vh - 150px)}
-#find{width:100%}#chips{display:flex;flex-wrap:wrap;gap:6px;min-height:42px;align-items:center}
+#event{display:grid;grid-template-columns:minmax(0,1fr) minmax(480px,620px);gap:16px;align-items:start}
+#left{position:sticky;top:12px}#sheet{width:100%;max-height:calc(100vh - 130px);object-fit:contain;background:#000;border-radius:8px;}
+#facets section{margin-top:7px}#panel h2{font-size:14px;margin:0 0 3px}#facets .row{display:flex;flex-wrap:wrap;gap:4px}
+#facets h2.todo::after{content:' (pick at least one)';color:#dc2626;font-weight:400}
+#panel{display:flex;flex-direction:column;gap:6px}
+#find{width:100%}#chips{display:flex;flex-wrap:wrap;gap:6px;min-height:34px;align-items:center}
 #chips button{background:var(--a);border-color:var(--a);color:#fff;padding:5px 10px}
-#list{flex:1;overflow:auto;display:flex;flex-direction:column;gap:4px;align-content:start}
-#list.two{display:grid;grid-template-columns:1fr 1fr;grid-auto-rows:min-content;gap:6px}
+#list{max-height:300px;overflow:auto;display:flex;flex-direction:column;gap:4px;align-content:start}
+#list button{padding:5px 10px}#list.two{flex-direction:row;flex-wrap:wrap;gap:4px;max-height:none}#list.two small{display:none}
+#facets button,#list.two button{font-size:14px;padding:2px 9px;border-radius:99px}
 #list button{text-align:left}#list small{opacity:.65;display:block}
 .head{display:flex;gap:8px;align-items:center;font-weight:600}
 #grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px}
 #grid button{padding:3px;aspect-ratio:1}#grid button[aria-pressed=true]{outline:4px solid var(--a)}#grid img{width:100%;height:100%;object-fit:contain}
 footer{position:sticky;bottom:0;background:Canvas;display:flex;gap:8px;padding:10px 0;flex-wrap:wrap}
 .muted{opacity:.7;font-size:14px;margin:0}pre{white-space:pre-wrap;font-size:13px;opacity:.75}
-@media(max-width:900px){#event{grid-template-columns:1fr}#sheet{position:static;max-height:45vh}#panel{height:auto}#list{max-height:none}}
+@media(max-width:900px){#event{grid-template-columns:minmax(0,1fr)}#left{position:static}#sheet{max-height:45vh}}
 </style>
 <header><h1 id="q"></h1><progress id="bar" value="0"></progress><span id="n"></span></header>
-<main id="event"><img id="sheet" alt="Contact sheet of one occasion">
+<main id="event"><div id="left"><img id="sheet" alt="Contact sheet of one occasion"><p class="muted" id="again" hidden>You labelled this one before the new questions existed. Your earlier words are sorted in on the right: please check and complete them.</p></div>
  <section id="panel">
-  <input id="find" type="search" autocomplete="off" placeholder="Search activities, for example kiting">
-  <div id="chips"></div><div class="head" id="head"></div><div id="list"></div>
+  <input id="find" type="search" autocomplete="off" placeholder="Search everything: kiting, desert, dog, sunset">
+  <h2>Activity</h2><div id="chips"></div><div class="head" id="head"></div><div id="list"></div>
   <form id="add" hidden><p class="muted">Add an activity that is missing. If you use it on a photo set you allow sending, its name also goes to OpenAI and Fireworks, as an answer option for every set.</p>
    <p><input id="addName" maxlength="60" placeholder="Activity" required style="width:100%"></p>
    <p><select id="addGroup" style="width:100%"></select></p><p id="newRow" hidden><input id="addNew" maxlength="60" placeholder="Name of the new group" style="width:100%"></p>
    <button class="go">Add and select</button> <button type="button" id="addNo">Cancel</button></form>
+  <div id="facets"></div>
   <input id="place" placeholder="Optional: name of the monument or place" maxlength="100">
  </section></main>
 <main id="grid" hidden></main>
@@ -42,18 +46,23 @@ footer{position:sticky;bottom:0;background:Canvas;display:flex;gap:8px;padding:1
 <details><summary>Text that would be sent with it</summary><pre id="ctx"></pre></details>
 <script>
 const $=i=>document.getElementById(i),el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e};
-let S,Q,i=0,sel=new Set(),open=null,recent=[];
-const text=k=>{const [g,a]=k.split('/'),G=S.groups[g];return a?G.activities[a]:G.name+' (not sure which)'};
+let S,Q,i=0,sel=new Set(),tick={},open=null,recent=[];
+const text=k=>{const [g,a]=k.split('/');if(g[0]==='@')return S.facets[g.slice(1)].options[a].split(' | ')[0];const G=S.groups[g];return a?G.activities[a]:G.name+' (not sure which)'};
 const best=()=>Q[i].s==='best';
-const check=()=>$('ok').disabled=best()?sel.size!==4:!sel.size;
-function context(){const own=[...sel].filter(k=>!best()&&S.own.includes(k)).map(text);
-  $('ctx').textContent=best()?'(nothing)':Q[i].m.context+(own.length?'\nYour own activity names, sent as answer options: '+own.join(', '):'')}
+const lacking=()=>Object.entries(S.facets).filter(([f,v])=>tick[f].size<v.min);
+const check=()=>$('ok').disabled=best()?sel.size!==4:!sel.size||lacking().length>0;
+function context(){const own=best()?[]:[...sel,...Object.entries(tick).filter(([f])=>!S.facets[f].local).flatMap(([f,t])=>[...t].map(o=>'@'+f+'/'+o))].filter(k=>S.own.includes(k)).map(text);
+  $('ctx').textContent=best()?'(nothing)':Q[i].m.context+(own.length?'\nYour own names, sent as answer options: '+own.join(', '):'')}
 function flip(k,max){sel.has(k)?sel.delete(k):sel.size<max&&sel.add(k);check();context()}
-function choose(k){flip(k,3);$('find').value='';draw();$('find').focus()}
-const row=(k,sub)=>{const b=el('button',{type:'button',onclick:()=>choose(k)},text(k));if(sub)b.append(el('small',{},S.groups[k.split('/')[0]].name));b.setAttribute('aria-pressed',sel.has(k));return b};
+function tap(f,o){const t=tick[f];if(S.facets[f].max===1){const had=t.has(o);t.clear();if(!had)t.add(o)}else t.has(o)?t.delete(o):t.add(o);chips();check();context()}
+function chips(){$('facets').replaceChildren(...Object.entries(S.facets).map(([f,v])=>{const h=el('h2',{},v.name);if(tick[f].size<v.min)h.className='todo';
+  return el('section',{},h,el('div',{className:'row'},...Object.entries(v.options).map(([o,d])=>{const b=el('button',{type:'button',title:d.split(' | ').pop(),onclick:()=>tap(f,o)},d.split(' | ')[0]);b.setAttribute('aria-pressed',tick[f].has(o));return b})))}))}
+function choose(k){if(k[0]==='@'){const [f,o]=k.slice(1).split('/');tap(f,o)}else flip(k,3);$('find').value='';draw();$('find').focus()}
+const row=(k,sub)=>{const b=el('button',{type:'button',onclick:()=>choose(k)},text(k));const [g,o]=k.split('/'),f=g[0]==='@'&&g.slice(1);if(sub)b.append(el('small',{},f?S.facets[f].name:S.groups[g].name));b.setAttribute('aria-pressed',f?tick[f].has(o):sel.has(k));return b};
 const words=t=>t.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 function matches(t){const w=words(t),out=[];for(const [g,G] of Object.entries(S.groups))for(const [a,d] of Object.entries(G.activities)){
   const inA=words(d),inG=words(G.name);if(w.every(x=>[...inA,...inG].some(y=>y.startsWith(x))))out.push([w.every(x=>inA.some(y=>y.startsWith(x)))?0:1,g+'/'+a])}
+  for(const [f,v] of Object.entries(S.facets))for(const [o,d] of Object.entries(v.options))if(w.every(x=>words(d).some(y=>y.startsWith(x))))out.push([0,'@'+f+'/'+o]);
   return out.sort((x,y)=>x[0]-y[0]).map(x=>x[1])}
 function draw(){
   const L=$('list'),H=$('head'),t=$('find').value.trim();L.replaceChildren();H.replaceChildren();L.className='';$('add').hidden=true;L.hidden=false;
@@ -62,37 +71,37 @@ function draw(){
   else if(open){const G=S.groups[open];H.append(el('button',{type:'button',onclick:()=>{open=null;draw()}},'‹ All groups'),G.name);
     L.append(...Object.keys(G.activities).map(a=>row(open+'/'+a)));if(open!=='other')L.append(row(open+'/'),el('button',{type:'button',onclick:()=>adding('',open)},'+ Add an activity'))}
   else{L.className='two';const r=recent.filter(k=>!sel.has(k)).slice(0,4);
-    if(r.length)L.append(...r.map(k=>row(k,true)),el('hr',{style:'grid-column:1/-1;width:100%;border:0;border-top:1px solid var(--b)'}));
+    if(r.length)L.append(...r.map(k=>row(k,true)),el('hr',{style:'width:100%;margin:2px;border:0;border-top:1px solid var(--b)'}));
     for(const [g,G] of Object.entries(S.groups))L.append(el('button',{type:'button',onclick:()=>{if(g==='other')return choose('other/other');open=g;draw()}},G.name));
     L.append(el('button',{type:'button',onclick:()=>adding('')},'+ Add a group or activity'))}
 }
 function adding(name,g){$('list').hidden=true;$('add').hidden=false;$('addName').value=name;
-  $('addGroup').replaceChildren(el('option',{value:''},'Choose a group'),...Object.entries(S.groups).filter(([k])=>k!=='other').map(([k,G])=>el('option',{value:k},G.name)),el('option',{value:'+'},'New group'));
+  $('addGroup').replaceChildren(el('option',{value:''},'Where does it belong?'),...Object.entries(S.groups).filter(([k])=>k!=='other').map(([k,G])=>el('option',{value:k},G.name)),el('option',{value:'+'},'New activity group'),...Object.entries(S.facets).filter(([,v])=>v.max!==1).map(([f,v])=>el('option',{value:'@'+f},'Not an activity: '+v.name)));
   $('addGroup').value=g||'';$('newRow').hidden=true;(name?$('addGroup'):$('addName')).focus()}
 $('addGroup').onchange=()=>$('newRow').hidden=$('addGroup').value!=='+';
 $('addNo').onclick=()=>{$('find').value='';draw()};
 $('add').onsubmit=async e=>{e.preventDefault();const g=$('addGroup').value;if(!g||(g==='+'&&!$('addNew').value.trim())){alert('Please choose a group.');return}
-  const r=await fetch('own',{method:'POST',body:JSON.stringify({activity:$('addName').value,group:g==='+'?null:g,new_group:$('addNew').value})});
-  if(!r.ok){alert('Could not add that. Please try another name.');return}const d=await r.json();S.groups=d.groups;S.own=d.own;$('addNew').value='';if(!sel.has(d.key))choose(d.key);else{$('find').value='';draw()}};
+  const r=await fetch('own',{method:'POST',body:JSON.stringify({activity:$('addName').value,group:g==='+'?null:g,facet:g[0]==='@'?g.slice(1):null,new_group:$('addNew').value})});
+  if(!r.ok){alert('Could not add that. Please try another name.');return}const d=await r.json();S.groups=d.groups;S.own=d.own;S.facets=d.facets;$('addNew').value='';if(d.key[0]==='@'||!sel.has(d.key))choose(d.key);else{$('find').value='';draw()}};
 $('find').oninput=draw;
 $('find').onkeydown=e=>{if(e.key==='Enter'&&!e.ctrlKey&&!e.metaKey){const m=matches($('find').value);if($('find').value.trim()&&m.length)choose(m[0])}if(e.key==='Escape'){$('find').value='';open=null;draw()}};
 document.onkeydown=e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!$('ok').disabled){e.preventDefault();save(true)}};
 function show(){
   if(i>=Q.length){document.body.replaceChildren(el('h1',{},'All done, thank you.'),el('p',{},'You can close this page and tell Claude it is finished.'));return}
-  const {m,s}=Q[i],old=S.labels[s+':'+m.id]||{};sel=new Set(old.labels||old.best||[]);open=null;
+  const {m,s}=Q[i],key=s+':'+m.id,early=!S.labels[key]?.facets&&S.drafts[key],old=early||S.labels[key]||{};$('again').hidden=!early;tick=Object.fromEntries(Object.keys(S.facets).map(f=>[f,new Set(old.facets?.[f]||[])]));sel=new Set(old.labels||old.best||[]);open=null;
   $('n').textContent=`${i+1} of ${Q.length}`;$('bar').max=Q.length;$('bar').value=i;$('back').disabled=!i;
   $('q').textContent=best()?'Pick the 4 photos you would keep for a highlight album':'What is happening here?';
   $('hint').textContent=best()?'Allowing this sends all 16 photos to OpenAI and Fireworks.':'Allowing this sends this contact sheet to OpenAI and Fireworks. Ctrl+Enter saves.';
   $('event').hidden=best();$('grid').hidden=!best();$('grid').replaceChildren();context();$('place').value=old.place||'';$('find').value='';
   if(best())for(const p of m.photos){const b=el('button',{type:'button'},el('img',{src:`photos/${p}.jpg`,alt:'Photo '+p.slice(-2)}));b.setAttribute('aria-pressed',sel.has(p));b.onclick=()=>{flip(p,4);b.setAttribute('aria-pressed',sel.has(p))};$('grid').append(b)}
-  else{$('sheet').src=`sheets/${m.id}.jpg`;draw();$('find').focus()}
+  else{$('sheet').src=`sheets/${m.id}.jpg`;draw();chips();$('find').focus()}
   check();scrollTo(0,0)}
 let busy=false;
-async function save(send){if(busy)return;busy=true;try{const {m,s}=Q[i],body={key:s+':'+m.id,send,labels:[...sel],best:[...sel],place:$('place').value};
+async function save(send){if(busy)return;busy=true;try{const {m,s}=Q[i],body={key:s+':'+m.id,send,labels:[...sel],best:[...sel],place:$('place').value,facets:Object.fromEntries(Object.entries(tick).map(([f,t])=>[f,[...t]]))};
   const r=await fetch('label',{method:'POST',body:JSON.stringify(body)});if(!r.ok){alert('Not saved, please try again.');return}
-  S.labels[body.key]=send?(best()?{best:[...sel]}:{labels:[...sel],place:body.place}):{};
+  S.labels[body.key]=send?(best()?{best:[...sel]}:{labels:[...sel],place:body.place,facets:body.facets}):{send:false};
   if(send&&!best())recent=[...new Set([...sel,...recent])].slice(0,8);i++;show()}catch{alert('Not saved: the review page has stopped.')}finally{busy=false}}
 $('ok').onclick=()=>save(true);$('no').onclick=()=>save(false);$('back').onclick=()=>{i--;show()};
-fetch('state').then(r=>r.json()).then(d=>{S=d;Q=['event','best'].flatMap(s=>d.moments.filter(m=>m.stages.includes(s)).map(m=>({m,s})));
-  const k=Q.findIndex(({m,s})=>!d.labels[s+':'+m.id]);i=k<0?Q.length:k;show()});
+fetch('state').then(r=>r.json()).then(d=>{if(!d.facets){document.body.textContent='This page was updated. Please stop the review command with Ctrl-C and start it again. Your answers are saved.';return}S=d;Q=['event','best'].flatMap(s=>d.moments.filter(m=>m.stages.includes(s)).map(m=>({m,s})));
+  const k=Q.findIndex(({m,s})=>!d.labels[s+':'+m.id]||d.drafts[s+':'+m.id]);i=k<0?Q.length:k;show()});
 </script></html>

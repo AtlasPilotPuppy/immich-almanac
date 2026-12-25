@@ -23,7 +23,7 @@ import numpy as np
 from benchkit import DATA
 from benchkit.data import SEED, _even
 from benchkit.local import _predict, _save, _unit
-from benchkit.tasks import FAMILY, jpeg, sheet, taxonomy
+from benchkit.tasks import FAMILY, facets, jpeg, sheet, taxonomy
 
 LOCAL = DATA.parents[1] / "local"  # ids and paths stay here, outside the folder the key container sees
 SENSITIVE = ["a nude or partly undressed person", "a baby or child in the bath", "a person in underwear",
@@ -174,6 +174,7 @@ def review(port=8765):
     store, lock, token = FAMILY / "labels.json", threading.Lock(), secrets.token_urlsafe(16)
     labels = json.loads(store.read_text()) if store.exists() else {}
     known = {f"{s}:{m['id']}": m for m in moments for s in m["stages"]}
+    drafts = {k: draft(v) for k, v in labels.items() if k.startswith("event:") and v["send"] and "facets" not in v}
     shown = [{k: v for k, v in m.items() if k not in ("clip", "picked_by")} for m in moments]  # no hints
     files = {f"sheets/{m['id']}.jpg" for m in moments} | {f"photos/{p}.jpg" for m in moments for p in m["photos"]}
 
@@ -197,7 +198,8 @@ def review(port=8765):
                 self.reply(200, "text/html; charset=utf-8", PAGE.read_bytes())
             elif path == "state":
                 with lock:
-                    state = {"moments": shown, "labels": labels, "groups": taxonomy(), "own": own_keys()}
+                    state = {"moments": shown, "labels": labels, "groups": taxonomy(), "own": own_keys(),
+                             "facets": facets(), "drafts": drafts}
                     self.reply(200, "application/json", json.dumps(state).encode())
             elif path in files:
                 self.reply(200, "image/jpeg", (FAMILY / path).read_bytes())
@@ -213,7 +215,8 @@ def review(port=8765):
                 try:
                     with lock:
                         key = add_own(json.loads(self.rfile.read(size)))
-                        data = json.dumps({"key": key, "groups": taxonomy(), "own": own_keys()}).encode()
+                        data = json.dumps({"key": key, "groups": taxonomy(), "own": own_keys(),
+                                           "facets": facets()}).encode()
                 except (ValueError, KeyError, TypeError, AttributeError):
                     return self.reply(400)
                 return self.reply(200, "application/json", data)
@@ -242,7 +245,25 @@ def _write(path, obj):
 def own_keys():
     store = FAMILY / "own.json"
     own = json.loads(store.read_text()) if store.exists() else {}
-    return [f"{g}/{k}" for g, v in own.items() for k in ["", *v["activities"]] if k or g.startswith("own_")]
+    return [f"{g}/{k}" for g, v in own.items() for k in ["", *v["activities"]]
+            if k or g.startswith("own_")]
+
+
+def draft(label):
+    """An earlier answer sorted into the new dimensions. Only a suggestion: a person confirms it.
+
+    The word lists are personal, so they live beside the labels: {"tags": {old tag: {"activity", "place",
+    facet: option}}, "words": {word in the place field: {facet: option}}}.
+    """
+    rules = json.loads((FAMILY / "resort.json").read_text()) if (FAMILY / "resort.json").exists() else {}
+    place = label.get("place", "")
+    hits = [rules.get("tags", {}).get(x, {"activity": x}) for x in label["labels"]]
+    hits += [hit for word, hit in rules.get("words", {}).items() if word in place.lower()]
+    labels = list(dict.fromkeys(h["activity"] for h in hits if h.get("activity")))
+    if len(labels) > 1:
+        labels = [x for x in labels if x != "other/other"]
+    return {"labels": labels[:3], "place": next((h["place"] for h in hits if h.get("place")), place),
+            "facets": {f: list(dict.fromkeys(h[f] for h in hits if f in h)) for f in facets()}}
 
 
 def add_own(body):
@@ -255,6 +276,13 @@ def add_own(body):
         return text, slug
     groups, store = taxonomy(), FAMILY / "own.json"
     own = json.loads(store.read_text()) if store.exists() else {}
+    if body.get("facet"):
+        facet = facets()[body["facet"]]
+        text, slug = tidy(body["activity"])
+        if slug not in facet["options"]:
+            own.setdefault("@" + body["facet"], {"name": facet["name"], "activities": {}})["activities"][slug] = text
+            _write(store, own)
+        return f"@{body['facet']}/{slug}"
     if body.get("group") in groups:
         group, group_name = body["group"], groups[body["group"]]["name"]
     else:
@@ -297,7 +325,12 @@ def clean(body, known):
         chosen = [x for x in body["labels"] if x in valid]
         if not 1 <= len(chosen) <= 3:
             raise ValueError("one to three labels")
-        return key, {"send": True, "labels": chosen, "place": str(body.get("place") or "")[:100]}
+        ticked = {}
+        for f, v in facets().items():
+            ticked[f] = [x for x in body["facets"].get(f, []) if x in v["options"]]
+            if not v["min"] <= len(ticked[f]) <= v.get("max", 99):
+                raise ValueError(f"{f}: wrong number of options")
+        return key, {"send": True, "labels": chosen, "place": str(body.get("place") or "")[:100], "facets": ticked}
     best = sorted(set(body["best"]) & set(moment["photos"]))
     if len(best) != 4:
         raise ValueError("pick four")

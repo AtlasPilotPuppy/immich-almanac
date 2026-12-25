@@ -79,6 +79,12 @@ def top(row):
     return max(answer, key=answer.get) if answer else None
 
 
+def agreement(answer, truth):
+    """F1 between the options a model ticked and the ones a person ticked. Both empty is agreement."""
+    said, truth = {k for k, p in (answer or {}).items() if p >= 0.5}, set(truth)
+    return 1.0 if not said and not truth else 2 * len(said & truth) / (len(said) + len(truth))
+
+
 def two_layers(groups, specifics):
     """End to end: layer 1 must find the group, then layer 2 the activity in it."""
     second = {r["id"]: r for r in specifics}
@@ -134,6 +140,14 @@ def main():
         if not rows:
             table[task].append((-9, f"{arm:24} no usable answers; {len(allrows)} errors, first: {allrows[0].get('error')}"))
             continue
+        if task.startswith("family_facets"):
+            for facet in rows[0]["answers"]:
+                got = {r["id"]: agreement(r["answers"][facet], r["meta"]["truth"].get(facet, [])) for r in rows}
+                v = boot(list(got.values()))
+                units[f"{task} {facet}"][arm] = got
+                table[f"{task} {facet}"].append((v[0], f"{arm:24} {v[0]:6.2f} [{v[1]:.2f}, {v[2]:.2f}]  "
+                                                 f"${1000 * np.mean([r['usd'] for r in rows]):.3f}/1k for all n={len(rows)}"))
+            continue
         if task == "quality":
             pairs = np.array([(r["answers"]["quality"]["value"], r["meta"]["human"]) for r in rows if r["answers"]["quality"]])
             worst = np.percentile(pairs[:, 1], 20)
@@ -160,7 +174,8 @@ def main():
             v = boot(list(units[name][arm].values()))
             cost = 1000 * sum(np.mean([r["usd"] for r in rows]) for rows in pair)
             table[name].append((v[0], f"{arm:24} {v[0]:6.2f} [{v[1]:.2f}, {v[2]:.2f}]  ${cost:.3f}/1k"))
-    title = {t: "accuracy" for t in table if "event" in t or t.startswith(("family_flat", "family_group", "family_spec", "family_two"))} | {"quality": "rank correlation with humans"}
+    title = {t: "agreement with the person, 0 to 1" for t in table if t.startswith("family_facets")}
+    title |= {t: "accuracy" for t in table if "event" in t or t.startswith(("family_flat", "family_group", "family_spec", "family_two"))} | {"quality": "rank correlation with humans"}
     for task, lines in table.items():
         print(f"\n## {task} ({title.get(task, 'pick quality: 0 random, 1 best possible')})")
         for _, line in sorted(lines, reverse=True):

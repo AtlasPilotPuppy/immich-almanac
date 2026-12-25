@@ -1,0 +1,99 @@
+# Dimensions of a moment besides its activity. Each is asked on its own, so "lake" is a scene and
+# "children" a subject, never an activity. "short label | full text for models". Ids are stable and stored. Users can add options.
+[scene]
+name = "Scene"
+ask = "Which settings are clearly shown?"
+min = 1
+[scene.options]
+mountains = "mountains | mountains or peaks"
+snow = "snow, ice | snow or ice on the ground"
+desert = "desert | desert or dunes"
+canyon = "canyon, rocks | canyon, cliffs or rock formations"
+forest = "forest | forest or woodland"
+meadow = "meadow, farmland | meadow, field or farmland"
+lake = "lake"
+river = "river or stream"
+waterfall = "waterfall"
+coast = "beach, coast | beach or coast"
+open_water = "open sea | open sea, from a boat or under water"
+geothermal = "geyser, volcano | geyser, hot spring or volcano"
+overlook = "wide view | wide view from a height"
+trail_path = "trail | trail or path"
+campsite = "campsite"
+park_garden = "park, garden | city park or garden"
+backyard = "backyard, patio | backyard, patio or garden at home"
+city_street = "city streets"
+skyline = "skyline"
+small_town = "small town | small town or village"
+historic = "historic, religious | historic or religious building"
+road = "road, parking | road, parking or roadside"
+home_inside = "home, inside | inside a home"
+restaurant = "restaurant, bar | inside a restaurant, cafe or bar"
+venue = "event venue | hall, theatre or event venue"
+public_inside = "shop, office, school | shop, office, school or other public interior"
+transit = "airport, in a vehicle | airport, station, or inside a vehicle"
+sports_venue = "sports venue | stadium, court, gym or ski lift"
+pool = "pool | swimming pool"
+no_setting = "no clear setting | no clear setting, such as a close-up or a document"
+[subject]
+name = "Who and what"
+ask = "What are the main subjects?"
+min = 1
+[subject.options]
+one_adult = "one adult"
+two_adults = "two adults"
+group = "group of 3+ | group of three or more"
+crowd = "crowd"
+children = "children"
+baby = "baby"
+cat = "cat"
+dog = "dog"
+animal = "other pet, farm animal | other pet or farm animal"
+wildlife = "wild animal | wild animal or bird"
+scenery = "scenery | the scenery itself"
+building = "building, monument | building or monument"
+plants = "flowers, plants | flowers or plants"
+food = "food, drink | food or drink"
+car = "car"
+bike = "bicycle, motorcycle | bicycle or motorcycle"
+other_vehicle = "boat, plane, other | boat, plane or other vehicle"
+gear = "sports gear | sports or outdoor gear"
+artwork = "artwork, exhibit | artwork or exhibit"
+object = "other object | another object"
+text = "document, screen | document, sign or screen"
+[light]
+name = "Light and weather"
+ask = "Which light or weather conditions are clearly visible?"
+min = 0
+[light.options]
+sunny = "sunny | clear and sunny"
+overcast = "overcast"
+rain = "rain, storm | rain or storm"
+fog = "fog | fog or low cloud"
+snowfall = "snowing | falling snow"
+golden = "sunset, sunrise | sunrise, sunset or golden light"
+night = "night"
+stars = "stars, aurora | stars or aurora"
+autumn = "autumn | autumn colours"
+blossom = "blossom, wildflowers | spring blossom or wildflowers"
+[company]
+name = "Who with (optional)"
+ask = ""
+min = 0
+local = true
+[company.options]
+family = "family"
+friends = "friends"
+partner = "partner"
+colleagues = "colleagues"
+alone = "alone"
+strangers = "strangers, public | strangers or the public"
+[matters]
+name = "How much does it matter?"
+ask = "How much would the owner want to look back on this occasion in years to come?"
+min = 1
+max = 1
+[matters.options]
+everyday = "everyday | everyday, or only for reference"
+nice = "nice to have"
+special = "special | special, belongs in the yearbook"

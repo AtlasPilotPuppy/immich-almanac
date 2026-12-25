@@ -32,6 +32,10 @@ def body(arm: Arm, item: Item) -> dict:
         content += [{"type": "input_image", "image_url": _data_url(i)} for i in item.images]
         questions = []
         for q in item.questions:
+            if q.kind == "multi":  # one yes/no question per option, all in the same request
+                questions += [{"type": "predicate", "name": f"{q.name}.{v}", "instructions": f"{q.instructions} "
+                               f"Is this one of them: {d}?"} for v, d in q.options]
+                continue
             entry = {"type": "choice" if q.kind == "choice" else "score", "name": q.name,
                      "instructions": q.instructions}
             if q.kind == "choice":
@@ -45,7 +49,9 @@ def body(arm: Arm, item: Item) -> dict:
         state = [item.text] + [{"type": "image_url", "image_url": {"url": _data_url(i)}} for i in item.images]
         questions = {q.name: {"type": q.kind, "instructions": q.instructions,
                               "criteria": dict(q.options) if q.kind == "choice" else list(q.levels)}
-                     for q in item.questions}
+                     for q in item.questions if q.kind != "multi"}
+        questions |= {f"{q.name}.{v}": {"type": "noul", "instructions": f"{q.instructions} Is this one of them: {d}?"}
+                      for q in item.questions if q.kind == "multi" for v, d in q.options}
         return {"model": arm.model, "state": state, "questions": questions, **extra}
     if arm.wire == "chat":
         lines, props = [item.text], {}
@@ -53,6 +59,10 @@ def body(arm: Arm, item: Item) -> dict:
             if q.kind == "choice":
                 lines.append(f"{q.name}: {q.instructions} Options: " + "; ".join(f"{v} = {d}" for v, d in q.options))
                 props[q.name] = {"type": "string", "enum": [v for v, _ in q.options]}
+            elif q.kind == "multi":
+                lines.append(f"{q.name}: {q.instructions} List all that apply, or none. Options: "
+                             + "; ".join(f"{v} = {d}" for v, d in q.options))
+                props[q.name] = {"type": "array", "items": {"type": "string", "enum": [v for v, _ in q.options]}}
             else:
                 lines.append(f"{q.name}: {q.instructions} Whole number from 0 ({q.levels[0]}) to 100 ({q.levels[-1]}).")
                 props[q.name] = {"type": "integer"}
@@ -86,12 +96,20 @@ def parse(arm: Arm, item: Item, data: dict) -> tuple[dict, int, int, float | Non
                 if value not in dict(q.options):
                     raise ValueError("answer is not an option")
                 answers[q.name] = {value: 1.0}
+            elif q.kind == "multi":
+                if not set(value) <= set(dict(q.options)):
+                    raise ValueError("answer is not an option")
+                answers[q.name] = {v: 1.0 for v in value}
             else:
                 answers[q.name] = {"value": min(max(float(value), 0), 100) / 100}
         return answers, usage["prompt_tokens"], usage["completion_tokens"], usage.get("cost")
     raw = data["answers"]
     raw = raw if isinstance(raw, dict) else {a["name"]: a for a in raw}
     for q in item.questions:
+        if q.kind == "multi":
+            each = {v: raw[f"{q.name}.{v}"] for v, _ in q.options}
+            answers[q.name] = {v: float(a.get("probability", a.get("noul", 0))) for v, a in each.items()}
+            continue
         a = raw[q.name]
         if a["type"] == "refusal":
             answers[q.name] = None
