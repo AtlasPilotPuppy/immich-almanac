@@ -30,7 +30,7 @@ footer{position:sticky;bottom:0;background:Canvas;display:flex;gap:8px;padding:1
  <section id="panel">
   <input id="find" type="search" autocomplete="off" placeholder="Search activities, for example kiting">
   <div id="chips"></div><div class="head" id="head"></div><div id="list"></div>
-  <form id="add" hidden><p class="muted">Add an activity that is missing</p>
+  <form id="add" hidden><p class="muted">Add an activity that is missing. If you use it on a photo set you allow sending, its name also goes to OpenAI and Fireworks, as an answer option for every set.</p>
    <p><input id="addName" maxlength="60" placeholder="Activity" required style="width:100%"></p>
    <p><select id="addGroup" style="width:100%"></select></p><p id="newRow" hidden><input id="addNew" maxlength="60" placeholder="Name of the new group" style="width:100%"></p>
    <button class="go">Add and select</button> <button type="button" id="addNo">Cancel</button></form>
@@ -46,7 +46,9 @@ let S,Q,i=0,sel=new Set(),open=null,recent=[];
 const text=k=>{const [g,a]=k.split('/'),G=S.groups[g];return a?G.activities[a]:G.name+' (not sure which)'};
 const best=()=>Q[i].s==='best';
 const check=()=>$('ok').disabled=best()?sel.size!==4:!sel.size;
-function flip(k,max){sel.has(k)?sel.delete(k):sel.size<max&&sel.add(k);check()}
+function context(){const own=[...sel].filter(k=>!best()&&S.own.includes(k)).map(text);
+  $('ctx').textContent=best()?'(nothing)':Q[i].m.context+(own.length?'\nYour own activity names, sent as answer options: '+own.join(', '):'')}
+function flip(k,max){sel.has(k)?sel.delete(k):sel.size<max&&sel.add(k);check();context()}
 function choose(k){flip(k,3);$('find').value='';draw();$('find').focus()}
 const row=(k,sub)=>{const b=el('button',{type:'button',onclick:()=>choose(k)},text(k));if(sub)b.append(el('small',{},S.groups[k.split('/')[0]].name));b.setAttribute('aria-pressed',sel.has(k));return b};
 const words=t=>t.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
@@ -71,7 +73,7 @@ $('addGroup').onchange=()=>$('newRow').hidden=$('addGroup').value!=='+';
 $('addNo').onclick=()=>{$('find').value='';draw()};
 $('add').onsubmit=async e=>{e.preventDefault();const g=$('addGroup').value;if(!g||(g==='+'&&!$('addNew').value.trim())){alert('Please choose a group.');return}
   const r=await fetch('own',{method:'POST',body:JSON.stringify({activity:$('addName').value,group:g==='+'?null:g,new_group:$('addNew').value})});
-  if(!r.ok){alert('Could not add that. Please try another name.');return}const d=await r.json();S.groups=d.groups;$('addNew').value='';if(!sel.has(d.key))choose(d.key);else{$('find').value='';draw()}};
+  if(!r.ok){alert('Could not add that. Please try another name.');return}const d=await r.json();S.groups=d.groups;S.own=d.own;$('addNew').value='';if(!sel.has(d.key))choose(d.key);else{$('find').value='';draw()}};
 $('find').oninput=draw;
 $('find').onkeydown=e=>{if(e.key==='Enter'&&!e.ctrlKey&&!e.metaKey){const m=matches($('find').value);if($('find').value.trim()&&m.length)choose(m[0])}if(e.key==='Escape'){$('find').value='';open=null;draw()}};
 document.onkeydown=e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!$('ok').disabled){e.preventDefault();save(true)}};
@@ -81,7 +83,7 @@ function show(){
   $('n').textContent=`${i+1} of ${Q.length}`;$('bar').max=Q.length;$('bar').value=i;$('back').disabled=!i;
   $('q').textContent=best()?'Pick the 4 photos you would keep for a highlight album':'What is happening here?';
   $('hint').textContent=best()?'Allowing this sends all 16 photos to OpenAI and Fireworks.':'Allowing this sends this contact sheet to OpenAI and Fireworks. Ctrl+Enter saves.';
-  $('event').hidden=best();$('grid').hidden=!best();$('grid').replaceChildren();$('ctx').textContent=best()?'(nothing)':m.context;$('place').value=old.place||'';$('find').value='';
+  $('event').hidden=best();$('grid').hidden=!best();$('grid').replaceChildren();context();$('place').value=old.place||'';$('find').value='';
   if(best())for(const p of m.photos){const b=el('button',{type:'button'},el('img',{src:`photos/${p}.jpg`,alt:'Photo '+p.slice(-2)}));b.setAttribute('aria-pressed',sel.has(p));b.onclick=()=>{flip(p,4);b.setAttribute('aria-pressed',sel.has(p))};$('grid').append(b)}
   else{$('sheet').src=`sheets/${m.id}.jpg`;draw();$('find').focus()}
   check();scrollTo(0,0)}

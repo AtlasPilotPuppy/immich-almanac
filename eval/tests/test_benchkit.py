@@ -131,7 +131,16 @@ def test_people_can_extend_both_layers(monkeypatch, tmp_path):
     assert family.add_own({"group": "snow", "activity": "snowboarding"}) == "snow/snowboarding"
     groups = tasks.taxonomy()
     assert groups["snow"]["activities"]["ski_joring"] == "Ski joring" and groups["own_beekeeping"]["name"] == "Beekeeping"
-    assert "snow/ski_joring" in dict(tasks.flat_question().options)
+    # Own names reach a provider only once an approved label uses them.
+    (tmp_path / "moments.json").write_text(json.dumps([{"id": i, "stages": ["event"]} for i in "ab"]))
+
+    def sent():
+        return str([tasks.flat_question(), tasks.group_question(), tasks.specific_question("snow")])
+    label = {"labels": ["snow/ski_joring", "own_beekeeping/hive_check"]}
+    (tmp_path / "labels.json").write_text(json.dumps({"event:a": {"send": False, **label}}))
+    assert "joring" not in sent() and "eekeeping" not in sent() and "Hive" not in sent()
+    (tmp_path / "labels.json").write_text(json.dumps({"event:a": {"send": True, "labels": ["snow/ski_joring"]}}))
+    assert "Ski joring" in sent() and "eekeeping" not in sent() and "Hive" not in sent()
     with pytest.raises(ValueError):
         family.add_own({"group": "snow", "activity": "../"})
 

@@ -197,7 +197,7 @@ def review(port=8765):
                 self.reply(200, "text/html; charset=utf-8", PAGE.read_bytes())
             elif path == "state":
                 with lock:
-                    state = {"moments": shown, "labels": labels, "groups": taxonomy()}
+                    state = {"moments": shown, "labels": labels, "groups": taxonomy(), "own": own_keys()}
                     self.reply(200, "application/json", json.dumps(state).encode())
             elif path in files:
                 self.reply(200, "image/jpeg", (FAMILY / path).read_bytes())
@@ -213,7 +213,7 @@ def review(port=8765):
                 try:
                     with lock:
                         key = add_own(json.loads(self.rfile.read(size)))
-                        data = json.dumps({"key": key, "groups": taxonomy()}).encode()
+                        data = json.dumps({"key": key, "groups": taxonomy(), "own": own_keys()}).encode()
                 except (ValueError, KeyError, TypeError, AttributeError):
                     return self.reply(400)
                 return self.reply(200, "application/json", data)
@@ -237,6 +237,12 @@ def _write(path, obj):
     tmp = path.with_suffix(".part")
     tmp.write_text(json.dumps(obj))
     tmp.rename(path)
+
+
+def own_keys():
+    store = FAMILY / "own.json"
+    own = json.loads(store.read_text()) if store.exists() else {}
+    return [f"{g}/{k}" for g, v in own.items() for k in ["", *v["activities"]] if k or g.startswith("own_")]
 
 
 def add_own(body):

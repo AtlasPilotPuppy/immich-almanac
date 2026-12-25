@@ -168,6 +168,19 @@ def taxonomy():
     return groups
 
 
+def sendable():
+    """What providers may see: the defaults, and own names only if an approved label uses them."""
+    defaults = tomllib.loads((Path(__file__).resolve().parents[1] / "activities.toml").read_text())
+    used = {x for _, label in approved("event") for x in label["labels"]}
+    out = {}
+    for g, v in taxonomy().items():
+        known = defaults.get(g, {"activities": {}})["activities"]
+        activities = {k: d for k, d in v["activities"].items() if k in known or f"{g}/{k}" in used}
+        if g in defaults or activities or f"{g}/" in used:
+            out[g] = {"name": v["name"], "activities": activities}
+    return out
+
+
 ASK = "in these photos taken on one occasion"
 
 
@@ -175,12 +188,12 @@ def group_question():
     """Layer 1. Each group is described by its activities, so a model knows where a niche one belongs."""
     return Question("event", "choice", f"What are the people doing, or what is being visited, {ASK}?",
                     options=tuple((g, f"{v['name']}: {', '.join(v['activities'].values())}")
-                                  for g, v in taxonomy().items()))
+                                  for g, v in sendable().items()))
 
 
 def specific_question(group):
     """Layer 2, asked only within one group."""
-    v = taxonomy()[group]
+    v = sendable()[group]
     return Question("event", "choice", f"Which kind of \"{v['name']}\" is shown {ASK}?",
                     options=tuple((f"{group}/{k}", d) for k, d in v["activities"].items())
                     + ((f"{group}/", "cannot tell which"),))
@@ -190,7 +203,7 @@ def flat_question():
     """The alternative to two layers: every activity in one list."""
     return Question("event", "choice", f"What are the people doing, or what is being visited, {ASK}? "
                     "Choose the most specific option.",
-                    options=tuple((f"{g}/{k}", f"{v['name']}: {d}") for g, v in taxonomy().items()
+                    options=tuple((f"{g}/{k}", f"{v['name']}: {d}") for g, v in sendable().items()
                                   for k, d in v["activities"].items()))
 
 
