@@ -10,12 +10,18 @@ import httpx
 from almanac.models import ModelSpec, Reply, Request, RequestRejected
 
 BASE_URL = "https://api.fireworks.ai/inference/v1"
-RETRY = {408, 429, 502, 503, 504, 520}
+# Only refusals made before any work is done. After a timeout or gateway error we may have been
+# billed, so those fail the call and keep its reservation; the job queue retries with a new one.
+RETRY = {429, 503}
 
 
 class Fireworks:
     def __init__(self, api_key: str, transport: httpx.BaseTransport | None = None,
                  retries: int = 4, sleep=time.sleep):
+        api_key = api_key.strip()
+        # A bad header value is quoted back in the HTTP library's error, so reject it here unechoed.
+        if not api_key or not all("!" <= c <= "~" for c in api_key):
+            raise ValueError("API key contains spaces or non-printable characters")
         self.client = httpx.Client(base_url=BASE_URL, transport=transport, timeout=120,
                                    headers={"Authorization": f"Bearer {api_key}"})
         self.retries, self.sleep = retries, sleep

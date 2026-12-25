@@ -69,3 +69,23 @@ def test_fireworks_retries_then_parses():
 def test_fireworks_client_error_is_not_billed():
     with pytest.raises(RequestRejected):
         _client(lambda r: httpx.Response(400)).complete(MODEL, REQ)
+
+
+@pytest.mark.parametrize("status", [408, 500, 502, 504, 520])
+def test_possibly_billed_failures_are_not_retried_or_called_free(status):
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(status)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        _client(handler).complete(MODEL, REQ)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("key", ["sk-se\ncret", "sk se", "sk-\u00e9", "   "])
+def test_bad_key_is_rejected_without_echoing_it(key):
+    with pytest.raises(ValueError) as error:
+        Fireworks(key)
+    assert "sk" not in str(error.value)

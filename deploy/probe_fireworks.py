@@ -40,8 +40,16 @@ def png(size):
             + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
+def describe(error):
+    """Type and status only: error text can quote request headers, which hold the key."""
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    if status is None and type(error).__name__ == "RequestRejected":
+        status = str(error).rsplit(" ", 1)[-1]  # our own message, ending in the status code
+    return f"{type(error).__name__} {status or ''}".strip()
+
+
 def main():
-    key = os.environ.get("FIREWORKS_API_KEY") or getpass.getpass("Fireworks API key (hidden): ")
+    key = (os.environ.get("FIREWORKS_API_KEY") or getpass.getpass("Fireworks API key (hidden): ")).strip()
     client, results = Fireworks(key, retries=2), []
     for model in MODELS:
         for size in SIZES:
@@ -53,16 +61,22 @@ def main():
                 row.update(ok=True, input_tokens=reply.input_tokens, output_tokens=reply.output_tokens,
                            json_ok="dominant_colour" in json.loads(reply.text))
             except Exception as e:  # record every failure and carry on
-                row.update(ok=False, error=f"{type(e).__name__}: {e}"[:200])
+                row.update(ok=False, error=describe(e))
             row["seconds"] = round(time.monotonic() - start, 2)
             print(row)
             results.append(row)
-    r = httpx.post(BASE_URL + "/decisions", headers={"Authorization": f"Bearer {key}"}, timeout=60, json={
-        "model": M + "rune", "input": "14 photos over 2 hours. Tags: cake, candles.",
-        "questions": [{"type": "predicate", "name": "celebration", "instructions": "Is this a celebration?"}]})
-    results.append({"model": M + "rune", "status": r.status_code,
-                    "body": r.json() if r.is_success else r.text[:200]})
-    print(results[-1])
+    row = {"model": M + "rune"}
+    try:
+        r = httpx.post(BASE_URL + "/decisions", headers={"Authorization": f"Bearer {key}"}, timeout=60, json={
+            "model": M + "rune", "input": "14 photos over 2 hours. Tags: cake, candles.",
+            "questions": [{"type": "predicate", "name": "celebration", "instructions": "Is this a celebration?"}]})
+        row["status"] = r.status_code
+        if r.is_success:
+            row["body"] = r.json()
+    except Exception as e:
+        row["error"] = describe(e)
+    print(row)
+    results.append(row)
     out = Path(__file__).resolve().parents[1] / "local" / "fireworks-probe.json"
     out.parent.mkdir(exist_ok=True)
     out.write_text(json.dumps(results, indent=2))
