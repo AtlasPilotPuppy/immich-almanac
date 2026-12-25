@@ -23,7 +23,7 @@ import numpy as np
 from benchkit import DATA
 from benchkit.data import SEED, _even
 from benchkit.local import _predict, _save, _unit
-from benchkit.tasks import FAMILY, facets, jpeg, screened, sheet, taxonomy, tiles
+from benchkit.tasks import FAMILY, best_photos, facets, fingerprint, jpeg, screened, sheet, taxonomy, tiles
 
 LOCAL = DATA.parents[1] / "local"  # ids and paths stay here, outside the folder the key container sees
 SENSITIVE = ["a nude or partly undressed person", "a baby or child in the bath", "a person in underwear",
@@ -82,8 +82,8 @@ def _share(vecs, wanted, neutral):
 
 def pick(activities=90, at_random=40, best=30):
     import httpx
-    if (FAMILY / "labels.json").exists():
-        raise SystemExit("labels exist: a new sample would not match them")
+    if any((FAMILY / f).exists() for f in ("labels.json", "screened.json", "tiles.json")):
+        raise SystemExit("answers for an earlier sample exist: move eval/data/family and its results away first")
     folder = LOCAL / "family-vectors"
     meta, vecs = json.loads((folder / "meta.json").read_text()), _unit(np.load(folder / "vectors.npy"))
     with httpx.Client() as c:
@@ -173,9 +173,9 @@ def review(port=8765):
     moments = json.loads((FAMILY / "moments.json").read_text())
     store, lock, token = FAMILY / "labels.json", threading.Lock(), secrets.token_urlsafe(16)
     labels = json.loads(store.read_text()) if store.exists() else {}
+    if any(fingerprint(m["id"]) is None for m in moments):
+        raise SystemExit("run 'python -m benchkit.family odd' first: received pictures have not been looked for")
     known = {f"{s}:{m['id']}": m for m in moments for s in m["stages"]}
-    for m in moments:  # received pictures and screenshots are not candidates for a highlight album
-        m["photos"] = [p for p in m["photos"] if int(p[-2:]) not in tiles(m["id"]).get("odd_of_16", [])]
     drafts = {k: draft(v) for k, v in labels.items() if k.startswith("event:") and v["send"] and "facets" not in v}
     shown = [{k: v for k, v in m.items() if k not in ("clip", "picked_by")} for m in moments]  # no hints
     files = {f"sheets/{m['id']}.jpg" for m in moments} | {f"photos/{p}.jpg" for m in moments for p in m["photos"]}
@@ -200,8 +200,10 @@ def review(port=8765):
                 self.reply(200, "text/html; charset=utf-8", PAGE.read_bytes())
             elif path == "state":
                 with lock:
+                    for m in shown:
+                        m["photos"] = best_photos(known[f"event:{m['id']}"], labels.get(f"event:{m['id']}"))
                     state = {"moments": shown, "labels": labels, "groups": taxonomy(), "own": own_keys(),
-                             "facets": facets(), "drafts": drafts, "version": 4,
+                             "facets": facets(), "drafts": drafts, "version": 6,
                              "tiles": {m["id"]: tiles(m["id"]) for m in moments},
                              "screened": sorted(screened()), "guesses": suggestions(labels)}
                     self.reply(200, "application/json", json.dumps(state).encode())
@@ -227,7 +229,7 @@ def review(port=8765):
                     open_ones = {m["id"] for m in moments if f"event:{m['id']}" not in labels}
                     labels.update({f"event:{i}": {"send": False} for i in open_ones & hold})
                     _write(store, labels)
-                    _write(FAMILY / "screened.json", {"allowed": sorted((screened() | open_ones) - hold)})
+                    _write(FAMILY / "screened.json", {"allowed": {i: fingerprint(i) for i in sorted((screened() | open_ones) - hold)}})
                 return self.reply(204)
             if path == "own":
                 try:
@@ -245,7 +247,9 @@ def review(port=8765):
             with lock:
                 labels[key] = label
                 _write(store, labels)
-            self.reply(204)
+                moment = known[key]
+                data = json.dumps({"photos": best_photos(moment, labels.get(f"event:{moment['id']}"))}).encode()
+            self.reply(200, "application/json", data)
 
         def log_message(self, *args):
             pass
@@ -356,6 +360,9 @@ def odd():
     for m, ids in every.items():
         own = sum(known.get(i, ("", False))[1] for i in ids) > len(ids) / 2
         out[m] = {"n": len(_even(ids, 12)), "odd": strays(_even(ids, 12), own),
+                  # Nothing could be told apart: the person is warned, and must allow the set one by one.
+                  "unfiltered": not own,
+                  "in_16": {k: _even(ids, 16).index(p) for k, p in enumerate(_even(ids, 12)) if p in _even(ids, 16)},
                   "odd_of_16": sorted(strays(_even(ids, 16), own))}
     _write(FAMILY / "tiles.json", out)
     print(sum(bool(v["odd"]) for v in out.values()), "sets with", sum(len(v["odd"]) for v in out.values()), "odd photos")
@@ -405,7 +412,9 @@ def clean(body, known):
             raise ValueError("no photo left")
         return key, {"send": True, "removed": removed, "assisted": body.get("assisted") is True,
                      "labels": chosen, "place": str(body.get("place") or "")[:100], "facets": ticked}
-    best = sorted(set(body["best"]) & set(moment["photos"]))
+    path = FAMILY / "labels.json"
+    event = json.loads(path.read_text()).get(f"event:{moment['id']}") if path.exists() else None
+    best = sorted(set(body["best"]) & set(best_photos(moment, event)))
     if len(best) != 4:
         raise ValueError("pick four")
     return key, {"send": True, "best": best}

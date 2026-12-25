@@ -116,7 +116,9 @@ def test_only_explicitly_approved_family_moments_are_returned(monkeypatch, tmp_p
 FACETS = {"scene": ["lake", "mountains"], "subject": ["dog"], "light": [], "company": [], "matters": ["nice"]}
 
 
-def test_review_answers_default_to_not_sending():
+def test_review_answers_default_to_not_sending(monkeypatch, tmp_path):
+    monkeypatch.setattr(family, "FAMILY", tmp_path)
+    monkeypatch.setattr(tasks, "FAMILY", tmp_path)
     known = {"event:a": {"id": "a", "photos": []}, "best:a": {"id": "a", "photos": ["a_1", "a_2", "a_3", "a_4", "a_5"]}}
     assert family.clean({"key": "event:a", "send": "yes", "labels": ["home/pets"]}, known)[1] == {"send": False}
     assert family.clean({"key": "event:a", "send": True, "labels": ["home/pets", "junk"],
@@ -211,10 +213,10 @@ def test_first_guesses_use_only_allowed_sets_and_photos(monkeypatch, tmp_path):
     for i in "abcd":
         page.save(tmp_path / "sheets" / f"{i}.jpg", quality=95)
     (tmp_path / "moments.json").write_text(json.dumps([{"id": i, "stages": ["event"], "context": ""} for i in "abcd"]))
-    (tmp_path / "tiles.json").write_text(json.dumps({i: {"n": 4, "odd": {"1": "from WhatsApp"}} for i in "abcd"}))
+    (tmp_path / "tiles.json").write_text(json.dumps({i: {"n": 4, "odd": {"1": "from WhatsApp"}, "unfiltered": False} for i in "abcd"}))
     run_ = tasks.TASKS["family_suggest"]
     assert list(run_()) == []
-    (tmp_path / "screened.json").write_text(json.dumps({"allowed": ["a", "b"]}))
+    (tmp_path / "screened.json").write_text(json.dumps({"allowed": {i: tasks.fingerprint(i) for i in "ab"}}))
     (tmp_path / "labels.json").write_text(json.dumps({"event:b": {"send": False}, "event:c": {
         "send": True, "labels": ["home/pets"], "removed": [], "facets": FACETS}}))
     items = {i.id: i for i in run_()}
@@ -224,3 +226,36 @@ def test_first_guesses_use_only_allowed_sets_and_photos(monkeypatch, tmp_path):
         colours = Image.open(io.BytesIO(item.images[0])).convert("RGB").getcolors(1 << 20)
         return any(r > 200 and b < 60 for _, (r, g, b) in colours)
     assert not has_red(items["a"]) and has_red(items["c"])  # c: the person put the photo back
+
+    # The go-ahead is for what was seen: other pictures under the same id, or no filter data, stop it.
+    Image.new("RGB", (1024, 256), "green").save(tmp_path / "sheets" / "a.jpg")
+    assert {i.id for i in run_()} == {"c"}
+    (tmp_path / "tiles.json").unlink()
+    assert list(run_()) == []
+
+
+def test_a_removed_photo_stays_out_of_the_highlight_question(monkeypatch, tmp_path):
+    for module in (tasks, family):
+        monkeypatch.setattr(module, "FAMILY", tmp_path)
+    photos = [f"a_{k:02}" for k in range(16)]
+    moment = {"id": "a", "stages": ["event", "best"], "photos": photos, "context": ""}
+    (tmp_path / "moments.json").write_text(json.dumps([moment]))
+    info = {"n": 12, "odd": {"3": "from WhatsApp"}, "unfiltered": False, "in_16": {"0": 0, "3": 4}, "odd_of_16": [4, 9]}
+    (tmp_path / "tiles.json").write_text(json.dumps({"a": info}))
+
+    def left(label):
+        return {int(p[-2:]) for p in tasks.best_photos(moment, label)}
+    assert {4, 9}.isdisjoint(left(None))
+    assert 0 not in left({"send": True, "removed": [0, 3]}) and 4 not in left({"send": True, "removed": [0, 3]})
+    assert 4 in left({"send": True, "removed": []}) and 9 not in left({"send": True, "removed": []})
+    assert left({"send": False}) == set()
+    labels = {"event:a": {"send": True, "labels": ["home/pets"], "removed": [0]}}
+    (tmp_path / "labels.json").write_text(json.dumps(labels))
+    with pytest.raises(ValueError):  # a removed photo cannot be picked
+        family.clean({"key": "best:a", "send": True, "best": photos[:4]}, {"best:a": moment})
+    labels["best:a"] = {"send": True, "best": photos[1:5]}
+    (tmp_path / "labels.json").write_text(json.dumps(labels))
+    assert "a_00" not in [p["id"] for a in tasks._family_albums() for p in a["images"]]
+    labels["event:a"] = {"send": False}
+    (tmp_path / "labels.json").write_text(json.dumps(labels))
+    assert list(tasks._family_albums()) == []

@@ -12,5 +12,13 @@ if [[ ! -f eval/data/family/moments.json ]]; then
     ../.venv/bin/python -m benchkit.family pick)
   docker stop almanac-test-ml-1 >/dev/null
 fi
+if [[ ! -f eval/data/family/tiles.json ]]; then
+  docker start almanac-test-db-1 >/dev/null
+  until docker exec almanac-test-db-1 pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; do sleep 1; done
+  ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' almanac-test-db-1)
+  (set -a; . local/testbed.env; cd eval
+   BENCH_DSN="host=$ip user=postgres password=$TEST_DB_PASSWORD dbname=immich" ../.venv/bin/python -m benchkit.family odd)
+  docker stop almanac-test-db-1 >/dev/null
+fi
 echo "Open this address (from another computer: ssh -L 8765:localhost:8765 to this server first). Ctrl-C stops it."
 cd eval && exec ../.venv/bin/python -m benchkit.family review

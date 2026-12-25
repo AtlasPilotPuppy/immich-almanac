@@ -1,6 +1,7 @@
 """The questions, identical for every arm, and the images each one sees."""
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import random
@@ -196,9 +197,19 @@ def _family_facets(tile=256, context=False):
 
 
 def screened():
-    """Moments a person allowed to be sent for a first guess, before labelling them."""
+    """Moments a person allowed to be sent for a first guess. Valid only for the exact sheet and filter
+    result they were shown: a new sample or a changed filter needs a new go-ahead."""
     path = FAMILY / "screened.json"
-    return set(json.loads(path.read_text())["allowed"]) if path.exists() else set()
+    allowed = json.loads(path.read_text())["allowed"] if path.exists() else {}
+    return {i for i, seen in allowed.items() if fingerprint(i) == seen} if isinstance(allowed, dict) else set()
+
+
+def fingerprint(moment_id):
+    """Identifies what a person sees when screening a set. None if it has not been through the filter."""
+    sheet_path, info = FAMILY / "sheets" / f"{moment_id}.jpg", tiles(moment_id)
+    if "unfiltered" not in info or not sheet_path.exists():
+        return None
+    return hashlib.sha256(sheet_path.read_bytes() + json.dumps(info, sort_keys=True).encode()).hexdigest()
 
 
 def family_suggest():
@@ -212,7 +223,7 @@ def family_suggest():
     done, allowed = {m["id"]: label for m, label in approved("event")}, screened()
     refused = refused_ids()
     for m in json.loads((FAMILY / "moments.json").read_text()):
-        if m["id"] in refused or not (m["id"] in done or m["id"] in allowed):
+        if m["id"] in refused or not (m["id"] in done or m["id"] in allowed) or fingerprint(m["id"]) is None:
             continue
         label = done.get(m["id"])
         truth = {**label.get("facets", {}), "activity": label["labels"]} if label else {}
@@ -303,11 +314,28 @@ def _family_event(kind="flat", image=True, context=False, tile=256):
             yield Item(m["id"], text, images, [flat_question() if kind == "flat" else group_question()], meta)
 
 
+def best_photos(moment, event_label):
+    """Photos of the best-of-16 question, without strays and without any the person took out of the set."""
+    if event_label and event_label.get("send") is not True:
+        return []
+    info = tiles(moment["id"])
+    gone = set(info.get("odd_of_16", [])) if not event_label or "removed" not in event_label else set()
+    for i in (event_label or {}).get("removed", []):
+        gone.add(info.get("in_16", {}).get(str(i)))
+    # A stray that is not on the 12-photo sheet was never offered to the person, so it stays out.
+    gone |= set(info.get("odd_of_16", [])) - set(info.get("in_16", {}).values())
+    return [p for p in moment["photos"] if int(p[-2:]) not in gone]
+
+
 def _family_albums():
+    events = {m["id"]: label for m, label in approved("event")}
+    refused = refused_ids()
     for m, label in approved("best"):
+        if m["id"] in refused or "unfiltered" not in tiles(m["id"]):
+            continue
+        photos = best_photos(m, events.get(m["id"]))
         yield {"album": m["id"], "about": "one occasion",
-               "images": [{"id": k, "human": int(k in label["best"])} for k in m["photos"]
-                          if int(k[-2:]) not in tiles(m["id"]).get("odd_of_16", [])]}
+               "images": [{"id": k, "human": int(k in label["best"])} for k in photos]}
 
 
 def family_importance(side=768):
