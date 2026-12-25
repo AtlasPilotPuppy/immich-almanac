@@ -13,8 +13,8 @@ key_env = "OPENAI_API_KEY"
 extra = { max_completion_tokens = 3000, reasoning_effort = "low" }
 
 [host.fireworks_decisions]
-url = "https://api.fireworks.ai/inference/v1/decisions"
-wire = "openai_decisions"
+url = "https://api.fireworks.ai/inference/v1/systemone"
+wire = "systemone"
 key_env = "FIREWORKS_API_KEY"
 
 [host.fireworks_chat]
@@ -42,72 +42,129 @@ model = "accounts/fireworks/models/drex"
 usd_in = 0.035
 images = false
 
-# --- small vision models
+# Every Fireworks serverless model that accepts images, except Ember-1, Kimi K3 (3/15), Qwen 3.8 Max
+# (older, dearer than Qwen 4) and duplicate dated versions. Thinking is off where the model allows it,
+# else "low"; "-think" arms measure what thinking adds.
+# Nexus Auto (model "auto") answers 403 without a Nexus subscription, so it is not listed.
+
+# small
 [arm.fw-hy4-flash]
 host = "fireworks_chat"
 model = "accounts/fireworks/models/hy4-flash"
 usd_in = 0.07
 usd_out = 0.281
+extra = { reasoning_effort = "none" }
+
+[arm.fw-hy4p1-flash]
+host = "fireworks_chat"
+# price not published: assumed, on the high side
+model = "accounts/fireworks/models/hy4p1-flash"
+usd_in = 0.15
+usd_out = 0.6
+extra = { reasoning_effort = "none" }
 
 [arm.fw-glm-flash]
 host = "fireworks_chat"
 model = "accounts/fireworks/models/glm-5p3-flash"
 usd_in = 0.15
-usd_out = 0.50
+usd_out = 0.5
+extra = { reasoning_effort = "low" }
 
 [arm.fw-deepseek-flash]
 host = "fireworks_chat"
 model = "accounts/fireworks/models/deepseek-v4p1-flash-1214"
 usd_in = 0.15
-usd_out = 0.60
+usd_out = 0.6
+extra = { reasoning_effort = "none" }
 
 [arm.fw-inkling-mini]
 host = "fireworks_chat"
 model = "accounts/fireworks/models/inkling-2-mini"
 usd_in = 0.15
-usd_out = 0.50
+usd_out = 0.5
+extra = { reasoning_effort = "none" }
+
+[arm.fw-minimax-flash]
+host = "fireworks_chat"
+model = "accounts/fireworks/models/minimax-m3p1-flash"
+usd_in = 0.15
+usd_out = 0.6
+extra = { reasoning_effort = "none" }
+
+[arm.fw-inkling-small]
+host = "fireworks_chat"
+model = "accounts/fireworks/models/inkling-2-small"
+usd_in = 0.30
+usd_out = 1.0
+extra = { reasoning_effort = "none" }
 
 [arm.luna]
 host = "openai_chat"
 model = "gpt-6-luna"
 usd_in = 0.10
-usd_out = 0.50
+usd_out = 0.5
+extra = { reasoning_effort = "low" }
 
-# --- mid and large vision models
+# mid and large
 [arm.fw-minimax-m4]
 host = "fireworks_chat"
 model = "accounts/fireworks/models/minimax-m4"
 usd_in = 0.80
-usd_out = 3.10
+usd_out = 3.1
+extra = { reasoning_effort = "none" }
+
+[arm.fw-minimax-m4-think]
+host = "fireworks_chat"
+model = "accounts/fireworks/models/minimax-m4"
+usd_in = 0.80
+usd_out = 3.1
+extra = { reasoning_effort = "low" }
+
+[arm.fw-muse]
+host = "fireworks_chat"
+model = "accounts/fireworks/models/muse-spark-open"
+usd_in = 1.25
+usd_out = 4.25
+extra = { reasoning_effort = "low" }
+
+[arm.fw-glm54]
+host = "fireworks_chat"
+model = "accounts/fireworks/models/glm-5p4"
+usd_in = 1.40
+usd_out = 4.4
+extra = { reasoning_effort = "low" }
 
 [arm.fw-qwen4-max]
 host = "fireworks_chat"
 model = "accounts/fireworks/models/qwen4-max"
 usd_in = 1.50
-usd_out = 4.50
+usd_out = 4.5
+extra = { reasoning_effort = "none" }
+
+[arm.fw-qwen4-max-think]
+host = "fireworks_chat"
+model = "accounts/fireworks/models/qwen4-max"
+usd_in = 1.50
+usd_out = 4.5
+extra = { reasoning_effort = "low" }
 
 [arm.fw-kimi-pro]
 host = "fireworks_chat"
 model = "accounts/fireworks/models/kimi-k3p1-pro"
 usd_in = 2.00
-usd_out = 10.00
+usd_out = 10.0
+extra = { reasoning_effort = "low" }
 
 [arm.terra]
 host = "openai_chat"
 model = "gpt-6.1-terra"
 usd_in = 1.00
-usd_out = 5.00
+usd_out = 5.0
+extra = { reasoning_effort = "low" }
 
 [arm.sol]
 host = "openai_chat"
 model = "gpt-6.2-sol"
 usd_in = 2.00
-usd_out = 10.00
-
-# --- Fireworks Nexus: a router that picks the model. Image input is undocumented, so this tests it.
-# Prices are the dearest model it may choose; the report uses the served model's own price when known.
-[arm.fw-nexus-auto]
-host = "fireworks_chat"
-model = "auto"
-usd_in = 3.00
-usd_out = 15.00
+usd_out = 10.0
+extra = { reasoning_effort = "low" }

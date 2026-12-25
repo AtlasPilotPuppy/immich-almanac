@@ -1,7 +1,7 @@
 # Model selection
 
-Checked 2026-12-25. **Local results are measured; the hosted choices are proposals until the
-bake-off has run.**
+Checked 2026-12-25. **Measured on public photos. Family photos are still to be tested and decide.**
+Decision: [0004](../decisions/0004-models-per-task.md).
 
 ## What published benchmarks say about decision models
 
@@ -49,29 +49,70 @@ Limits: the quality head was trained and tested on the same dataset, and persona
 differ. The highlight head was trained on non-commercial data: it shows feasibility and must not
 ship. Train the shipped one on the gold set or on users' own favourites and ratings.
 
-## Proposed architecture
+## Measured: hosted models
+All Fireworks serverless models that accept images (bar three dear, old or duplicate ones) and three
+OpenAI families. Thinking off, or "low" where it cannot be turned off. 95% bootstrap intervals; USD
+per 1,000 calls at standard prices.
 
-| Stage | Family | First candidates | Must beat |
+**Event, one contact sheet per album (133 albums, 23 types)**
+
+| Model | Correct | USD/1k | Median time |
 |---|---|---|---|
-| Junk and technical quality | learned head on CLIP vectors | ours | sharpness |
-| Is this moment worth more work? | **text** decision model over tags, place, people, dates | Fireworks Rune, Drex | CLIP alone |
-| What activity or event is it? | **image** decision on a contact sheet, with place and date as text | OpenAI Decisions, small vision models | CLIP; text decision model |
-| Uncertain or valuable photos only | **image** decision model | OpenAI Decisions | learned head |
-| Moment title and occasion | small vision model on a contact sheet | GLM 5.3 Flash, HY4 Flash, DeepSeek 4.1 Flash, GPT-6 Luna | CLIP (event accuracy) |
-| Key-photo ranking | mid vision model, best-worst sets | MiniMax M4, Qwen4 Max, GPT-6.1 Terra | small vision model |
-| Storylines | large model, mostly text | Kimi K3.1 Pro, GPT-6.2 Sol | human review |
+| Qwen4 Max, thinking | 89% [83, 94] | 2.10 | 2.6 s |
+| GPT-6 Luna Decisions | 88% [82, 93] | 0.11 | 0.3 s |
+| Kimi K3.1 Pro | 88% [82, 93] | 3.69 | 1.8 s |
+| HY4.1 Flash | 88% [82, 92] | 0.18 (price assumed) | 0.7 s |
+| HY4 Flash | 87% [81, 92] | 0.08 | 0.8 s |
+| MiniMax M4, GLM 5.4, Inkling 2 Small, GPT-6.1 Terra, GLM 5.3 Flash, GPT-6.2 Sol, Muse Spark, Inkling 2 Mini, GPT-6 Luna, MiniMax M3.1 Flash, DeepSeek V4.1 Flash | 85-87% | 0.15-2.76 | 0.7-1.6 s |
+| CLIP, local | 73% [65, 80] | 0 | - |
+| Rune, Drex and every other model given only CLIP's tags as text | 72-73%, Kimi not compared | 0.01-1.03 | 0.1-1 s |
 
-Providers are OpenAI and Fireworks only, so Zoom, Jev and others above are context, not candidates.
-Fireworks' embedding and reranker models are text-only and have no job here yet.
+- No image model is reliably better than another here; all beat CLIP. Eight albums were missed by all
+  eight models checked, so some labels are probably wrong or ambiguous.
+- Confidence is usable. Luna Decisions: 98% right when at least 90% sure (87 albums), 44% below 60%
+  (16 albums). CLIP: 97-100% right when at least 60% sure (52 albums), 57% below.
+- 128 px tiles halve the price; scores were 1 to 5 points lower. Keep 256 px.
 
-**Activities.** CLIP's 73% is on 23 broad event types. Personal libraries hold niche ones (snow
-sports, hunting, paragliding, monuments), where CLIP labels are expected to be weak. So CLIP tags are
-only a hint in the prompt, and an image model decides once per moment, not per photo. The bake-off
-uses 40 activities including "none of these".
+**Best 4 of 16 for a highlight album (40 albums; 0 random, 1 perfect)**
 
-**Nexus.** [Fireworks Nexus Auto](https://docs.fireworks.ai/nexus/auto.md) (model id `auto`) picks a
-model per request and works with a normal Fireworks key. Its docs do not say whether images are
-accepted. A router also makes cost and results vary between runs, so it must win clearly to be used.
+| Method | 768 px request (photos are 500 px) | 250 px | USD/1k at 250 px |
+|---|---|---|---|
+| **local head + HY4 Flash** | 0.48 [0.37, 0.58] | **0.50 [0.40, 0.59]** | 0.014 |
+| local head + GLM 5.3 Flash | 0.49 [0.37, 0.59] | 0.47 [0.39, 0.56] | 0.031 |
+| HY4 Flash | 0.42 | 0.40 | 0.014 |
+| GLM 5.3 Flash | 0.40 | 0.42 | 0.031 |
+| local head | 0.39 | - | 0 |
+| DeepSeek V4.1 Flash, HY4.1 Flash, MiniMax M3.1 Flash, GPT-6 Luna | 0.31-0.35 | 0.31-0.41 | 0.030-0.054 |
+| GPT-6 Luna Decisions | 0.30 | 0.29 | 0.020 |
+
+- At 250 px, adding HY4 Flash to the local head gains 0.10 [0.04, 0.17]; adding the head to HY4
+  Flash gains 0.10 [0.04, 0.16]. The combinations were tried after seeing the single scores, so
+  confirm them on family photos.
+- The local head was trained on other albums of the same dataset, an advantage it will not have on a
+  new library.
+- Best-worst ranking of eight costs more and did not do better: HY4.1 Flash 0.46, GPT-6.1 Terra 0.46,
+  MiniMax M4 0.45, Luna Decisions 0.44, Qwen4 Max 0.42, all within noise.
+- Thinking did not help MiniMax M4 or Qwen4 Max measurably.
+
+**Technical quality (300 photos, rank correlation):** local head 0.84, GLM 5.3 Flash 0.84, Luna
+Decisions 0.83, HY4 Flash 0.82, HY4.1 Flash 0.79, MiniMax M3.1 Flash 0.76. Keep it local.
+
+## Architecture
+
+| Stage | Model | Size sent | State |
+|---|---|---|---|
+| Junk and technical quality | local head on CLIP vectors | nothing | proven on public photos |
+| Event, confident | CLIP | nothing | proven for broad events, not for niche activities |
+| Event, unsure or niche | GPT-6 Luna Decisions (gives confidence) or HY4 Flash | one sheet, 256 px tiles | proven for broad events |
+| Keepers and star ratings | local head + HY4 Flash | 250 px thumbnail | promising, confirm on family photos |
+| Titles | small vision model, HY4 Flash or GLM 5.3 Flash first | one sheet | untested |
+| Storylines | large model, mostly text | a few thumbnails | untested |
+
+**Not used.** Nexus Auto (`auto`) answers 403 with an ordinary Fireworks key and asks for a Nexus
+subscription. Rune and Drex are text-only. Zoom, Jev and others need keys this project does not have.
+
+**Activities.** Personal libraries hold niche ones (snow sports, hunting, paragliding, monuments).
+The family test uses 40 activities including "none of these", decided once per moment.
 
 ## Image size
 Never send originals. Immich already keeps a 250 px thumbnail and a preview (1440 px by default).
@@ -79,7 +120,7 @@ Never send originals. Immich already keeps a 250 px thumbnail and a preview (144
 | Question | Send | Measured by |
 |---|---|---|
 | What is this moment? | one contact sheet of thumbnails | 128 against 256 px tiles |
-| Is this photo a keeper? | smallest size that does not lose accuracy | 250, 512, 768, 1080 px |
+| Is this photo a keeper? | smallest size that does not lose accuracy | 250, 512, 768, 1080 px; on public photos 250 was as good as 500 |
 | Which of these near-identical shots is best? | larger, as focus and eyes need detail | later, on stacks |
 
 Technical quality is judged locally, so no upload has to be large enough to show noise.

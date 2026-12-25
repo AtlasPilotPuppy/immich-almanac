@@ -123,12 +123,12 @@ def run(arm, task, budget, limit=None, workers=8, client=None):
     with ThreadPoolExecutor(workers) as pool:
         list(pool.map(one, todo))
     print(f"{arm.name:24} {task:20} cached {len(items) - len(todo):4} ok {stats['ok']:4} "
-          f"errors {stats['error']:3} stopped {stats['stopped']:3} ${stats['usd']:.4f}")
+          f"errors {stats['error']:3} stopped {stats['stopped']:3} ${stats['usd']:.4f}", flush=True)
 
 
 def spent_so_far():
     """Everything ever recorded, so the cap covers all runs together."""
-    return sum(json.loads(line).get("usd") or 0.0 for f in RESULTS.glob("*.jsonl") for line in f.open())
+    return sum(json.loads(line).get("usd") or 0.0 for f in RESULTS.rglob("*.jsonl") for line in f.open())
 
 
 def main():
@@ -140,12 +140,14 @@ def main():
     a = p.parse_args()
     arms, budget = load_arms(), Budget(a.budget, spent_so_far())
     names = list(arms) if a.arms == "all" else a.arms.split(",")
-    for name in names:
-        if not os.environ.get(arms[name].key_env):
-            print(f"skip {name}: {arms[name].key_env} not set")
-            continue
+    ready = [n for n in names if os.environ.get(arms[n].key_env)]
+    print("no key for:", sorted(set(names) - set(ready)) or "none")
+
+    def everything(name):
         for task in a.tasks.split(","):
             run(arms[name], task, budget, a.limit)
+    with ThreadPoolExecutor(max(len(ready), 1)) as pool:  # arms wait on different models, so run together
+        list(pool.map(everything, ready))
     print(f"spent in all runs: ${budget.spent:.4f} of ${a.budget:.2f}")
 
 

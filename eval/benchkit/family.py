@@ -136,7 +136,7 @@ def pick(per_activity=2, at_random=50, best=30):
             break
         take(i, "random")
     picked = [i for i in order if i in chosen]  # shuffled, so the reviewer cannot tell which is which
-    large = [i for i in picked if len(moments[i][0]) >= 24]
+    large = [i for i in picked if len(moments[i][0]) >= 16]
     large = set(large[:best])
     for sub in ("sheets", "photos"):
         (FAMILY / sub).mkdir(parents=True, exist_ok=True)

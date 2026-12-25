@@ -106,7 +106,7 @@ def per_unit(task, rows):
 
 
 def main():
-    table = defaultdict(list)
+    table, units = defaultdict(list), defaultdict(dict)
     for path in sorted((DATA / "results").glob("*.jsonl")):
         arm, task = path.stem.split("__")
         allrows = list(_read(path).values())
@@ -123,6 +123,8 @@ def main():
             value, more = boot(list(per_unit(task, rows).values())), ""
         secs = [r["seconds"] for r in rows if "seconds" in r]
         speed = f"p50 {np.median(secs):.1f}s" if secs else ""
+        if task != "quality" and len(rows) == len(allrows):
+            units[task][arm] = per_unit(task, rows)
         table[task].append((value[0], f"{arm:24} {value[0]:6.2f} [{value[1]:.2f}, {value[2]:.2f}]  "
                             f"${1000 * np.mean([r['usd'] for r in rows]):.3f}/1k  {speed:9} n={len(rows):4} "
                             f"err={len(allrows) - len(rows):3} {more}"))
@@ -131,6 +133,14 @@ def main():
         print(f"\n## {task} ({title.get(task, 'pick quality: 0 random, 1 best possible')})")
         for _, line in sorted(lines, reverse=True):
             print(line)
+        most = max((len(u) for u in units[task].values()), default=0)
+        full = {arm: u for arm, u in units[task].items() if len(u) == most}
+        if len(full) > 1:  # difference to the best arm on the very same albums
+            best = max(full, key=lambda arm: np.mean(list(full[arm].values())))
+            for arm in full:
+                d = boot([full[best][k] - full[arm][k] for k in full[best] if k in full[arm]])
+                if d[1] > 0:
+                    print(f"  clearly behind {best}: {arm} by {d[0]:.2f} [{d[1]:.2f}, {d[2]:.2f}]")
 
 
 if __name__ == "__main__":

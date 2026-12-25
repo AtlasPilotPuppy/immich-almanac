@@ -3,12 +3,12 @@
 All calls go through `models.Gateway` (consent, cache, budget, schema check). Model IDs and prices
 are configuration: catalogues change weekly. Details: research/fireworks.md, decision-models.md.
 
-| Tier | Unit | Asks | Starting candidate (untested) |
+| Tier | Unit | Asks | Model ([evidence](../decisions/0004-models-per-task.md)) |
 |---|---|---|---|
-| T1 decision | one stack primary | category, portrait, composition, keep, notable | chosen by bake-off |
-| T2 moment | contact sheet of up to 12 tiles | title, occasion, significance, key tiles | `glm-5p3-flash`, Flex |
-| T3 verify and rank | candidates of significant moments | confirm events and trips, best-worst ranking | `minimax-m4` |
-| T4 story | text plus a few thumbnails | storyline per trip, month, year, person | `kimi-k3p1-pro` |
+| T1 decision | one stack primary | category, portrait, composition, keep, notable | local head + `hy4-flash` on the thumbnail |
+| T2 moment | contact sheet of up to 12 tiles | title, occasion, significance, key tiles | event: GPT-6 Luna Decisions or `hy4-flash`; title: untested |
+| T3 verify and rank | candidates of significant moments | confirm events and trips, best-worst ranking | no gain shown over small models; skip unless family photos show one |
+| T4 story | text plus a few thumbnails | storyline per trip, month, year, person | untested |
 
 ## T1 needs a decision
 Fireworks' serverless decision models do not accept images. Run the bake-off in
