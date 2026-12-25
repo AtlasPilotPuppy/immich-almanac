@@ -121,8 +121,9 @@ def test_review_answers_default_to_not_sending():
     assert family.clean({"key": "event:a", "send": "yes", "labels": ["home/pets"]}, known)[1] == {"send": False}
     assert family.clean({"key": "event:a", "send": True, "labels": ["home/pets", "junk"],
                          "facets": FACETS}, known)[1]["labels"] == ["home/pets"]
+    skipped = {"key": "event:a", "send": True, "labels": ["home/pets"], "facets": {**FACETS, "scene": []}}
+    assert family.clean(skipped, known)[1]["facets"]["scene"] == []
     for bad in ({"key": "event:zzz", "send": True}, {"key": "event:a", "send": True, "labels": []},
-                {"key": "event:a", "send": True, "labels": ["home/pets"], "facets": {**FACETS, "scene": []}},
                 {"key": "event:a", "send": True, "labels": ["home/pets"], "facets": {**FACETS, "matters": ["nice", "special"]}},
                 {"key": "best:a", "send": True, "best": ["a_1", "../x", "a_2", "a_3"]}):
         with pytest.raises((ValueError, KeyError)):
@@ -180,6 +181,7 @@ def test_dimensions_are_asked_together_and_private_ones_are_not_sent(monkeypatch
     label = {"send": True, "labels": ["home/pets"], "facets": FACETS}
     (tmp_path / "labels.json").write_text(json.dumps({"event:a": label}))
     item, = tasks.TASKS["family_facets"]()
+    assert "light" in item.meta["truth"] and "scene" in item.meta["truth"]
     assert [q.name for q in item.questions] == ["scene", "subject", "light", "matters"]
     assert "alt flats" not in str(item.questions)  # added, but not used in an approved answer
     label["facets"] = {**FACETS, "scene": ["salt_flats"]}

@@ -32,7 +32,8 @@ how much it matters. Defaults: `eval/facets.toml`.
    and only for that user. The UI shows the estimated cost first. A new group rechecks moments marked
    "none of these" first.
 6. A person's correction always wins and is never overwritten by a later run.
-7. The picker is search-first, shows groups before activities, offers recently used ones, and works
+7. Every dimension has its own search-or-add box. Nothing is mandatory except one activity, and a
+   blocked button always says why. The picker is search-first, shows groups before activities, offers recently used ones, and works
    by keyboard and on a phone.
 
 Defaults: `eval/activities.toml` (moves to `contracts/` when Phase 3 starts).

@@ -192,7 +192,7 @@ def _family_facets(tile=256, context=False):
             yield Item(m["id"], "A contact sheet of photos taken on one occasion."
                        + ("\n" + m["context"] if context else ""),
                        [_shrink(FAMILY / "sheets" / f"{m['id']}.jpg", tile / 256)], questions,
-                       {"truth": label["facets"]})
+                       {"truth": {f: xs for f, xs in label["facets"].items() if xs or not facets()[f]["min"]}})
 
 
 def sendable():

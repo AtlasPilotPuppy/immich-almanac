@@ -199,7 +199,7 @@ def review(port=8765):
             elif path == "state":
                 with lock:
                     state = {"moments": shown, "labels": labels, "groups": taxonomy(), "own": own_keys(),
-                             "facets": facets(), "drafts": drafts}
+                             "facets": facets(), "drafts": drafts, "version": 3}
                     self.reply(200, "application/json", json.dumps(state).encode())
             elif path in files:
                 self.reply(200, "image/jpeg", (FAMILY / path).read_bytes())
@@ -262,7 +262,7 @@ def draft(label):
     labels = list(dict.fromkeys(h["activity"] for h in hits if h.get("activity")))
     if len(labels) > 1:
         labels = [x for x in labels if x != "other/other"]
-    return {"labels": labels[:3], "place": next((h["place"] for h in hits if h.get("place")), place),
+    return {"labels": labels[:6], "place": next((h["place"] for h in hits if h.get("place")), place),
             "facets": {f: list(dict.fromkeys(h[f] for h in hits if f in h)) for f in facets()}}
 
 
@@ -323,12 +323,12 @@ def clean(body, known):
         groups = taxonomy()
         valid = {f"{g}/{k}" for g, v in groups.items() for k in ["", *v["activities"]]}
         chosen = [x for x in body["labels"] if x in valid]
-        if not 1 <= len(chosen) <= 3:
-            raise ValueError("one to three labels")
+        if not 1 <= len(chosen) <= 6:
+            raise ValueError("one to six labels")
         ticked = {}
         for f, v in facets().items():
             ticked[f] = [x for x in body["facets"].get(f, []) if x in v["options"]]
-            if not v["min"] <= len(ticked[f]) <= v.get("max", 99):
+            if len(ticked[f]) > v.get("max", 99):  # fewer than "min" is allowed and means "not answered"
                 raise ValueError(f"{f}: wrong number of options")
         return key, {"send": True, "labels": chosen, "place": str(body.get("place") or "")[:100], "facets": ticked}
     best = sorted(set(body["best"]) & set(moment["photos"]))

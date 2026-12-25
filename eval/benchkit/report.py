@@ -142,11 +142,14 @@ def main():
             continue
         if task.startswith("family_facets"):
             for facet in rows[0]["answers"]:
-                got = {r["id"]: agreement(r["answers"][facet], r["meta"]["truth"].get(facet, [])) for r in rows}
+                got = {r["id"]: agreement(r["answers"][facet], r["meta"]["truth"].get(facet, [])) for r in rows
+                       if facet in r["meta"]["truth"]}  # a dimension the person skipped is not scored
+                if not got:
+                    continue
                 v = boot(list(got.values()))
                 units[f"{task} {facet}"][arm] = got
                 table[f"{task} {facet}"].append((v[0], f"{arm:24} {v[0]:6.2f} [{v[1]:.2f}, {v[2]:.2f}]  "
-                                                 f"${1000 * np.mean([r['usd'] for r in rows]):.3f}/1k for all n={len(rows)}"))
+                                                 f"${1000 * np.mean([r['usd'] for r in rows]):.3f}/1k for all n={len(got)}"))
             continue
         if task == "quality":
             pairs = np.array([(r["answers"]["quality"]["value"], r["meta"]["human"]) for r in rows if r["answers"]["quality"]])
