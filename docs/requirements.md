@@ -32,7 +32,16 @@ how much it matters. Defaults: `eval/facets.toml`.
    and only for that user. The UI shows the estimated cost first. A new group rechecks moments marked
    "none of these" first.
 6. A person's correction always wins and is never overwritten by a later run.
-7. Every dimension has its own search-or-add box. Nothing is mandatory except one activity, and a
+7. **Setting up a personal hierarchy.** Defaults cannot cover everyone's hobbies (bush flying, paragliding).
+   Users can add entries by hand, or describe what they do in a sentence or two and let a language
+   model draft groups, activities and matching scenes and subjects:
+   - the draft reuses existing entries, and names what tells close neighbours apart (paragliding or
+     hang gliding, a paved airfield or a bush strip);
+   - nothing is added until the user accepts, edits or removes each line;
+   - only the text they typed and the current list of names are sent, no photos and no other user's
+     entries, and only if the user's consent setting allows cloud use;
+   - accepted entries follow rule 5, so moments already in the group are checked again.
+8. Every dimension has its own search-or-add box. Nothing is mandatory except one activity, and a
    blocked button always says why. The picker is search-first, shows groups before activities, offers recently used ones, and works
    by keyboard and on a phone.
 
@@ -42,8 +51,10 @@ Defaults: `eval/activities.toml` (moves to `contracts/` when Phase 3 starts).
 1. Models fill in every dimension; a person accepts with one action or corrects. Agreement between
    small models is shown as filled in, a single model's guess as "maybe".
 2. A photo can be taken out of a moment, or put back, by tapping it. Automatic removals show why.
-3. Corrections are kept as the truth, and used to measure and tune detection for that library.
-4. Nothing is sent for detection until consent covers it (here: a quick screen of the sets).
+3. A person can split a moment between two photos, or merge neighbours. A split or merge is never
+   undone by a later run, and both are used to calibrate the splitting rules.
+4. Corrections are kept as the truth, and used to measure and tune detection for that library.
+5. Nothing is sent for detection until consent covers it (here: a quick screen of the sets).
 
 ## R2. Things people can make
 | Item | Built from |
