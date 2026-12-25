@@ -4,8 +4,10 @@ from __future__ import annotations
 import io
 import json
 import random
+import tomllib
 from dataclasses import dataclass, field
 from functools import partial
+from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageOps
 
@@ -21,27 +23,6 @@ EVENTS = {
     "Protest": "protest or march", "ReligiousActivity": "religious ceremony", "Show": "show, concert or parade",
     "Sports": "watching a sports game", "ThemePark": "theme park", "UrbanTrip": "city trip",
     "Wedding": "wedding", "Zoo": "zoo or aquarium"}
-
-
-# What one family's moments are likely to show, niche pursuits included. "other" keeps models honest.
-ACTIVITIES = {
-    "snow_sports": "skiing or snowboarding", "hunting": "hunting or shooting", "fishing": "fishing",
-    "paragliding": "paragliding, skydiving or hang gliding", "climbing": "rock climbing or mountaineering",
-    "water_sports": "surfing, diving, kayaking or paddling", "boating": "boat trip or cruise",
-    "cycling": "cycling or mountain biking", "motorsport": "motorbikes, racing or off-road driving",
-    "riding": "horse riding", "camping": "camping", "hiking": "hike or nature walk", "beach": "beach or lake day",
-    "pool": "swimming pool", "landmark": "visiting a monument, landmark or tourist attraction",
-    "museum": "museum or gallery", "city": "walking around a city", "travel": "airport, flight, train or road trip",
-    "theme_park": "theme park or fairground", "zoo": "zoo, aquarium or farm animals",
-    "team_sport": "playing or watching a ball game", "running": "race or running event", "gym": "gym or fitness",
-    "concert": "concert, show or festival", "wedding": "wedding", "birthday": "birthday party",
-    "graduation": "graduation or award", "religious": "religious ceremony or festival such as Diwali or Holi",
-    "christmas": "Christmas", "halloween": "Halloween or costume party", "baby": "baby or newborn at home",
-    "kids_play": "children playing at home or in a playground", "pets": "pets",
-    "meal": "restaurant or shared meal", "cooking": "cooking or food preparation",
-    "gathering": "family or friends gathering at home", "gardening": "gardening or yard work",
-    "building": "home improvement, repair or construction", "work": "work, office or conference",
-    "objects": "things photographed for reference: products, documents, screens", "other": "none of these"}
 
 
 @dataclass(frozen=True)
@@ -69,9 +50,6 @@ IMPORTANCE = Question("importance", "score", "How much would the album's owner w
 QUALITY = Question("quality", "score", "Rate the technical quality: focus, noise, exposure, colour.",
                    levels=("bad", "poor", "fair", "good", "excellent"))
 EVENT = Question("event", "choice", "What event do these photos from one album show?", options=tuple(EVENTS.items()))
-ACTIVITY = Question("event", "choice", "What are the people doing, or what is being visited, in these photos taken "
-                    "on one occasion? Choose the most specific option.", options=tuple(ACTIVITIES.items()))
-
 
 def jpeg(path, side=768) -> bytes:
     image = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
@@ -181,29 +159,60 @@ def _family_photo(key):
     return FAMILY / "photos" / f"{key}.jpg"
 
 
+def taxonomy():
+    """{group: {"name", "activities": {id: text}}}: the defaults plus whatever the family added."""
+    groups = tomllib.loads((Path(__file__).resolve().parents[1] / "activities.toml").read_text())
+    own = FAMILY / "own.json"
+    for g, added in (json.loads(own.read_text()) if own.exists() else {}).items():
+        groups.setdefault(g, {"name": added["name"], "activities": {}})["activities"].update(added["activities"])
+    return groups
+
+
+ASK = "in these photos taken on one occasion"
+
+
+def group_question():
+    """Layer 1. Each group is described by its activities, so a model knows where a niche one belongs."""
+    return Question("event", "choice", f"What are the people doing, or what is being visited, {ASK}?",
+                    options=tuple((g, f"{v['name']}: {', '.join(v['activities'].values())}")
+                                  for g, v in taxonomy().items()))
+
+
+def specific_question(group):
+    """Layer 2, asked only within one group."""
+    v = taxonomy()[group]
+    return Question("event", "choice", f"Which kind of \"{v['name']}\" is shown {ASK}?",
+                    options=tuple((f"{group}/{k}", d) for k, d in v["activities"].items())
+                    + ((f"{group}/", "cannot tell which"),))
+
+
+def flat_question():
+    """The alternative to two layers: every activity in one list."""
+    return Question("event", "choice", f"What are the people doing, or what is being visited, {ASK}? "
+                    "Choose the most specific option.",
+                    options=tuple((f"{g}/{k}", f"{v['name']}: {d}") for g, v in taxonomy().items()
+                                  for k, d in v["activities"].items()))
+
+
 def _shrink(path, share):
     """A sheet as if built from smaller tiles."""
     return jpeg(path, round(1024 * share))
 
 
-def _family_event(image, context, tile=256):
+def _family_event(kind="flat", image=True, context=False, tile=256):
     for m, label in approved("event"):
         text = "A contact sheet of photos taken on one occasion." if image else "Photos taken on one occasion."
-        yield Item(m["id"], text + ("\n" + m["context"] if context else ""),
-                   [_shrink(FAMILY / "sheets" / f"{m['id']}.jpg", tile / 256)] if image else [],
-                   [ACTIVITY], {"labels": label["labels"], "picked_by": m["picked_by"]})
-
-
-def family_event():
-    return _family_event(True, False)
-
-
-def family_event_context():
-    return _family_event(True, True)
-
-
-def family_event_text():
-    return _family_event(False, True)
+        text += "\n" + m["context"] if context else ""
+        images = [_shrink(FAMILY / "sheets" / f"{m['id']}.jpg", tile / 256)] if image else []
+        labels = label["labels"]  # "group/activity", or "group/" when the reviewer was unsure which
+        groups = sorted({x.split("/")[0] for x in labels})
+        meta = {"labels": labels, "groups": groups, "picked_by": m["picked_by"]}
+        if kind == "specific":  # asked for the true group; the report combines it with layer 1
+            for g in groups:
+                if any(x.startswith(g + "/") and x != g + "/" for x in labels):
+                    yield Item(f"{m['id']}/{g}", text, images, [specific_question(g)], {**meta, "group": g})
+        else:
+            yield Item(m["id"], text, images, [flat_question() if kind == "flat" else group_question()], meta)
 
 
 def _family_albums():
@@ -224,8 +233,14 @@ def family_rank_sets():
 
 
 TASKS = {f.__name__: f for f in (event, event_text, importance, importance_context, rank_sets, quality,
-                                 family_event, family_event_context, family_event_text, family_importance,
-                                 family_rank_sets)}
+                                 family_importance, family_rank_sets)}
+TASKS |= {"family_flat": partial(_family_event, "flat"),
+          "family_group": partial(_family_event, "group"),
+          "family_specific": partial(_family_event, "specific"),
+          "family_group_context": partial(_family_event, "group", context=True),
+          "family_specific_context": partial(_family_event, "specific", context=True),
+          "family_group_text": partial(_family_event, "group", image=False, context=True),
+          "family_group_128px": partial(_family_event, "group", tile=128)}
 
 # The same questions at other image sizes. Immich keeps a 250 px thumbnail and a preview (1440 px by
 # default); anything between is a downscaled preview. CUFED photos are only 500 px, so larger sizes can
@@ -234,4 +249,3 @@ for _side in (250, 512, 1080):
     TASKS[f"family_importance_{_side}px"] = partial(family_importance, _side)
 TASKS["importance_250px"] = partial(_importance, False, 250)
 TASKS["event_128px"] = partial(event, 128)
-TASKS["family_event_128px"] = partial(_family_event, True, False, 128)

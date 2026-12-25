@@ -9,6 +9,7 @@ trips, rate images and produce recaps, using local computation first and paid mo
 |---|---|
 | [Architecture](docs/architecture.md) | components and rules |
 | [Roadmap](docs/roadmap.md) | phases and exit criteria |
+| [Requirements](docs/requirements.md) | two-layer activities; albums, books and calendars |
 | [Pipeline specs](docs/pipeline/) | what each stage does |
 | [Research](docs/research/) | Immich, providers, prior art, quality signals |
 | [Security and privacy](docs/security-privacy.md) | consent and what leaves the server |

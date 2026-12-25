@@ -105,19 +105,42 @@ def test_only_explicitly_approved_family_moments_are_returned(monkeypatch, tmp_p
         (tmp_path / "sheets" / f"{i}.jpg").write_bytes(picture.getvalue())
     (tmp_path / "moments.json").write_text(json.dumps(
         [{"id": i, "stages": ["event"], "photos": [], "context": "Place: X", "picked_by": "random"} for i in ids]))
-    assert list(tasks.family_event()) == []
+    assert list(tasks.TASKS['family_flat']()) == []
     (tmp_path / "labels.json").write_text(json.dumps({
-        "event:yes": {"send": True, "labels": ["pets"]}, "event:no": {"send": False},
-        "event:odd": {"send": "true", "labels": ["pets"]}}))
-    for task in (tasks.family_event, tasks.family_event_text, tasks.family_event_context):
-        assert [i.id for i in task()] == ["yes"]
+        "event:yes": {"send": True, "labels": ["home/pets"]}, "event:no": {"send": False},
+        "event:odd": {"send": "true", "labels": ["home/pets"]}}))
+    for name in ("family_flat", "family_group", "family_group_text", "family_specific_context"):
+        assert [i.id.split("/")[0] for i in tasks.TASKS[name]()] == ["yes"]
 
 
 def test_review_answers_default_to_not_sending():
     known = {"event:a": {"photos": []}, "best:a": {"photos": ["a_1", "a_2", "a_3", "a_4", "a_5"]}}
-    assert family.clean({"key": "event:a", "send": "yes", "labels": ["pets"]}, known)[1] == {"send": False}
-    assert family.clean({"key": "event:a", "send": True, "labels": ["pets", "junk"]}, known)[1]["labels"] == ["pets"]
+    assert family.clean({"key": "event:a", "send": "yes", "labels": ["home/pets"]}, known)[1] == {"send": False}
+    assert family.clean({"key": "event:a", "send": True, "labels": ["home/pets", "junk"]}, known)[1]["labels"] == ["home/pets"]
     for bad in ({"key": "event:zzz", "send": True}, {"key": "event:a", "send": True, "labels": []},
                 {"key": "best:a", "send": True, "best": ["a_1", "../x", "a_2", "a_3"]}):
         with pytest.raises((ValueError, KeyError)):
             family.clean(bad, known)
+
+
+def test_people_can_extend_both_layers(monkeypatch, tmp_path):
+    for module in (tasks, family):
+        monkeypatch.setattr(module, "FAMILY", tmp_path)
+    assert family.add_own({"group": "snow", "activity": " Ski  joring "}) == "snow/ski_joring"
+    assert family.add_own({"group": None, "new_group": "Beekeeping", "activity": "Hive check"}) == "own_beekeeping/hive_check"
+    assert family.add_own({"group": "snow", "activity": "snowboarding"}) == "snow/snowboarding"
+    groups = tasks.taxonomy()
+    assert groups["snow"]["activities"]["ski_joring"] == "Ski joring" and groups["own_beekeeping"]["name"] == "Beekeeping"
+    assert "snow/ski_joring" in dict(tasks.flat_question().options)
+    with pytest.raises(ValueError):
+        family.add_own({"group": "snow", "activity": "../"})
+
+
+def test_two_layers_needs_both_answers_right():
+    def row(i, answer, labels):
+        return {"id": i, "meta": {"labels": labels, "groups": [x.split("/")[0] for x in labels]}, "answers": {"event": {answer: 1.0}}}
+    first = [row("a", "snow", ["snow/sledding"]), row("b", "snow", ["snow/sledding"]), row("c", "air", ["snow/sledding"]),
+             row("d", "snow", ["snow/"])]
+    second = [row("a/snow", "snow/sledding", ["snow/sledding"]), row("b/snow", "snow/snowboarding", ["snow/sledding"]),
+              row("c/snow", "snow/sledding", ["snow/sledding"])]
+    assert report.two_layers(first, second) == {"a": 1.0, "b": 0.0, "c": 0.0}

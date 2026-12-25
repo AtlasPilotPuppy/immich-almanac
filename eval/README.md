@@ -32,6 +32,8 @@ python -m benchkit.report
 | `importance`, `importance_context` | highlight-worthiness of one photo; without and with the event named |
 | `rank_sets` | best and worst of eight, combined into a ranking |
 | `quality` | technical quality |
-| `family_*` | the same on approved family moments, plus 40 activities and other image sizes |
+| `family_flat` | one list of every activity in `activities.toml` |
+| `family_group`, `family_specific` | the two-layer version; the report combines them |
+| `family_importance*`, `family_rank_sets` | highlights, at several image sizes |
 
 Results are cached per item, so a rerun costs nothing. Keys: `deploy/bench/compose.yml`.

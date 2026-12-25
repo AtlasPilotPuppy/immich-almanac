@@ -112,7 +112,8 @@ Decisions 0.83, HY4 Flash 0.82, HY4.1 Flash 0.79, MiniMax M3.1 Flash 0.76. Keep 
 subscription. Rune and Drex are text-only. Zoom, Jev and others need keys this project does not have.
 
 **Activities.** Personal libraries hold niche ones (snow sports, hunting, paragliding, monuments).
-The family test uses 40 activities including "none of these", decided once per moment.
+The family test uses two layers, 18 groups and then about 140 activities, decided once per moment, and
+compares that with one flat list. See [requirements](../requirements.md).
 
 ## Image size
 Never send originals. Immich already keeps a 250 px thumbnail and a preview (1440 px by default).

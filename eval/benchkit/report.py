@@ -74,8 +74,28 @@ def _albums(rows, key):
     return out
 
 
+def top(row):
+    answer = row["answers"]["event"]
+    return max(answer, key=answer.get) if answer else None
+
+
+def two_layers(groups, specifics):
+    """End to end: layer 1 must find the group, then layer 2 the activity in it."""
+    second = {r["id"]: r for r in specifics}
+    out = {}
+    for r in groups:
+        if any(not x.endswith("/") for x in r["meta"]["labels"]):
+            follow = second.get(f"{r['id']}/{top(r)}")
+            out[r["id"]] = float(follow is not None and top(follow) in r["meta"]["labels"])
+    return out
+
+
 def per_unit(task, rows):
     """One number per independent unit (album or photo), so arms can be compared in pairs."""
+    if task.startswith(("family_flat", "family_group", "family_specific")):
+        truth = "groups" if task.startswith("family_group") else "labels"
+        sure = [r for r in rows if truth == "groups" or any(not x.endswith("/") for x in r["meta"]["labels"])]
+        return {r["id"]: float(top(r) in r["meta"][truth]) for r in sure}
     task = task.removeprefix("family_")
     if task.startswith("event"):
         return {r["id"]: float(bool(r["answers"]["event"]) and
@@ -125,10 +145,22 @@ def main():
         speed = f"p50 {np.median(secs):.1f}s" if secs else ""
         if task != "quality" and len(rows) == len(allrows):
             units[task][arm] = per_unit(task, rows)
+        if task.startswith("family_flat"):
+            more = f"right group {np.mean([(top(r) or '').split('/')[0] in r['meta']['groups'] for r in rows]):.2f}"
         table[task].append((value[0], f"{arm:24} {value[0]:6.2f} [{value[1]:.2f}, {value[2]:.2f}]  "
                             f"${1000 * np.mean([r['usd'] for r in rows]):.3f}/1k  {speed:9} n={len(rows):4} "
                             f"err={len(allrows) - len(rows):3} {more}"))
-    title = {t: "accuracy" for t in table if "event" in t} | {"quality": "rank correlation with humans"}
+    for path in sorted((DATA / "results").glob("*__family_group*.jsonl")):
+        other = path.with_name(path.name.replace("family_group", "family_specific"))
+        if other.exists():
+            arm, task = path.stem.split("__")
+            pair = [[r for r in _read(p).values() if "answers" in r] for p in (path, other)]
+            name = task.replace("family_group", "family_two_layers")
+            units[name][arm] = two_layers(*pair)
+            v = boot(list(units[name][arm].values()))
+            cost = 1000 * sum(np.mean([r["usd"] for r in rows]) for rows in pair)
+            table[name].append((v[0], f"{arm:24} {v[0]:6.2f} [{v[1]:.2f}, {v[2]:.2f}]  ${cost:.3f}/1k"))
+    title = {t: "accuracy" for t in table if "event" in t or t.startswith(("family_flat", "family_group", "family_spec", "family_two"))} | {"quality": "rank correlation with humans"}
     for task, lines in table.items():
         print(f"\n## {task} ({title.get(task, 'pick quality: 0 random, 1 best possible')})")
         for _, line in sorted(lines, reverse=True):

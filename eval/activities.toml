@@ -1,0 +1,196 @@
+# Default two-layer activity list: a group, then a specific activity. Users add to both layers.
+# Ids are stable and stored; the text is what models and people read.
+[snow]
+name = "Snow sports"
+[snow.activities]
+resort_skiing = "resort skiing on groomed pistes"
+backcountry_skiing = "backcountry skiing or ski touring"
+cross_country_skiing = "cross-country skiing"
+snowboarding = "snowboarding"
+splitboarding = "splitboarding"
+snow_kiting = "snow kiting"
+snowshoeing = "snowshoeing"
+sledding = "sledding or tubing"
+snowmobiling = "snowmobiling"
+ice_skating = "ice skating"
+snow_play = "playing in the snow"
+[air]
+name = "Air sports"
+[air.activities]
+paragliding = "paragliding"
+hang_gliding = "hang gliding"
+skydiving = "skydiving"
+speed_flying = "speed flying or speed riding"
+paramotoring = "paramotoring"
+base_jumping = "BASE jumping or wingsuit flying"
+ballooning = "hot air balloon ride"
+piloting = "flying a small aircraft or glider"
+bungee = "bungee jumping or zip line"
+drones = "flying a drone or model aircraft"
+[mountain]
+name = "Climbing and mountains"
+[mountain.activities]
+rock_climbing = "outdoor rock climbing"
+indoor_climbing = "indoor climbing or bouldering gym"
+bouldering = "outdoor bouldering"
+ice_climbing = "ice climbing"
+mountaineering = "mountaineering on snow, glacier or summit"
+via_ferrata = "via ferrata"
+canyoneering = "canyoneering or caving"
+[trail]
+name = "Trails and camping"
+[trail.activities]
+hiking = "day hike"
+backpacking = "backpacking with overnight packs"
+camping = "tent camping"
+rv_camping = "RV, van or cabin stay"
+trail_running = "trail running"
+picnic = "picnic or park visit"
+wildlife = "wildlife or bird watching"
+stargazing = "night sky, aurora or stargazing"
+scenic_view = "stopping at a scenic viewpoint"
+[water]
+name = "Water sports"
+[water.activities]
+surfing = "surfing"
+kite_surfing = "kite surfing or windsurfing"
+scuba = "scuba diving"
+snorkeling = "snorkeling"
+kayaking = "kayaking or canoeing"
+paddleboarding = "paddleboarding"
+rafting = "white-water rafting"
+wakeboarding = "wakeboarding or water skiing"
+jet_ski = "jet ski"
+sailing = "sailing"
+motorboat = "motorboat or lake boat day"
+pool = "swimming pool or water park"
+beach = "beach day"
+lake_swim = "swimming in a lake or river"
+[hunt_fish]
+name = "Hunting, shooting and fishing"
+[hunt_fish.activities]
+hunting = "hunting"
+range = "target shooting at a range"
+archery = "archery"
+fly_fishing = "fly fishing"
+fishing = "fishing from shore or boat"
+ice_fishing = "ice fishing"
+[wheels]
+name = "Cycling and motorsport"
+[wheels.activities]
+road_cycling = "road cycling"
+mountain_biking = "mountain biking"
+casual_cycling = "casual bike ride"
+motorcycling = "motorcycle riding"
+dirt_biking = "dirt biking or ATV"
+off_road = "off-road driving"
+track_day = "car racing, karting or track day"
+car_show = "car show or a car itself"
+[sport]
+name = "Sports and fitness"
+[sport.activities]
+ball_play = "playing a ball or team sport"
+ball_watch = "watching a sports game in a stadium"
+race = "running race or triathlon"
+gym = "gym workout"
+yoga = "yoga or dance class"
+martial_arts = "martial arts"
+golf = "golf"
+racket = "tennis, badminton or pickleball"
+horse_riding = "horse riding"
+[sights]
+name = "Sights and attractions"
+[sights.activities]
+monument = "monument, memorial or famous landmark"
+historic = "castle, fort, ruins or historic site"
+worship = "visiting a temple, church or mosque as a sight"
+museum = "museum or gallery"
+natural_wonder = "famous natural sight such as a waterfall or canyon"
+city = "walking around a city"
+skyline = "observation deck or skyline view"
+theme_park = "theme park or fair"
+zoo = "zoo or aquarium"
+farm = "farm, orchard or pumpkin patch"
+garden = "botanical garden"
+[travel]
+name = "Getting there"
+[travel.activities]
+flight = "airport or airplane"
+road_trip = "road trip or driving"
+train = "train journey"
+ferry = "ferry"
+cruise = "cruise ship"
+hotel = "hotel room or resort"
+[celebration]
+name = "Celebrations"
+[celebration.activities]
+birthday = "birthday"
+wedding = "wedding ceremony or reception"
+engagement = "engagement or proposal"
+mehndi = "mehndi, sangeet or haldi"
+baby_shower = "baby shower or gender reveal"
+graduation = "graduation"
+anniversary = "anniversary or award"
+farewell = "farewell or retirement party"
+party = "party or night out"
+[holiday]
+name = "Holidays and religion"
+[holiday.activities]
+christmas = "Christmas"
+thanksgiving = "Thanksgiving"
+halloween = "Halloween"
+new_year = "New Year's Eve"
+diwali = "Diwali"
+holi = "Holi"
+raksha_bandhan = "Raksha Bandhan"
+ganesh_navratri = "Ganesh Chaturthi, Navratri or Durga Puja"
+eid = "Eid"
+easter = "Easter"
+fireworks = "Fourth of July or fireworks"
+puja = "puja or home worship"
+service = "religious service or baptism"
+[show]
+name = "Shows and nightlife"
+[show.activities]
+concert = "concert or music festival"
+theatre = "theatre, dance or school performance"
+parade = "parade or street festival"
+exhibition = "fair, expo or convention"
+bar = "bar, brewery or winery"
+[food]
+name = "Food and drink"
+[food.activities]
+restaurant = "restaurant or cafe"
+home_meal = "meal at home"
+cooking = "cooking or baking"
+barbecue = "barbecue or cookout"
+[home]
+name = "Family and home"
+[home.activities]
+newborn = "newborn or baby"
+kids_play = "children playing"
+school = "school or daycare"
+gathering = "family or friends at home"
+pets = "pets"
+portrait = "portrait or selfie session"
+games = "board, card or video games"
+gardening = "gardening or yard work"
+diy = "home repair, building or moving house"
+crafts = "arts, crafts or music making"
+[work]
+name = "Work"
+[work.activities]
+office = "office or colleagues"
+conference = "conference or talk"
+site = "job site, lab or equipment"
+[reference]
+name = "Reference and records"
+[reference.activities]
+document = "document, receipt or note"
+screen = "screen or screenshot"
+product = "product, label or shopping"
+object = "object photographed as a record"
+[other]
+name = "None of these"
+[other.activities]
+other = "none of these"

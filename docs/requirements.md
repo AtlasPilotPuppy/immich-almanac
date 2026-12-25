@@ -1,0 +1,48 @@
+# Requirements added after the first plan
+
+Agreed scope, not built yet. Each needs a full spec before its phase starts.
+
+## R1. Two-layer activities
+1. Every moment gets a **group** (snow sports, air sports, celebrations) and, when clear enough, a
+   **specific activity** (backcountry skiing, resort skiing, snowboarding, snow kiting).
+2. Two steps: find the group, then choose only among that group's activities. "Cannot tell which"
+   is a valid answer and keeps the group alone. A moment may have up to three activities.
+3. **Users can add to both layers** in the web UI, and rename or hide defaults for themselves. An
+   admin can promote a user's addition to the whole server.
+4. Ids never change; names can. Merging two activities keeps the old id as an alias.
+5. Adding an activity rechecks only moments already in that group, newest first, within the budget
+   and only for that user. The UI shows the estimated cost first. A new group rechecks moments marked
+   "none of these" first.
+6. A person's correction always wins and is never overwritten by a later run.
+7. The picker is search-first, shows groups before activities, offers recently used ones, and works
+   by keyboard and on a phone.
+
+Defaults: `eval/activities.toml` (moves to `contracts/` when Phase 3 starts).
+
+## R2. Things people can make
+| Item | Built from |
+|---|---|
+| Trip album | a trip and its moments |
+| Trip photo book | a trip, with places, dates and a storyline |
+| People album | one or more named people, over a period |
+| People photo book | the same, laid out by year or theme |
+| Yearbook | a year of moments, balanced across months and people |
+| Calendar | 12 months plus cover, one or more picks each, optional birthdays |
+| More later | cards, posters, wall prints; new types should not need a new pipeline |
+
+1. **Who:** admins, and the Immich users an admin allows, per item type. Off for others by default.
+2. **Whose photos:** the creator's own and those already shared with them in Immich. Being an admin
+   does not give access to other people's photos. Adding someone else's private photo needs their yes.
+3. **Flow:** choose type and source, get a draft, edit (swap, reorder, crop, captions, cover),
+   approve, export. Nothing is shared or exported without approval.
+4. Albums are ordinary Immich albums. Books and calendars are Almanac documents that point to Immich
+   photos, exported as print-ready PDF and as page images.
+5. **Print quality:** originals are read only at export, locally. Warn below 250 dpi at the printed
+   size. Bleed, safe margins and page size come from a chosen preset.
+6. Never cut a face when cropping. Do not repeat near-identical photos. Leave out sensitive photos and
+   events unless the owner adds them.
+7. A draft keeps its content when moments are recomputed; the UI offers the changes instead.
+8. Undo and an audit record apply, as for every other write.
+
+**Open:** which print sizes and services to support first; whether several people can edit one book;
+whether captions are written by a model, by people, or drafted and then edited; languages.

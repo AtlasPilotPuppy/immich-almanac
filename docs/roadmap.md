@@ -6,12 +6,13 @@ Each phase is implemented from the specs named. Scope is 2022 onward until Phase
 |---|---|---|---|
 | 1. Gold set | Labelling tool: stack boundaries, junk, moment boundaries, favourites | eval/README.md | about 2,000 images labelled across years and users |
 | 2. Stacks | Features, PDQ, stacking; SQL and API publishers with their own role; undo | similarity-and-stacking, quality-gate | precision >= 0.98; second run is a no-op; undo restores; web and mobile checked |
-| 3. Moments and ratings | Moments, trips, inferred location, provisional stars, proposed-archive album | moments-and-trips, people-and-place-index, ratings | boundary F1 >= 0.8; one user live, then all |
+| 3. Moments and ratings | Moments, trips, two-layer activities (R1), inferred location, provisional stars, proposed-archive album | requirements, moments-and-trips, people-and-place-index, ratings | boundary F1 >= 0.8; one user live, then all |
 | 4. Cloud tiers | Probe, bake-off, T1 and T2, sensitivity gate | cloud-tiers, security-privacy | spend within projection; no call for a refused user |
 | 5. Highlights and recaps | T3, T4, ranking, recap albums, replays | highlights-and-recaps | one trip, year and person recap approved |
 | 6. Print and frame | Original checks, selection | print-and-frame | a print set of about 100 approved |
+| 6b. Creations | Trip and people albums, photo books, yearbooks, calendars; draft, edit, export (R2). Needs the web UI | requirements | one trip book and one calendar approved and printed |
 | 7. History correction | Detect, propose, confirm, write. Move earlier if digitized sets are large | history-correction | proposals match a hand-dated sample |
-| 8. Production | Rust workers, Node web UI, watch new uploads, packaging | architecture | matches fixtures; clean install |
+| 8. Production | Rust workers, Node web UI (activity editor, creation permissions), watch new uploads, packaging | architecture | matches fixtures; clean install |
 
 Videos join moments by time and place from Phase 3; video analysis comes after Phase 6.
 

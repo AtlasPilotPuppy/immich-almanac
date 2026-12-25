@@ -3,6 +3,7 @@
     python -m benchkit.family vectors   # BENCH_DSN: copy Immich's CLIP vectors out of a restored dump
     python -m benchkit.family pick      # BENCH_ML_URL, BENCH_PATHS: choose moments, render small copies
     python -m benchkit.family review    # local page: label, or refuse, each moment
+    python -m benchkit.family baseline  # after review: CLIP's answers, for comparison
 Runs on the host, never in the container that holds provider keys.
 """
 from __future__ import annotations
@@ -21,8 +22,8 @@ import numpy as np
 
 from benchkit import DATA
 from benchkit.data import SEED, _even
-from benchkit.local import _predict, _unit
-from benchkit.tasks import ACTIVITIES, FAMILY, jpeg, sheet
+from benchkit.local import _predict, _save, _unit
+from benchkit.tasks import FAMILY, jpeg, sheet, taxonomy
 
 LOCAL = DATA.parents[1] / "local"  # ids and paths stay here, outside the folder the key container sees
 SENSITIVE = ["a nude or partly undressed person", "a baby or child in the bath", "a person in underwear",
@@ -79,7 +80,7 @@ def _share(vecs, wanted, neutral):
     return p[:, :len(wanted)].sum(1) / p.sum(1)
 
 
-def pick(per_activity=2, at_random=50, best=30):
+def pick(activities=90, at_random=40, best=30):
     import httpx
     if (FAMILY / "labels.json").exists():
         raise SystemExit("labels exist: a new sample would not match them")
@@ -87,8 +88,9 @@ def pick(per_activity=2, at_random=50, best=30):
     meta, vecs = json.loads((folder / "meta.json").read_text()), _unit(np.load(folder / "vectors.npy"))
     with httpx.Client() as c:
         text = lambda items: np.stack([_unit(_predict(c, "textual", f"a photo of {t}")) for t in items])
-        names = [k for k in ACTIVITIES if k != "other"]
-        acts, sensitive, ordinary = text([ACTIVITIES[k] for k in names]), text(SENSITIVE), text(ORDINARY)
+        known = {f"{g}/{k}": d for g, v in taxonomy().items() if g != "other" for k, d in v["activities"].items()}
+        names = list(known)
+        acts, sensitive, ordinary = text(list(known.values())), text(SENSITIVE), text(ORDINARY)
     held = _share(vecs, sensitive, ordinary) > 0.3
     maps = [pair.split("=", 1) for pair in os.environ["BENCH_PATHS"].split(";")]  # container=host;...
 
@@ -123,12 +125,9 @@ def pick(per_activity=2, at_random=50, best=30):
         chosen[i] = why
         days.add(day)
         return True
-    for j in range(len(names)):
-        got = 0
-        for i in np.argsort(-probs[:, j]):
-            got += take(int(i), "activity")
-            if got == per_activity:
-                break
+    for j in np.argsort(-probs.max(0)):  # activities this library most likely contains come first
+        if len(chosen) < activities:
+            any(take(int(i), "activity") for i in np.argsort(-probs[:, j]))
     order = rng.sample(range(len(moments)), len(moments))
     goal = len(chosen) + at_random
     for i in order:
@@ -154,10 +153,10 @@ def pick(per_activity=2, at_random=50, best=30):
                              f"over {(when[ids[-1]] - when[ids[0]]) / 60:.0f} minutes; {len(ids)} photos.",
                              "Place: " + ("; ".join(places) or "unknown"),
                              "Local image tagger, match strength: "
-                             + ", ".join(f"{names[t]} {probs[i][t]:.2f}" for t in top)])
+                             + ", ".join(f"{known[names[t]]} {probs[i][t]:.2f}" for t in top)])
         rows.append({"id": mid, "stages": ["event", "best"] if photos else ["event"], "photos": photos,
                      "context": context, "picked_by": chosen[i],
-                     "clip": {names[t]: float(probs[i][t]) for t in top}})
+                     "clip": {k: round(float(p), 5) for k, p in zip(names, probs[i])}})
         private[mid] = [meta[k][0] for k in ids]
     with ProcessPoolExecutor(8) as pool:
         fine = set(pool.map(_render, jobs)) - {None}
@@ -175,6 +174,7 @@ def review(port=8765):
     store, lock, token = FAMILY / "labels.json", threading.Lock(), secrets.token_urlsafe(16)
     labels = json.loads(store.read_text()) if store.exists() else {}
     known = {f"{s}:{m['id']}": m for m in moments for s in m["stages"]}
+    shown = [{k: v for k, v in m.items() if k not in ("clip", "picked_by")} for m in moments]  # no hints
     files = {f"sheets/{m['id']}.jpg" for m in moments} | {f"photos/{p}.jpg" for m in moments for p in m["photos"]}
 
     class Handler(BaseHTTPRequestHandler):
@@ -197,7 +197,7 @@ def review(port=8765):
                 self.reply(200, "text/html; charset=utf-8", PAGE.read_bytes())
             elif path == "state":
                 with lock:
-                    state = {"moments": moments, "labels": labels, "activities": ACTIVITIES}
+                    state = {"moments": shown, "labels": labels, "groups": taxonomy()}
                     self.reply(200, "application/json", json.dumps(state).encode())
             elif path in files:
                 self.reply(200, "image/jpeg", (FAMILY / path).read_bytes())
@@ -206,17 +206,24 @@ def review(port=8765):
 
         def do_POST(self):
             size = int(self.headers.get("Content-Length") or 0)
-            if self.path_after_token() != "label" or not 0 < size < 10_000:
+            path = self.path_after_token()
+            if path not in ("label", "own") or not 0 < size < 10_000:
                 return self.reply(404)
+            if path == "own":
+                try:
+                    with lock:
+                        key = add_own(json.loads(self.rfile.read(size)))
+                        data = json.dumps({"key": key, "groups": taxonomy()}).encode()
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    return self.reply(400)
+                return self.reply(200, "application/json", data)
             try:
                 key, label = clean(json.loads(self.rfile.read(size)), known)
             except (ValueError, KeyError, TypeError):
                 return self.reply(400)
             with lock:
                 labels[key] = label
-                tmp = store.with_suffix(".part")
-                tmp.write_text(json.dumps(labels))
-                tmp.rename(store)
+                _write(store, labels)
             self.reply(204)
 
         def log_message(self, *args):
@@ -226,13 +233,62 @@ def review(port=8765):
     ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
 
+def _write(path, obj):
+    tmp = path.with_suffix(".part")
+    tmp.write_text(json.dumps(obj))
+    tmp.rename(path)
+
+
+def add_own(body):
+    """Add an activity, in an existing group or a new one. Returns its "group/activity" key."""
+    def tidy(text):
+        text = " ".join(str(text).split())[:60]
+        slug = "".join(c if c.isalnum() else "_" for c in text.lower()).strip("_")
+        if not slug:
+            raise ValueError("empty name")
+        return text, slug
+    groups, store = taxonomy(), FAMILY / "own.json"
+    own = json.loads(store.read_text()) if store.exists() else {}
+    if body.get("group") in groups:
+        group, group_name = body["group"], groups[body["group"]]["name"]
+    else:
+        group_name, group = tidy(body["new_group"])
+        group = "own_" + group
+    text, slug = tidy(body["activity"])
+    if slug not in groups.get(group, {"activities": {}})["activities"]:
+        own.setdefault(group, {"name": group_name, "activities": {}})["activities"][slug] = text
+        _write(store, own)
+    return f"{group}/{slug}"
+
+
+def baseline():
+    """CLIP's own answers in the same format as a model's, for the report."""
+    from benchkit.tasks import TASKS
+    clip = {m["id"]: m["clip"] for m in json.loads((FAMILY / "moments.json").read_text())}
+    for task in ("family_flat", "family_group", "family_specific"):
+        rows = []
+        for item in TASKS[task]():
+            p = clip[item.id.split("/")[0]]
+            if task == "family_group":
+                answer = {}
+                for k, v in p.items():
+                    answer[k.split("/")[0]] = answer.get(k.split("/")[0], 0) + v
+            else:
+                answer = {k: v for k, v in p.items() if "group" not in item.meta or k.startswith(item.meta["group"] + "/")}
+            if answer:  # activities the family added later have no CLIP score
+                rows.append((item.id, item.meta, {"event": answer}))
+        _save("clip-zeroshot", task, rows)
+
+
 def clean(body, known):
     """Accept only well-formed answers. Anything but an explicit send=true keeps the moment local."""
     key, moment = body["key"], known[body["key"]]
     if body["send"] is not True:
         return key, {"send": False}
     if key.startswith("event:"):
-        chosen = [x for x in body["labels"] if x in ACTIVITIES]
+        groups = taxonomy()
+        valid = {f"{g}/{k}" for g, v in groups.items() for k in ["", *v["activities"]]}
+        chosen = [x for x in body["labels"] if x in valid]
         if not 1 <= len(chosen) <= 3:
             raise ValueError("one to three labels")
         return key, {"send": True, "labels": chosen, "place": str(body.get("place") or "")[:100]}
@@ -243,4 +299,4 @@ def clean(body, known):
 
 
 if __name__ == "__main__":
-    {"vectors": vectors, "pick": pick, "review": review}[sys.argv[1]]()
+    {"vectors": vectors, "pick": pick, "review": review, "baseline": baseline}[sys.argv[1]]()
