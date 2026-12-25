@@ -82,6 +82,8 @@ class Gateway:
                 raise ConsentDenied(f"user {owner} has not allowed cloud processing")
 
     def run(self, model: ModelSpec, request: Request, owner_ids: list[UUID]) -> dict:
+        # Normalised first: a string id would miss a stored refusal and fall back to the default.
+        owner_ids = [UUID(str(o)) for o in owner_ids]
         self._require_consent(owner_ids)  # before the cache: withdrawal applies at once
         key = cache_key(model, request)
         if (hit := self.ledger.cached(key)) is not None:

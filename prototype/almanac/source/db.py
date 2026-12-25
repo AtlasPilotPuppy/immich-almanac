@@ -93,6 +93,12 @@ class ImmichDB:
                 return
             after_at, after_id = rows[-1].taken_at, rows[-1].id
 
+    def album_owner(self, album_id: UUID) -> UUID | None:
+        row = self.conn.execute(
+            'SELECT u."userId" FROM public.album_user u JOIN public.album a ON a.id = u."albumId" '
+            "WHERE a.id = %s AND a.\"deletedAt\" IS NULL AND u.role = 'owner'", (album_id,)).fetchone()
+        return row[0] if row else None
+
     def current_state(self, asset_ids: list[UUID]) -> dict[UUID, dict]:
         """What a publisher must know so it never overwrites a user's own curation."""
         rows = self.conn.execute(

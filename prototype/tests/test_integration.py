@@ -4,7 +4,7 @@ from datetime import date
 import pytest
 
 from almanac import store
-from almanac.config import Settings
+from almanac.config import ConsentMode, Settings
 from almanac.jobs import Queue
 from almanac.ledger import BudgetExceeded, Change, Ledger
 from almanac.models import ConsentDenied, Gateway, InvalidModelOutput, ModelSpec, Reply, Request
@@ -90,6 +90,45 @@ def test_archive_never_hides_favourites_or_stacks(dsn, conn, make):
     assert result.accepted[1].target["asset_id"] == str(plain)
     assert [r for _, r in result.rejected] == [
         "the user or Almanac values this photo"] * 2 + ["stacked"]
+
+
+def test_cross_user_and_malformed_changes_are_refused(dsn, conn, make):
+    me, other = make.user(), make.user()
+    mine, mine2, theirs = make.asset(me), make.asset(me, rating=5), make.asset(other)
+    hidden = make.asset(me, visibility="locked")
+    their_album = uuid.uuid4()
+    conn.execute('INSERT INTO public.album (id, "albumName", description) VALUES (%s,\'x\',\'\')', (their_album,))
+    conn.execute('INSERT INTO public.album_user ("albumId","userId",role) VALUES (%s,%s,\'owner\')',
+                 (their_album, other))
+    album = lambda *i: Change("create_album", me, {"asset_ids": [str(x) for x in i]})
+    changes = [
+        album(mine, theirs),
+        album(hidden),
+        Change("add_album_assets", me, {"album_id": str(their_album), "asset_ids": [str(mine)]}),
+        Change("create_memory", me, {"asset_ids": [str(theirs)]}),
+        Change("set_rating", me, {"asset_ids": [str(mine), str(mine2)]}, after={"rating": 1}),
+        Change("delete_album", me, {"asset_ids": [str(mine)]}),
+    ]
+    ledger = Ledger(conn)
+    publisher = DryRunPublisher(ImmichDB(dsn), ledger)
+    result = publisher.publish(ledger.start_run("t", True), changes)
+    assert result.accepted == []
+    assert [r for _, r in result.rejected] == [
+        "asset belongs to another user", "hidden or locked asset", "not the owner's album",
+        "asset belongs to another user", "needs exactly one asset_id", "unsupported operation"]
+    one_sided = DryRunPublisher(ImmichDB(dsn), ledger, frozenset({me}))
+    assert not one_sided.publish(ledger.start_run("t", True), [album(mine, theirs)]).accepted
+    both = DryRunPublisher(ImmichDB(dsn), ledger, frozenset({me, other}))
+    assert both.publish(ledger.start_run("t", True), [album(mine, theirs)]).accepted
+
+
+def test_refusal_holds_when_ids_arrive_as_strings(conn):
+    owner, provider = uuid.uuid4(), FakeProvider()
+    _consent(conn, owner, False)
+    gw = Gateway(Settings(budget_usd=1.0, consent_mode=ConsentMode.OPT_OUT), conn, provider)
+    with pytest.raises(ConsentDenied):
+        gw.run(MODEL, REQ, [str(owner)])
+    assert provider.calls == 0
 
 
 def test_undo_plan_reverses_applied_changes_newest_first(conn):

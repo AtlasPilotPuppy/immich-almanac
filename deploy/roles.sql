@@ -14,3 +14,12 @@ ALTER ROLE almanac_ro SET default_transaction_read_only = on;
 
 CREATE ROLE almanac_app LOGIN PASSWORD :'app_password';
 CREATE SCHEMA IF NOT EXISTS almanac AUTHORIZATION almanac_app;
+ALTER ROLE almanac_app SET search_path = almanac;
+
+-- PostgreSQL 15+ no longer lets every role create objects in public. Fail loudly if this
+-- database still does (for example one upgraded with its old grants).
+DO $$ BEGIN
+  IF has_schema_privilege('almanac_app', 'public', 'CREATE') THEN
+    RAISE EXCEPTION 'almanac_app can create in public: REVOKE CREATE ON SCHEMA public FROM PUBLIC';
+  END IF;
+END $$;
