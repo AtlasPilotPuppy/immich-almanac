@@ -76,6 +76,22 @@ def test_dry_run_protects_user_curation_and_writes_nothing(dsn, conn, make):
     assert conn.execute("select count(*) from public.stack").fetchone()[0] == 0
 
 
+def test_archive_never_hides_favourites_or_stacks(dsn, conn, make):
+    me = make.user()
+    plain, fav, good, a, b = (make.asset(me), make.asset(me), make.asset(me, rating=4),
+                              make.asset(me), make.asset(me))
+    conn.execute('UPDATE public.asset SET "isFavorite"=true WHERE id=%s', (fav,))
+    ledger = Ledger(conn)
+    archive = lambda i: Change("set_visibility", me, {"asset_id": str(i)}, after={"visibility": "archive"})
+    result = DryRunPublisher(ImmichDB(dsn), ledger).publish(ledger.start_run("t", True), [
+        Change("create_stack", me, {"asset_ids": [str(a), str(b)]}),
+        archive(plain), archive(fav), archive(good), archive(a)])
+    assert [c.op for c in result.accepted] == ["create_stack", "set_visibility"]
+    assert result.accepted[1].target["asset_id"] == str(plain)
+    assert [r for _, r in result.rejected] == [
+        "the user or Almanac values this photo"] * 2 + ["stacked"]
+
+
 def test_undo_plan_reverses_applied_changes_newest_first(conn):
     ledger, me = Ledger(conn), uuid.uuid4()
     run = ledger.start_run("test", dry_run=False)

@@ -43,6 +43,10 @@ def check(change: Change, state: dict[UUID, dict]) -> tuple[Change | None, str]:
     if change.op in {"create_stack", "set_rating", "set_visibility"} and \
             any(state[i]["owner_id"] != change.owner_id for i in ids):
         return None, "asset belongs to another user"
+    if change.op == "create_stack" and len(set(ids)) < 2:
+        return None, "a stack needs two assets"
+    if change.op == "create_stack" and any(state[i]["visibility"] not in {"timeline", "archive"} for i in ids):
+        return None, "hidden or locked asset"
     if change.op == "create_stack" and any(state[i]["stack_id"] for i in ids):
         return None, "already stacked"
     if change.op == "set_rating":
@@ -52,6 +56,11 @@ def check(change: Change, state: dict[UUID, dict]) -> tuple[Change | None, str]:
     if change.op == "set_visibility":
         if state[ids[0]]["visibility"] != "timeline":
             return None, "not on the timeline"
+        now = state[ids[0]]
+        if now["favorite"] or (now["rating"] or 0) > 1:
+            return None, "the user or Almanac values this photo"
+        if now["stack_id"]:
+            return None, "stacked"  # archiving a primary can hide the whole stack
         return replace(change, before={"visibility": "timeline"}), ""
     return change, ""
 
@@ -68,6 +77,8 @@ class DryRunPublisher:
         for change in changes:
             ids = _asset_ids(change)
             checked, reason = check(change, self.source.current_state(ids) if ids else {})
+            if checked and change.op == "set_visibility" and claimed.intersection(ids):
+                checked, reason = None, "stacked"
             if checked and change.op == "create_stack":
                 if claimed.intersection(ids):
                     checked, reason = None, "already stacked in this run"

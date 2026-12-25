@@ -96,8 +96,8 @@ class ImmichDB:
     def current_state(self, asset_ids: list[UUID]) -> dict[UUID, dict]:
         """What a publisher must know so it never overwrites a user's own curation."""
         rows = self.conn.execute(
-            'SELECT a.id, a."ownerId", e.rating, a.visibility::text, a."stackId" '
+            'SELECT a.id, a."ownerId", e.rating, a.visibility::text, a."stackId", a."isFavorite" '
             'FROM public.asset a LEFT JOIN public.asset_exif e ON e."assetId" = a.id '
             'WHERE a.id = ANY(%s) AND a."deletedAt" IS NULL', (asset_ids,))
-        return {r[0]: {"owner_id": r[1], "rating": r[2], "visibility": r[3], "stack_id": r[4]}
+        return {r[0]: {"owner_id": r[1], "rating": r[2], "visibility": r[3], "stack_id": r[4], "favorite": r[5]}
                 for r in rows}
