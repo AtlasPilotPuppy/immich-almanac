@@ -203,7 +203,8 @@ def review(port=8765):
                     for m in shown:
                         m["photos"] = best_photos(known[f"event:{m['id']}"], labels.get(f"event:{m['id']}"))
                     state = {"moments": shown, "labels": labels, "groups": taxonomy(), "own": own_keys(),
-                             "facets": facets(), "drafts": drafts, "version": 6,
+                             "facets": facets(), "drafts": drafts, "version": 7,
+                             "prints": {m["id"]: fingerprint(m["id"]) for m in moments},
                              "tiles": {m["id"]: tiles(m["id"]) for m in moments},
                              "screened": sorted(screened()), "guesses": suggestions(labels)}
                     self.reply(200, "application/json", json.dumps(state).encode())
@@ -218,18 +219,18 @@ def review(port=8765):
         def do_POST(self):
             size = int(self.headers.get("Content-Length") or 0)
             path = self.path_after_token()
-            if path not in ("label", "own", "screen") or not 0 < size < 10_000:
+            if path not in ("label", "own", "screen") or not 0 < size < (100_000 if path == "screen" else 10_000):
                 return self.reply(404)
             if path == "screen":
                 try:
-                    hold = set(json.loads(self.rfile.read(size))["hold"])
-                except (ValueError, KeyError, TypeError):
+                    body = json.loads(self.rfile.read(size))
+                    with lock:
+                        refused, allowed = screen(body, {m["id"] for m in moments if f"event:{m['id']}" not in labels})
+                        labels.update({f"event:{i}": {"send": False} for i in refused})
+                        _write(store, labels)
+                        _write(FAMILY / "screened.json", {"allowed": allowed})
+                except (ValueError, KeyError, TypeError, AttributeError):
                     return self.reply(400)
-                with lock:
-                    open_ones = {m["id"] for m in moments if f"event:{m['id']}" not in labels}
-                    labels.update({f"event:{i}": {"send": False} for i in open_ones & hold})
-                    _write(store, labels)
-                    _write(FAMILY / "screened.json", {"allowed": {i: fingerprint(i) for i in sorted((screened() | open_ones) - hold)}})
                 return self.reply(204)
             if path == "own":
                 try:
@@ -390,6 +391,15 @@ def suggestions(labels):
     return votes
 
 
+def screen(body, unanswered):
+    """(refused ids, {allowed id: fingerprint}). Only sets the page names are allowed, and only if the
+    fingerprint it was showing is still the current one; anything else is simply shown again."""
+    refused = unanswered & set(body["hold"])
+    seen = {i: mark for i, mark in body["allow"].items()
+            if i in unanswered and i not in refused and mark and mark == fingerprint(i)}
+    return refused, {**{i: fingerprint(i) for i in sorted(screened() - refused)}, **seen}
+
+
 def clean(body, known):
     """Accept only well-formed answers. Anything but an explicit send=true keeps the moment local."""
     key, moment = body["key"], known[body["key"]]
@@ -414,10 +424,11 @@ def clean(body, known):
                      "labels": chosen, "place": str(body.get("place") or "")[:100], "facets": ticked}
     path = FAMILY / "labels.json"
     event = json.loads(path.read_text()).get(f"event:{moment['id']}") if path.exists() else None
-    best = sorted(set(body["best"]) & set(best_photos(moment, event)))
+    seen = [p for p in best_photos(moment, event) if p in set(body["shown"])]
+    best = sorted(set(body["best"]) & set(seen))
     if len(best) != 4:
         raise ValueError("pick four")
-    return key, {"send": True, "best": best}
+    return key, {"send": True, "best": best, "shown": seen}
 
 
 if __name__ == "__main__":

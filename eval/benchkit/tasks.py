@@ -333,7 +333,10 @@ def _family_albums():
     for m, label in approved("best"):
         if m["id"] in refused or "unfiltered" not in tiles(m["id"]):
             continue
-        photos = best_photos(m, events.get(m["id"]))
+        # Only photos that were on screen when the person allowed this question.
+        photos = [p for p in best_photos(m, events.get(m["id"])) if p in label.get("shown", [])]
+        if not set(label["best"]) <= set(photos):
+            continue  # a pick was taken out of the set afterwards: the answer no longer holds
         yield {"album": m["id"], "about": "one occasion",
                "images": [{"id": k, "human": int(k in label["best"])} for k in photos]}
 

@@ -119,7 +119,7 @@ function screening(){const left=S.moments.filter(m=>!S.labels['event:'+m.id]&&!S
   $('event').hidden=$('grid').hidden=true;$('screen').hidden=false;document.querySelector('footer').hidden=true;$('n').textContent='';$('bar').hidden=true;
   $('q').textContent='First, a quick look: tap any set that should not leave this server';
   const go=el('button',{className:'go',type:'button'});const label=()=>go.textContent=`Allow ${left.length-hold.size} sets to be sent for detection`+(hold.size?`, hold back ${hold.size}`:'');label();
-  go.onclick=async()=>{go.disabled=true;const r=await fetch('screen',{method:'POST',body:JSON.stringify({hold:[...hold]})}).catch(()=>null);if(!r||!r.ok){go.disabled=false;alert('Not saved, please try again.');return}location.reload()};
+  go.onclick=async()=>{go.disabled=true;const r=await fetch('screen',{method:'POST',body:JSON.stringify({hold:[...hold],allow:Object.fromEntries(left.filter(m=>!hold.has(m.id)).map(m=>[m.id,S.prints[m.id]]))})}).catch(()=>null);if(!r||!r.ok){go.disabled=false;alert('Not saved, please try again.');return}location.reload()};
   $('screen').replaceChildren(el('p',{className:'muted'},'The allowed sets go to OpenAI and Fireworks, with their date, place and local tags, to fill in the answers for you. Screenshots and received pictures found in a set are left out. You check every answer afterwards.'),
     plain.size?el('p',{},`${plain.size} sets are mostly received, saved or screen pictures, so nothing could be left out of them. They are held back unless you tap to allow them, and come first.`):'',
     el('div',{className:'all'},...left.sort((a,b)=>plain.has(b.id)-plain.has(a.id)).map(m=>{const b=el('button',{type:'button',ariaLabel:'Hold back this set'},el('img',{src:`sheets/${m.id}.jpg`,loading:'lazy',alt:'Contact sheet'}));
@@ -137,11 +137,11 @@ function show(){
   check();scrollTo(0,0)}
 let busy=false;
 async function save(send){if(busy)return;if(send&&best()&&sel.size!==4)return note('Please pick exactly 4 photos.',true);
-  if(send&&!best()&&!sel.size)return note('Please pick at least one activity, or "None of these".',true);busy=true;try{const {m,s}=Q[i],body={key:s+':'+m.id,send,labels:[...sel],best:[...sel],place:$('place').value,removed:[...out],assisted,facets:Object.fromEntries(Object.entries(tick).map(([f,t])=>[f,[...t]]))};
+  if(send&&!best()&&!sel.size)return note('Please pick at least one activity, or "None of these".',true);busy=true;try{const {m,s}=Q[i],body={key:s+':'+m.id,send,labels:[...sel],best:[...sel],shown:best()?m.photos:[],place:$('place').value,removed:[...out],assisted,facets:Object.fromEntries(Object.entries(tick).map(([f,t])=>[f,[...t]]))};
   const r=await fetch('label',{method:'POST',body:JSON.stringify(body)});if(!r.ok){alert('Not saved, please try again.');return}m.photos=(await r.json()).photos;
   S.labels[body.key]=send?(best()?{best:[...sel]}:{labels:[...sel],place:body.place,facets:body.facets,removed:body.removed,assisted}):{send:false};
   if(send&&!best())recent=[...new Set([...sel,...recent])].slice(0,8);i++;while(i<Q.length&&skip(Q[i]))i++;show()}catch{alert('Not saved: the review page has stopped.')}finally{busy=false}}
 $('ok').onclick=()=>save(true);$('no').onclick=()=>save(false);$('back').onclick=()=>{i--;while(i>0&&skip(Q[i]))i--;show()};
-fetch('state').then(r=>r.json()).then(d=>{if(d.version!==6){document.body.textContent='This page was updated. Please stop the review command with Ctrl-C and start it again. Your answers are saved.';return}S=d;Q=['event','best'].flatMap(s=>d.moments.filter(m=>m.stages.includes(s)).map(m=>({m,s})));
+fetch('state').then(r=>r.json()).then(d=>{if(d.version!==7){document.body.textContent='This page was updated. Please stop the review command with Ctrl-C and start it again. Your answers are saved.';return}S=d;Q=['event','best'].flatMap(s=>d.moments.filter(m=>m.stages.includes(s)).map(m=>({m,s})));
   const k=Q.findIndex(q=>!skip(q)&&(!d.labels[q.s+':'+q.m.id]||d.drafts[q.s+':'+q.m.id]));i=k<0?Q.length:k;if(!screening()){show();poll()}});
 </script></html>

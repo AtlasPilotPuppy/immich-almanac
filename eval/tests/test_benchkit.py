@@ -127,7 +127,7 @@ def test_review_answers_default_to_not_sending(monkeypatch, tmp_path):
     assert family.clean(skipped, known)[1]["facets"]["scene"] == []
     for bad in ({"key": "event:zzz", "send": True}, {"key": "event:a", "send": True, "labels": []},
                 {"key": "event:a", "send": True, "labels": ["home/pets"], "facets": {**FACETS, "matters": ["nice", "special"]}},
-                {"key": "best:a", "send": True, "best": ["a_1", "../x", "a_2", "a_3"]}):
+                {"key": "best:a", "send": True, "best": ["a_1", "../x", "a_2", "a_3"], "shown": ["a_1", "../x", "a_2", "a_3"]}):
         with pytest.raises((ValueError, KeyError)):
             family.clean(bad, known)
 
@@ -252,10 +252,32 @@ def test_a_removed_photo_stays_out_of_the_highlight_question(monkeypatch, tmp_pa
     labels = {"event:a": {"send": True, "labels": ["home/pets"], "removed": [0]}}
     (tmp_path / "labels.json").write_text(json.dumps(labels))
     with pytest.raises(ValueError):  # a removed photo cannot be picked
-        family.clean({"key": "best:a", "send": True, "best": photos[:4]}, {"best:a": moment})
-    labels["best:a"] = {"send": True, "best": photos[1:5]}
+        family.clean({"key": "best:a", "send": True, "best": photos[:4], "shown": photos}, {"best:a": moment})
+    _, labels["best:a"] = family.clean({"key": "best:a", "send": True, "best": photos[1:5], "shown": photos[:12]},
+                                       {"best:a": moment})
     (tmp_path / "labels.json").write_text(json.dumps(labels))
-    assert "a_00" not in [p["id"] for a in tasks._family_albums() for p in a["images"]]
+    sent = [p["id"] for a in tasks._family_albums() for p in a["images"]]
+    assert "a_00" not in sent and "a_01" in sent
+    assert "a_12" not in sent  # was not on screen when the question was allowed
+    labels["event:a"]["removed"] = [0, 3]  # photo 4, one of the picks, is taken out afterwards
+    (tmp_path / "labels.json").write_text(json.dumps(labels))
+    assert list(tasks._family_albums()) == []
+    labels["event:a"]["removed"] = [0]
     labels["event:a"] = {"send": False}
     (tmp_path / "labels.json").write_text(json.dumps(labels))
     assert list(tasks._family_albums()) == []
+
+
+def test_screening_allows_only_what_the_page_showed(monkeypatch, tmp_path):
+    for module in (tasks, family):
+        monkeypatch.setattr(module, "FAMILY", tmp_path)
+    (tmp_path / "sheets").mkdir()
+    for i in "abcd":
+        Image.new("RGB", (8, 6), "blue").save(tmp_path / "sheets" / f"{i}.jpg")
+    (tmp_path / "tiles.json").write_text(json.dumps({i: {"n": 1, "odd": {}, "unfiltered": False} for i in "abcd"}))
+    shown = {i: tasks.fingerprint(i) for i in "abc"}
+    Image.new("RGB", (8, 6), "red").save(tmp_path / "sheets" / "b.jpg")  # changed while the page was open
+    refused, allowed = family.screen({"hold": ["c"], "allow": shown}, set("abcd"))
+    assert refused == {"c"} and set(allowed) == {"a"}  # b changed, c was held back, d was never named
+    with pytest.raises(KeyError):
+        family.screen({"hold": []}, set("abcd"))
