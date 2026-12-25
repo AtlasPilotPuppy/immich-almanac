@@ -4,7 +4,7 @@ import httpx
 import numpy as np
 import pytest
 
-from benchkit import report, run
+from benchkit import data, report, run
 from benchkit.arms import Arm, body, parse
 from benchkit.tasks import Item, Question
 
@@ -85,3 +85,10 @@ def test_metrics():
     assert report.spearman([1, 2, 3], [9, 5, 1]) == pytest.approx(-1)
     s = report.bradley_terry("abc", {("a", "b"): 3, ("b", "c"): 3, ("a", "c"): 3})
     assert s["a"] > s["b"] > s["c"]
+
+
+@pytest.mark.parametrize("name", ["../x.jpg", "/etc/x.jpg", "1/../../x", "1_2@N03/../4", "a\n.jpg", ""])
+def test_dataset_names_cannot_escape_the_data_folder(name):
+    for pattern in (data.CUFED_KEY, data.KONIQ_NAME):
+        with pytest.raises(ValueError):
+            data._checked(pattern, name)

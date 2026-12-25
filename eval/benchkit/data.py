@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import random
+import re
 import sys
 import time
 import urllib.error
@@ -14,10 +16,31 @@ from concurrent.futures import ThreadPoolExecutor
 
 from benchkit import DATA
 
-CUFED = "https://huggingface.co/datasets/Shawn-Huang/CUFED-AlbumBench/resolve/main/"
-KONIQ = "https://huggingface.co/datasets/xyliu6/koniq10k-1024x768/resolve/main/koniq10k_1024x768.zip"
-KONIQ_SCORES = "https://raw.githubusercontent.com/subpic/koniq/master/metadata/koniq10k_distributions_sets.csv"
+CUFED = "https://huggingface.co/datasets/Shawn-Huang/CUFED-AlbumBench/resolve/d1e9a034ed66a69bb4fb3a64d94fbe8d625f9dd7/"
+KONIQ = "https://huggingface.co/datasets/xyliu6/koniq10k-1024x768/resolve/e06f08f327a532537cdb059a91a07a2cd1f7580f/koniq10k_1024x768.zip"
+KONIQ_SCORES = "https://raw.githubusercontent.com/subpic/koniq/1c271570ac83aeb6aa8e7ff25449f3299b0d2e53/metadata/koniq10k_distributions_sets.csv"
 SEED = 7
+# Label files name the files we then write, so both their content and every name are checked.
+LABEL_SHA256 = {
+    "event_type.json": "c3592ee59df8196683bf650a8b69aaf7d1319d22d0ff0055cab3f95bb0746d98",
+    "image_importance.json": "98fb7c53d28e804654e39e9707e90b72fd14057b6294c1507e16f7355b633bc6",
+    "scores.csv": "d0bd1ad54a60bc36fe172049e46ac76c83554e50ab84acebfd47b82b3e698a0a",
+}
+CUFED_KEY = re.compile(r"[0-9]+_[0-9]+@N[0-9]+/[0-9]+")
+KONIQ_NAME = re.compile(r"[0-9]+\.jpg")
+
+
+def _checked(pattern, name):
+    if not pattern.fullmatch(name):
+        raise ValueError(f"unexpected file name in dataset: {name!r}")
+    return name
+
+
+def _labels(url, path):
+    text = _save(url, path).read_bytes()
+    if hashlib.sha256(text).hexdigest() != LABEL_SHA256[path.name]:
+        raise ValueError(f"{path.name} differs from the version this benchmark was built on")
+    return text.decode()
 
 
 def _get(url, headers=None):
@@ -79,9 +102,9 @@ def cufed():
     """Albums with event types and per-photo importance."""
     rng = random.Random(SEED)
     root = DATA / "cufed"
-    labels = json.loads(_save(CUFED + "event_type.json", root / "event_type.json").read_text())
-    scores = json.loads(_save(CUFED + "image_importance.json", root / "image_importance.json").read_text())
-    albums = {a: sorted((key, value) for _, key, value in rows) for a, rows in scores.items()}
+    labels = json.loads(_labels(CUFED + "event_type.json", root / "event_type.json"))
+    scores = json.loads(_labels(CUFED + "image_importance.json", root / "image_importance.json"))
+    albums = {a: sorted((_checked(CUFED_KEY, key), value) for _, key, value in rows) for a, rows in scores.items()}
     events = [{"id": a, "labels": labels[a], "images": [k for k, _ in _even(rows, 12)]}
               for a, rows in sorted(albums.items())]
     chosen = sorted(rng.sample([a for a in sorted(albums) if len(albums[a]) >= 30], 40))
@@ -103,9 +126,11 @@ def koniq():
     """Photos with a human technical-quality score."""
     rng = random.Random(SEED)
     root = DATA / "koniq"
-    rows = list(csv.DictReader(_save(KONIQ_SCORES, root / "scores.csv").read_text().splitlines()))
+    rows = list(csv.DictReader(_labels(KONIQ_SCORES, root / "scores.csv").splitlines()))
     rng.shuffle(rows)
     rows = rows[:900]
+    for r in rows:
+        _checked(KONIQ_NAME, r["image_name"])
     (root / "images").mkdir(parents=True, exist_ok=True)
     missing = [r["image_name"] for r in rows if not (root / "images" / r["image_name"]).exists()]
 

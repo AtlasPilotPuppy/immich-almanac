@@ -19,4 +19,5 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:?set by the secrets manager}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY-}
       ZOOM_API_KEY: ${ZOOM_API_KEY-}
-    volumes: ["../../eval:/bench"]
+    # This container holds keys: the code it runs is read-only, only results are writable.
+    volumes: ["../../eval:/bench:ro", "../../eval/data:/bench/data"]
