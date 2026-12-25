@@ -23,7 +23,7 @@ import numpy as np
 from benchkit import DATA
 from benchkit.data import SEED, _even
 from benchkit.local import _predict, _save, _unit
-from benchkit.tasks import FAMILY, facets, jpeg, sheet, taxonomy
+from benchkit.tasks import FAMILY, facets, jpeg, screened, sheet, taxonomy, tiles
 
 LOCAL = DATA.parents[1] / "local"  # ids and paths stay here, outside the folder the key container sees
 SENSITIVE = ["a nude or partly undressed person", "a baby or child in the bath", "a person in underwear",
@@ -174,6 +174,8 @@ def review(port=8765):
     store, lock, token = FAMILY / "labels.json", threading.Lock(), secrets.token_urlsafe(16)
     labels = json.loads(store.read_text()) if store.exists() else {}
     known = {f"{s}:{m['id']}": m for m in moments for s in m["stages"]}
+    for m in moments:  # received pictures and screenshots are not candidates for a highlight album
+        m["photos"] = [p for p in m["photos"] if int(p[-2:]) not in tiles(m["id"]).get("odd_of_16", [])]
     drafts = {k: draft(v) for k, v in labels.items() if k.startswith("event:") and v["send"] and "facets" not in v}
     shown = [{k: v for k, v in m.items() if k not in ("clip", "picked_by")} for m in moments]  # no hints
     files = {f"sheets/{m['id']}.jpg" for m in moments} | {f"photos/{p}.jpg" for m in moments for p in m["photos"]}
@@ -199,8 +201,13 @@ def review(port=8765):
             elif path == "state":
                 with lock:
                     state = {"moments": shown, "labels": labels, "groups": taxonomy(), "own": own_keys(),
-                             "facets": facets(), "drafts": drafts, "version": 3}
+                             "facets": facets(), "drafts": drafts, "version": 4,
+                             "tiles": {m["id"]: tiles(m["id"]) for m in moments},
+                             "screened": sorted(screened()), "guesses": suggestions(labels)}
                     self.reply(200, "application/json", json.dumps(state).encode())
+            elif path == "guesses":
+                with lock:
+                    self.reply(200, "application/json", json.dumps(suggestions(labels)).encode())
             elif path in files:
                 self.reply(200, "image/jpeg", (FAMILY / path).read_bytes())
             else:
@@ -209,8 +216,19 @@ def review(port=8765):
         def do_POST(self):
             size = int(self.headers.get("Content-Length") or 0)
             path = self.path_after_token()
-            if path not in ("label", "own") or not 0 < size < 10_000:
+            if path not in ("label", "own", "screen") or not 0 < size < 10_000:
                 return self.reply(404)
+            if path == "screen":
+                try:
+                    hold = set(json.loads(self.rfile.read(size))["hold"])
+                except (ValueError, KeyError, TypeError):
+                    return self.reply(400)
+                with lock:
+                    open_ones = {m["id"] for m in moments if f"event:{m['id']}" not in labels}
+                    labels.update({f"event:{i}": {"send": False} for i in open_ones & hold})
+                    _write(store, labels)
+                    _write(FAMILY / "screened.json", {"allowed": sorted((screened() | open_ones) - hold)})
+                return self.reply(204)
             if path == "own":
                 try:
                     with lock:
@@ -314,6 +332,57 @@ def baseline():
         _save("clip-zeroshot", task, rows)
 
 
+def odd():
+    """Mark photos that were probably received, not taken there: no camera details among photos that have them."""
+    import re
+
+    import psycopg
+    every = json.loads((LOCAL / "family-map.json").read_text())
+    with psycopg.connect(os.environ["BENCH_DSN"]) as conn:
+        rows = conn.execute("""
+            select a.id::text, a."originalFileName", coalesce(e.make, '') <> ''
+            from asset a left join asset_exif e on e."assetId" = a.id where a.id = any(%s::uuid[])""",
+                            ([i for v in every.values() for i in v],)).fetchall()
+    known, out = {r[0]: r[1:] for r in rows}, {}
+
+    def strays(photos, own):
+        found = {}
+        for i, (name, camera) in enumerate(known.get(p, ("", False)) for p in photos):
+            if re.match(r"(?i)screen", name):
+                found[i] = "screenshot"
+            elif not camera and own:
+                found[i] = "from WhatsApp" if re.search(r"-WA\d", name) else "no camera details, probably received or saved"
+        return found if len(found) < len(photos) else {}  # a set of only screenshots is about the screenshots
+    for m, ids in every.items():
+        own = sum(known.get(i, ("", False))[1] for i in ids) > len(ids) / 2
+        out[m] = {"n": len(_even(ids, 12)), "odd": strays(_even(ids, 12), own),
+                  "odd_of_16": sorted(strays(_even(ids, 16), own))}
+    _write(FAMILY / "tiles.json", out)
+    print(sum(bool(v["odd"]) for v in out.values()), "sets with", sum(len(v["odd"]) for v in out.values()), "odd photos")
+
+
+GUESSERS = ("fw-glm-flash", "luna", "fw-hy4-flash")
+
+
+def suggestions(labels):
+    """{moment: {dimension: {option: how many of the three models chose it}}} for sets not labelled yet."""
+    from benchkit.report import _read
+    votes = {}
+    for arm in GUESSERS:
+        path = DATA / "results" / f"{arm}__family_suggest.jsonl"
+        for i, row in (_read(path) if path.exists() else {}).items():
+            if f"event:{i}" in labels:
+                continue
+            mine = votes.setdefault(i, {"models": 0})
+            mine["models"] += 1
+            for dimension, answer in row.get("answers", {}).items():
+                for option, p in (answer or {}).items():
+                    if p >= 0.5:
+                        mine.setdefault(dimension, {}).setdefault(option, 0)
+                        mine[dimension][option] += 1
+    return votes
+
+
 def clean(body, known):
     """Accept only well-formed answers. Anything but an explicit send=true keeps the moment local."""
     key, moment = body["key"], known[body["key"]]
@@ -330,7 +399,12 @@ def clean(body, known):
             ticked[f] = [x for x in body["facets"].get(f, []) if x in v["options"]]
             if len(ticked[f]) > v.get("max", 99):  # fewer than "min" is allowed and means "not answered"
                 raise ValueError(f"{f}: wrong number of options")
-        return key, {"send": True, "labels": chosen, "place": str(body.get("place") or "")[:100], "facets": ticked}
+        info = tiles(moment["id"])
+        removed = sorted({int(i) for i in body.get("removed", []) if 0 <= int(i) < info["n"]})
+        if len(removed) == info["n"]:
+            raise ValueError("no photo left")
+        return key, {"send": True, "removed": removed, "assisted": body.get("assisted") is True,
+                     "labels": chosen, "place": str(body.get("place") or "")[:100], "facets": ticked}
     best = sorted(set(body["best"]) & set(moment["photos"]))
     if len(best) != 4:
         raise ValueError("pick four")
@@ -338,4 +412,4 @@ def clean(body, known):
 
 
 if __name__ == "__main__":
-    {"vectors": vectors, "pick": pick, "review": review, "baseline": baseline}[sys.argv[1]]()
+    {"vectors": vectors, "pick": pick, "review": review, "baseline": baseline, "odd": odd}[sys.argv[1]]()

@@ -99,7 +99,7 @@ def test_only_explicitly_approved_family_moments_are_returned(monkeypatch, tmp_p
     monkeypatch.setattr(tasks, "FAMILY", tmp_path)
     (tmp_path / "sheets").mkdir()
     picture = io.BytesIO()
-    Image.new("RGB", (8, 6)).save(picture, "JPEG")
+    Image.new("RGB", (1024, 768)).save(picture, "JPEG")
     ids = ["yes", "no", "odd", "unseen"]
     for i in ids:
         (tmp_path / "sheets" / f"{i}.jpg").write_bytes(picture.getvalue())
@@ -117,7 +117,7 @@ FACETS = {"scene": ["lake", "mountains"], "subject": ["dog"], "light": [], "comp
 
 
 def test_review_answers_default_to_not_sending():
-    known = {"event:a": {"photos": []}, "best:a": {"photos": ["a_1", "a_2", "a_3", "a_4", "a_5"]}}
+    known = {"event:a": {"id": "a", "photos": []}, "best:a": {"id": "a", "photos": ["a_1", "a_2", "a_3", "a_4", "a_5"]}}
     assert family.clean({"key": "event:a", "send": "yes", "labels": ["home/pets"]}, known)[1] == {"send": False}
     assert family.clean({"key": "event:a", "send": True, "labels": ["home/pets", "junk"],
                          "facets": FACETS}, known)[1]["labels"] == ["home/pets"]
@@ -175,7 +175,7 @@ def test_dimensions_are_asked_together_and_private_ones_are_not_sent(monkeypatch
     for module in (tasks, family):
         monkeypatch.setattr(module, "FAMILY", tmp_path)
     (tmp_path / "sheets").mkdir()
-    Image.new("RGB", (8, 6)).save(tmp_path / "sheets" / "a.jpg")
+    Image.new("RGB", (1024, 768)).save(tmp_path / "sheets" / "a.jpg")
     (tmp_path / "moments.json").write_text(json.dumps([{"id": "a", "stages": ["event"], "context": ""}]))
     assert family.add_own({"facet": "scene", "activity": "Salt flats"}) == "@scene/salt_flats"
     label = {"send": True, "labels": ["home/pets"], "facets": FACETS}
@@ -200,3 +200,27 @@ def test_all_that_apply_is_the_same_for_every_wire():
     for wire, data in (("openai_decisions", openai), ("chat", chat)):
         assert report.agreement(parse(arm(wire), item, data)[0]["scene"], ["lake"]) == 1
     assert report.agreement({}, []) == 1 and report.agreement({"lake": 1.0}, ["snow"]) == 0
+
+
+def test_first_guesses_use_only_allowed_sets_and_photos(monkeypatch, tmp_path):
+    for module in (tasks, family):
+        monkeypatch.setattr(module, "FAMILY", tmp_path)
+    (tmp_path / "sheets").mkdir()
+    page = Image.new("RGB", (1024, 256), "blue")
+    page.paste("red", (256, 0, 512, 256))  # the second photo is a stray
+    for i in "abcd":
+        page.save(tmp_path / "sheets" / f"{i}.jpg", quality=95)
+    (tmp_path / "moments.json").write_text(json.dumps([{"id": i, "stages": ["event"], "context": ""} for i in "abcd"]))
+    (tmp_path / "tiles.json").write_text(json.dumps({i: {"n": 4, "odd": {"1": "from WhatsApp"}} for i in "abcd"}))
+    run_ = tasks.TASKS["family_suggest"]
+    assert list(run_()) == []
+    (tmp_path / "screened.json").write_text(json.dumps({"allowed": ["a", "b"]}))
+    (tmp_path / "labels.json").write_text(json.dumps({"event:b": {"send": False}, "event:c": {
+        "send": True, "labels": ["home/pets"], "removed": [], "facets": FACETS}}))
+    items = {i.id: i for i in run_()}
+    assert set(items) == {"a", "c"}  # b was refused after screening, d was never allowed
+
+    def has_red(item):
+        colours = Image.open(io.BytesIO(item.images[0])).convert("RGB").getcolors(1 << 20)
+        return any(r > 200 and b < 60 for _, (r, g, b) in colours)
+    assert not has_red(items["a"]) and has_red(items["c"])  # c: the person put the photo back

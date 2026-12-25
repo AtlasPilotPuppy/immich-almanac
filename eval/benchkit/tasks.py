@@ -191,8 +191,39 @@ def _family_facets(tile=256, context=False):
         if "facets" in label:
             yield Item(m["id"], "A contact sheet of photos taken on one occasion."
                        + ("\n" + m["context"] if context else ""),
-                       [_shrink(FAMILY / "sheets" / f"{m['id']}.jpg", tile / 256)], questions,
+                       [family_sheet(m["id"], label, tile)], questions,
                        {"truth": {f: xs for f, xs in label["facets"].items() if xs or not facets()[f]["min"]}})
+
+
+def screened():
+    """Moments a person allowed to be sent for a first guess, before labelling them."""
+    path = FAMILY / "screened.json"
+    return set(json.loads(path.read_text())["allowed"]) if path.exists() else set()
+
+
+def family_suggest():
+    """Activities and every dimension in one request: a first guess for a person to accept or correct."""
+    flat = flat_question()
+    questions = [Question("activity", "multi", f"What are the people doing, or what is being visited, {ASK}? "
+                          "At most three, the most specific first. Only what is clearly shown.", flat.options)]
+    questions += [Question(f, "choice" if v.get("max") == 1 else "multi", v["ask"],
+                           tuple((k, d.split(" | ")[-1]) for k, d in v["options"].items()))
+                  for f, v in facets(for_provider=True).items()]
+    done, allowed = {m["id"]: label for m, label in approved("event")}, screened()
+    refused = refused_ids()
+    for m in json.loads((FAMILY / "moments.json").read_text()):
+        if m["id"] in refused or not (m["id"] in done or m["id"] in allowed):
+            continue
+        label = done.get(m["id"])
+        truth = {**label.get("facets", {}), "activity": label["labels"]} if label else {}
+        yield Item(m["id"], "A contact sheet of photos taken on one occasion.\n" + m["context"],
+                   [family_sheet(m["id"], label)], questions, {"truth": truth})
+
+
+def refused_ids():
+    path = FAMILY / "labels.json"
+    labels = json.loads(path.read_text()) if path.exists() else {}
+    return {k.split(":")[1] for k, v in labels.items() if k.startswith("event:") and v.get("send") is not True}
 
 
 def sendable():
@@ -234,16 +265,33 @@ def flat_question():
                                   for k, d in v["activities"].items()))
 
 
-def _shrink(path, share):
-    """A sheet as if built from smaller tiles."""
-    return jpeg(path, round(1024 * share))
+def tiles(moment_id):
+    """{"n": photos on the sheet, "odd": {index: why it probably does not belong}}"""
+    path = FAMILY / "tiles.json"
+    return (json.loads(path.read_text()) if path.exists() else {}).get(moment_id, {"n": 12, "odd": {}})
+
+
+def family_sheet(moment_id, label=None, tile=256) -> bytes:
+    """The contact sheet without the photos a person removed, or, before that, the ones that look odd."""
+    info = tiles(moment_id)
+    removed = label["removed"] if label and "removed" in label else [int(i) for i in info["odd"]]
+    page = Image.open(FAMILY / "sheets" / f"{moment_id}.jpg")
+    kept = [i for i in range(info["n"]) if i not in removed]
+    columns = min(4, len(kept))
+    out = Image.new("RGB", (columns * tile, -(-len(kept) // columns) * tile), "black")
+    for at, i in enumerate(kept):
+        x, y = i % 4 * 256, i // 4 * 256
+        out.paste(page.crop((x, y, x + 256, y + 256)).resize((tile, tile)), (at % columns * tile, at // columns * tile))
+    data = io.BytesIO()
+    out.save(data, "JPEG", quality=88)
+    return data.getvalue()
 
 
 def _family_event(kind="flat", image=True, context=False, tile=256):
     for m, label in approved("event"):
         text = "A contact sheet of photos taken on one occasion." if image else "Photos taken on one occasion."
         text += "\n" + m["context"] if context else ""
-        images = [_shrink(FAMILY / "sheets" / f"{m['id']}.jpg", tile / 256)] if image else []
+        images = [family_sheet(m["id"], label, tile)] if image else []
         labels = label["labels"]  # "group/activity", or "group/" when the reviewer was unsure which
         groups = sorted({x.split("/")[0] for x in labels})
         meta = {"labels": labels, "groups": groups, "picked_by": m["picked_by"]}
@@ -258,7 +306,8 @@ def _family_event(kind="flat", image=True, context=False, tile=256):
 def _family_albums():
     for m, label in approved("best"):
         yield {"album": m["id"], "about": "one occasion",
-               "images": [{"id": k, "human": int(k in label["best"])} for k in m["photos"]]}
+               "images": [{"id": k, "human": int(k in label["best"])} for k in m["photos"]
+                          if int(k[-2:]) not in tiles(m["id"]).get("odd_of_16", [])]}
 
 
 def family_importance(side=768):
@@ -277,6 +326,7 @@ TASKS = {f.__name__: f for f in (event, event_text, importance, importance_conte
 TASKS |= {"family_flat": partial(_family_event, "flat"),
           "family_facets": _family_facets,
           "family_facets_context": partial(_family_facets, context=True),
+          "family_suggest": family_suggest,
           "family_group": partial(_family_event, "group"),
           "family_specific": partial(_family_event, "specific"),
           "family_group_context": partial(_family_event, "group", context=True),

@@ -38,6 +38,13 @@ how much it matters. Defaults: `eval/facets.toml`.
 
 Defaults: `eval/activities.toml` (moves to `contracts/` when Phase 3 starts).
 
+## R3. Detect, then accept or correct
+1. Models fill in every dimension; a person accepts with one action or corrects. Agreement between
+   small models is shown as filled in, a single model's guess as "maybe".
+2. A photo can be taken out of a moment, or put back, by tapping it. Automatic removals show why.
+3. Corrections are kept as the truth, and used to measure and tune detection for that library.
+4. Nothing is sent for detection until consent covers it (here: a quick screen of the sets).
+
 ## R2. Things people can make
 | Item | Built from |
 |---|---|

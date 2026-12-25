@@ -140,7 +140,7 @@ def main():
         if not rows:
             table[task].append((-9, f"{arm:24} no usable answers; {len(allrows)} errors, first: {allrows[0].get('error')}"))
             continue
-        if task.startswith("family_facets"):
+        if task.startswith(("family_facets", "family_suggest")):
             for facet in rows[0]["answers"]:
                 got = {r["id"]: agreement(r["answers"][facet], r["meta"]["truth"].get(facet, [])) for r in rows
                        if facet in r["meta"]["truth"]}  # a dimension the person skipped is not scored
@@ -177,7 +177,7 @@ def main():
             v = boot(list(units[name][arm].values()))
             cost = 1000 * sum(np.mean([r["usd"] for r in rows]) for rows in pair)
             table[name].append((v[0], f"{arm:24} {v[0]:6.2f} [{v[1]:.2f}, {v[2]:.2f}]  ${cost:.3f}/1k"))
-    title = {t: "agreement with the person, 0 to 1" for t in table if t.startswith("family_facets")}
+    title = {t: "agreement with the person, 0 to 1" for t in table if t.startswith(("family_facets", "family_suggest"))}
     title |= {t: "accuracy" for t in table if "event" in t or t.startswith(("family_flat", "family_group", "family_spec", "family_two"))} | {"quality": "rank correlation with humans"}
     for task, lines in table.items():
         print(f"\n## {task} ({title.get(task, 'pick quality: 0 random, 1 best possible')})")

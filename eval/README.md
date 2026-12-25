@@ -35,6 +35,7 @@ python -m benchkit.report
 | `family_flat` | one list of every activity in `activities.toml` |
 | `family_group`, `family_specific` | the two-layer version; the report combines them |
 | `family_facets` | scene, subjects, light and importance in one request, scored by overlap (F1) |
+| `family_suggest` | everything at once, to fill in the review page. Answers a person only corrected are marked `assisted` and favour the three models that made the guess, so compare models on the others |
 | `family_importance*`, `family_rank_sets` | highlights, at several image sizes |
 
 Results are cached per item, so a rerun costs nothing. Keys: `deploy/bench/compose.yml`.

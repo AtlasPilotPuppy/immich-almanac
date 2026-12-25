@@ -11,7 +11,7 @@ button{cursor:pointer}button:hover{background:var(--soft)}button:disabled{opacit
 :focus-visible{outline:2px solid var(--a);outline-offset:1px}
 .go,button[aria-pressed=true]{background:var(--a)!important;border-color:var(--a);color:#fff}.no{border-color:#dc2626;color:#dc2626}
 #event{display:grid;grid-template-columns:minmax(0,1fr) minmax(480px,620px);gap:16px;align-items:start}
-#left{position:sticky;top:12px}#sheet{width:100%;max-height:calc(100vh - 130px);object-fit:contain;background:#000;border-radius:8px;}
+#left{position:sticky;top:12px}#sheet{width:100%;max-height:calc(100vh - 130px);display:block;background:#000;border-radius:8px;}
 #facets section{margin-top:7px}#panel h2{font-size:14px;margin:0 0 3px}#facets .row{display:flex;flex-wrap:wrap;gap:4px}
 
 #panel{display:flex;flex-direction:column;gap:6px}
@@ -25,11 +25,15 @@ button{cursor:pointer}button:hover{background:var(--soft)}button:disabled{opacit
 #grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px}
 #grid button{padding:3px;aspect-ratio:1}#grid button[aria-pressed=true]{outline:4px solid var(--a)}#grid img{width:100%;height:100%;object-fit:contain}
 footer{position:sticky;bottom:0;background:Canvas;display:flex;gap:8px;padding:10px 0;flex-wrap:wrap}
+#frame{position:relative;margin:0 auto}#frame img{width:100%}#over{position:absolute;inset:0;display:grid;grid-template-columns:repeat(4,1fr)}
+#over button{border:0;border-radius:0;padding:4px;background:none;display:flex;align-items:end;text-align:left}#over button:hover{background:#fff2}#over button.out{background:#000c;color:#fff;font-size:13px;outline:2px dashed #f59e0b;outline-offset:-6px}
+button.maybe{border:1px dashed #f59e0b}
+#screen .all{display:grid;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));gap:10px}#screen .all button{padding:3px;position:relative}#screen .all img{width:100%;display:block}#screen button[aria-pressed=true]{background:#dc2626!important;border-color:#dc2626}#screen button[aria-pressed=true] img{opacity:.25}
 .muted{opacity:.7;font-size:14px;margin:0}pre{white-space:pre-wrap;font-size:13px;opacity:.75}
 @media(max-width:900px){#event{grid-template-columns:minmax(0,1fr)}#left{position:static}#sheet{max-height:45vh}}
 </style>
 <header><h1 id="q"></h1><progress id="bar" value="0"></progress><span id="n"></span></header>
-<main id="event"><div id="left"><img id="sheet" alt="Contact sheet of one occasion"><p class="muted" id="again" hidden>You labelled this one before the new questions existed. Your earlier words are sorted in on the right: please check and complete them.</p></div>
+<main id="event"><div id="left"><div id="frame"><img id="sheet" alt="Contact sheet of one occasion"><div id="over"></div></div><p class="muted">Tap a photo to leave it out, or tap again to put it back.</p><p id="guess" class="muted"></p><p class="muted" id="again" hidden>You labelled this one before the new questions existed. Your earlier words are sorted in on the right: please check and complete them.</p></div>
  <section id="panel">
   <div class="top"><h2>Activity</h2><input id="find" autocomplete="off" aria-label="Search or add an activity" placeholder="search or add"></div><div id="chips"></div><div class="head" id="head"></div><div id="list"></div>
   <form id="add" hidden><p class="muted">Add an activity that is missing.</p>
@@ -39,16 +43,18 @@ footer{position:sticky;bottom:0;background:Canvas;display:flex;gap:8px;padding:1
   <div id="facets"></div>
   <input id="place" placeholder="Optional: name of the monument or place" maxlength="100">
  </section></main>
-<main id="grid" hidden></main>
+<main id="grid" hidden></main><main id="screen" hidden></main>
 <footer><button id="back">Back</button><button class="no" id="no">Don't send this one</button><button class="go" id="ok">Save and allow sending</button>
 <p class="muted" id="hint" style="align-self:center"></p></footer>
 <p class="muted">Names you add are sent to OpenAI and Fireworks as answer options once you use them on a set you allow. "Who with" is never sent.</p>
 <details><summary>Text that would be sent with it</summary><pre id="ctx"></pre></details>
 <script>
 const $=i=>document.getElementById(i),el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e};
-let S,Q,i=0,sel=new Set(),tick={},open=null,recent=[];
+let S,Q,i=0,sel=new Set(),tick={},out=new Set(),assisted=false,touched=false,open=null,recent=[];
 const text=k=>{const [g,a]=k.split('/');if(g[0]==='@')return S.facets[g.slice(1)].options[a].split(' | ')[0];const G=S.groups[g];return a?G.activities[a]:G.name+' (not sure which)'};
 const best=()=>Q[i].s==='best';
+const guess=()=>best()||S.labels['event:'+Q[i].m.id]?null:S.guesses[Q[i].m.id];
+const maybe=(d,o)=>guess()?.[d]?.[o]===1;
 // Nothing is ever greyed out: the line beside the button says what is still open, and only an activity is required.
 const note=(t,warn)=>{$('hint').textContent=t;$('hint').className=warn?'warn':'muted'};
 function check(){if(best())return note(`${sel.size} of 4 picked. Allowing this sends all 16 photos to OpenAI and Fireworks.`);
@@ -57,7 +63,7 @@ function check(){if(best())return note(`${sel.size} of 4 picked. Allowing this s
 function context(){const own=best()?[]:[...sel,...Object.entries(tick).filter(([f])=>!S.facets[f].local).flatMap(([f,t])=>[...t].map(o=>'@'+f+'/'+o))].filter(k=>S.own.includes(k)).map(text);
   $('ctx').textContent=best()?'(nothing)':Q[i].m.context+(own.length?'\nYour own names, sent as answer options: '+own.join(', '):'')}
 function flip(k,max){const full=!sel.has(k)&&sel.size>=max;sel.has(k)?sel.delete(k):full||sel.add(k);check();context();if(full)note(`You can pick up to ${max}. Remove one first.`,true)}
-function tap(f,o){const t=tick[f];if(S.facets[f].max===1){const had=t.has(o);t.clear();if(!had)t.add(o)}else t.has(o)?t.delete(o):t.add(o);check();context()}
+function tap(f,o){touched=true;const t=tick[f];if(S.facets[f].max===1){const had=t.has(o);t.clear();if(!had)t.add(o)}else t.has(o)?t.delete(o):t.add(o);check();context()}
 function chips(){$('facets').replaceChildren(...Object.entries(S.facets).map(([f,v])=>{
   const row=el('div',{className:'row'}),box=el('input',{autocomplete:'off',placeholder:'search or add',ariaLabel:'Search or add: '+v.name});
   const hits=()=>{const w=words(box.value);return Object.entries(v.options).filter(([,d])=>w.every(x=>words(d).some(y=>y.startsWith(x))))};
@@ -65,11 +71,11 @@ function chips(){$('facets').replaceChildren(...Object.entries(S.facets).map(([f
   const add=async()=>{const r=await fetch('own',{method:'POST',body:JSON.stringify({facet:f,activity:box.value})});
     if(!r.ok)return note('Could not add that. Please try another name.',true);
     const d=await r.json(),o=d.key.split('/')[1];S.own=d.own;v.options[o]=d.facets[f].options[o];if(!tick[f].has(o))pick(o);else{box.value='';paint()}box.focus()};
-  const paint=()=>{const t=box.value.trim();row.replaceChildren(...hits().map(([o,d])=>{const b=el('button',{type:'button',title:d.split(' | ').pop(),onclick:()=>pick(o)},d.split(' | ')[0]);b.setAttribute('aria-pressed',tick[f].has(o));return b}));
+  const paint=()=>{const t=box.value.trim();row.replaceChildren(...hits().map(([o,d])=>{const b=el('button',{type:'button',title:d.split(' | ').pop(),onclick:()=>pick(o)},d.split(' | ')[0]);b.setAttribute('aria-pressed',tick[f].has(o));if(!tick[f].has(o)&&maybe(f,o)){b.classList.add('maybe');b.title='One model saw this. '+b.title}return b}));
     if(t&&!Object.values(v.options).some(d=>d.split(' | ').some(x=>x.toLowerCase()===t.toLowerCase())))row.append(el('button',{type:'button',className:'new',onclick:add},'+ Add “'+t+'”'))};
   box.oninput=paint;box.onkeydown=e=>{if(e.key==='Enter'&&!e.ctrlKey&&!e.metaKey&&box.value.trim()){const h=hits();h.length?pick(h[0][0]):add()}if(e.key==='Escape'){box.value='';paint()}};
   paint();const top=el('div',{className:'top'},el('h2',{},v.name));if(v.max!==1)top.append(box);return el('section',{},top,row)}))}
-function choose(k){flip(k,6);$('find').value='';draw();$('find').focus()}
+function choose(k){touched=true;flip(k,6);$('find').value='';draw();$('find').focus()}
 const row=(k,sub)=>{const b=el('button',{type:'button',onclick:()=>choose(k)},text(k));const [g,o]=k.split('/'),f=g[0]==='@'&&g.slice(1);if(sub)b.append(el('small',{},f?S.facets[f].name:S.groups[g].name));b.setAttribute('aria-pressed',f?tick[f].has(o):sel.has(k));return b};
 const words=t=>t.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 function matches(t){const w=words(t),out=[];for(const [g,G] of Object.entries(S.groups))for(const [a,d] of Object.entries(G.activities)){
@@ -83,6 +89,8 @@ function draw(){
     L.append(...Object.keys(G.activities).map(a=>row(open+'/'+a)));if(open!=='other')L.append(row(open+'/'),el('button',{type:'button',onclick:()=>adding('',open)},'+ Add an activity'))}
   else{L.className='two';const r=recent.filter(k=>!sel.has(k)).slice(0,4);
     if(r.length)L.append(...r.map(k=>row(k,true)),el('hr',{style:'width:100%;margin:2px;border:0;border-top:1px solid var(--b)'}));
+    const m=Object.keys(guess()?.activity||{}).filter(k=>!sel.has(k)&&maybe('activity',k)&&S.groups[k.split('/')[0]]);
+    if(m.length)L.append(...m.map(k=>{const b=row(k,true);b.classList.add('maybe');b.title='One model saw this';return b}),el('hr',{style:'width:100%;margin:2px;border:0;border-top:1px solid var(--b)'}));
     for(const [g,G] of Object.entries(S.groups))L.append(el('button',{type:'button',onclick:()=>{if(g==='other')return choose('other/other');open=g;draw()}},G.name));
     L.append(el('button',{type:'button',onclick:()=>adding('')},'+ Add a group or activity'))}
 }
@@ -97,6 +105,23 @@ $('add').onsubmit=async e=>{e.preventDefault();const g=$('addGroup').value;if(!g
 $('find').oninput=draw;
 $('find').onkeydown=e=>{if(e.key==='Enter'&&!e.ctrlKey&&!e.metaKey){const t=$('find').value.trim(),m=matches(t);if(t)m.length?choose(m[0]):(e.preventDefault(),adding(t,open))}if(e.key==='Escape'){$('find').value='';open=null;draw()}};
 document.onkeydown=e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();save(true)}};
+function overlay(){const T=S.tiles[Q[i].m.id];$('over').replaceChildren(...Array.from({length:T.n},(_,k)=>{const o=out.has(k),b=el('button',{type:'button',className:o?'out':'',ariaLabel:'Photo '+(k+1),onclick:()=>{o?out.delete(k):out.size<T.n-1&&out.add(k);overlay()}},o?'Left out'+(T.odd[k]?': '+T.odd[k]:''):'');b.setAttribute('aria-pressed',o);return b}))}
+// Two or more models agreeing is filled in; a single model's guess is only outlined.
+function prefill(){const g=guess(),id=Q[i].m.id;$('guess').textContent='';if(best()||S.labels['event:'+id])return;
+  if(!g||g.models<3){$('guess').textContent=S.screened.includes(id)?'Detecting… you can start labelling, nothing you pick will be overwritten.':'';return}
+  if(touched)return;assisted=true;sel=new Set(Object.entries(g.activity||{}).filter(([k,n])=>{const [a,b]=k.split('/');return n>1&&(!b||S.groups[a]?.activities[b])}).sort((a,b)=>b[1]-a[1]).map(([k])=>k).slice(0,6));
+  for(const f in S.facets)tick[f]=new Set(Object.entries(g[f]||{}).filter(([o,n])=>n>1&&S.facets[f].options[o]).map(([o])=>o));
+  $('guess').textContent='Filled in from three models. Solid: at least two agree. Dashed orange: only one saw it. Correct anything, then save.'}
+async function poll(){if(!S.screened.length||S.screened.every(id=>S.labels['event:'+id]||S.guesses[id]?.models>=3))return;
+  try{S.guesses=await(await fetch('guesses')).json();if($('screen').hidden&&i<Q.length&&!best()&&!assisted&&!touched){prefill();if(assisted){draw();chips();check();context()}}}catch{}setTimeout(poll,4000)}
+function screening(){const left=S.moments.filter(m=>!S.labels['event:'+m.id]&&!S.screened.includes(m.id)),hold=new Set();if(!left.length)return false;
+  $('event').hidden=$('grid').hidden=true;$('screen').hidden=false;document.querySelector('footer').hidden=true;$('n').textContent='';$('bar').hidden=true;
+  $('q').textContent='First, a quick look: tap any set that should not leave this server';
+  const go=el('button',{className:'go',type:'button'});const label=()=>go.textContent=`Allow ${left.length-hold.size} sets to be sent for detection`+(hold.size?`, hold back ${hold.size}`:'');label();
+  go.onclick=async()=>{go.disabled=true;const r=await fetch('screen',{method:'POST',body:JSON.stringify({hold:[...hold]})}).catch(()=>null);if(!r||!r.ok){go.disabled=false;alert('Not saved, please try again.');return}location.reload()};
+  $('screen').replaceChildren(el('p',{className:'muted'},'The allowed sets go to OpenAI and Fireworks, with their date, place and local tags, to fill in the answers for you. Screenshots and received pictures found in a set are left out. You check every answer afterwards.'),
+    el('div',{className:'all'},...left.map(m=>{const b=el('button',{type:'button',ariaLabel:'Hold back this set'},el('img',{src:`sheets/${m.id}.jpg`,loading:'lazy',alt:'Contact sheet'}));b.setAttribute('aria-pressed',false);b.onclick=()=>{hold.has(m.id)?hold.delete(m.id):hold.add(m.id);b.setAttribute('aria-pressed',hold.has(m.id));label()};return b})),
+    el('p',{style:'position:sticky;bottom:0;background:Canvas;padding:10px 0;margin:0'},go));return true}
 function show(){
   if(i>=Q.length){document.body.replaceChildren(el('h1',{},'All done, thank you.'),el('p',{},'You can close this page and tell Claude it is finished.'));return}
   const {m,s}=Q[i],key=s+':'+m.id,early=!S.labels[key]?.facets&&S.drafts[key],old=early||S.labels[key]||{};$('again').hidden=!early;tick=Object.fromEntries(Object.keys(S.facets).map(f=>[f,new Set(old.facets?.[f]||[])]));sel=new Set(old.labels||old.best||[]);open=null;
@@ -104,15 +129,16 @@ function show(){
   $('q').textContent=best()?'Pick the 4 photos you would keep for a highlight album':'What is happening here?';
   $('event').hidden=best();$('grid').hidden=!best();$('grid').replaceChildren();context();$('place').value=old.place||'';$('find').value='';
   if(best())for(const p of m.photos){const b=el('button',{type:'button'},el('img',{src:`photos/${p}.jpg`,alt:'Photo '+p.slice(-2)}));b.setAttribute('aria-pressed',sel.has(p));b.onclick=()=>{flip(p,4);b.setAttribute('aria-pressed',sel.has(p))};$('grid').append(b)}
-  else{$('sheet').src=`sheets/${m.id}.jpg`;draw();chips();$('find').focus()}
+  else{const T=S.tiles[m.id],rows=Math.ceil(T.n/4);out=new Set(old.removed||Object.keys(T.odd).map(Number));assisted=!!old.assisted;touched=false;
+    $('sheet').src=`sheets/${m.id}.jpg`;$('frame').style.width=`min(100%,calc((100vh - 190px)*${4/rows}))`;$('over').style.gridTemplateRows=`repeat(${rows},1fr)`;overlay();prefill();draw();chips();$('find').focus()}
   check();scrollTo(0,0)}
 let busy=false;
 async function save(send){if(busy)return;if(send&&best()&&sel.size!==4)return note('Please pick exactly 4 photos.',true);
-  if(send&&!best()&&!sel.size)return note('Please pick at least one activity, or "None of these".',true);busy=true;try{const {m,s}=Q[i],body={key:s+':'+m.id,send,labels:[...sel],best:[...sel],place:$('place').value,facets:Object.fromEntries(Object.entries(tick).map(([f,t])=>[f,[...t]]))};
+  if(send&&!best()&&!sel.size)return note('Please pick at least one activity, or "None of these".',true);busy=true;try{const {m,s}=Q[i],body={key:s+':'+m.id,send,labels:[...sel],best:[...sel],place:$('place').value,removed:[...out],assisted,facets:Object.fromEntries(Object.entries(tick).map(([f,t])=>[f,[...t]]))};
   const r=await fetch('label',{method:'POST',body:JSON.stringify(body)});if(!r.ok){alert('Not saved, please try again.');return}
-  S.labels[body.key]=send?(best()?{best:[...sel]}:{labels:[...sel],place:body.place,facets:body.facets}):{send:false};
-  if(send&&!best())recent=[...new Set([...sel,...recent])].slice(0,8);i++;show()}catch{alert('Not saved: the review page has stopped.')}finally{busy=false}}
-$('ok').onclick=()=>save(true);$('no').onclick=()=>save(false);$('back').onclick=()=>{i--;show()};
-fetch('state').then(r=>r.json()).then(d=>{if(d.version!==3){document.body.textContent='This page was updated. Please stop the review command with Ctrl-C and start it again. Your answers are saved.';return}S=d;Q=['event','best'].flatMap(s=>d.moments.filter(m=>m.stages.includes(s)).map(m=>({m,s})));
-  const k=Q.findIndex(({m,s})=>!d.labels[s+':'+m.id]||d.drafts[s+':'+m.id]);i=k<0?Q.length:k;show()});
+  S.labels[body.key]=send?(best()?{best:[...sel]}:{labels:[...sel],place:body.place,facets:body.facets,removed:body.removed,assisted}):{send:false};
+  if(send&&!best())recent=[...new Set([...sel,...recent])].slice(0,8);i++;while(i<Q.length&&S.labels[Q[i].s+':'+Q[i].m.id]?.send===false)i++;show()}catch{alert('Not saved: the review page has stopped.')}finally{busy=false}}
+$('ok').onclick=()=>save(true);$('no').onclick=()=>save(false);$('back').onclick=()=>{i--;while(i>0&&S.labels[Q[i].s+':'+Q[i].m.id]?.send===false)i--;show()};
+fetch('state').then(r=>r.json()).then(d=>{if(d.version!==4){document.body.textContent='This page was updated. Please stop the review command with Ctrl-C and start it again. Your answers are saved.';return}S=d;Q=['event','best'].flatMap(s=>d.moments.filter(m=>m.stages.includes(s)).map(m=>({m,s})));
+  const k=Q.findIndex(({m,s})=>!d.labels[s+':'+m.id]||d.drafts[s+':'+m.id]);i=k<0?Q.length:k;if(!screening()){show();poll()}});
 </script></html>

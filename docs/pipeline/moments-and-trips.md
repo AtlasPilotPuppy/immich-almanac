@@ -11,6 +11,9 @@ Walk assets by local time. Start a new moment when any holds:
 - the local day changes and gap > 90 min.
 
 Exclude from moments: screenshots, documents, forwarded media and suspected scans of old photos.
+Received or saved pictures are found by file name (`-WA1234`, `Screenshot...`) or by having no camera
+make in a moment where most photos have one. Say why a photo was left out and let the user put it
+back. Never apply the no-camera rule to a moment whose photos mostly lack camera details.
 
 Family events merge several owners, so keep more than one moment open: an asset joins the most
 recent open moment it fits, else starts a new one. Missing location never splits on its own. These
