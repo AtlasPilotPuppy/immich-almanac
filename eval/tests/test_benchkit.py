@@ -1,10 +1,11 @@
+import io
 import json
 
 import httpx
-import numpy as np
 import pytest
+from PIL import Image
 
-from benchkit import data, report, run
+from benchkit import data, family, report, run, tasks
 from benchkit.arms import Arm, body, parse
 from benchkit.tasks import Item, Question
 
@@ -92,3 +93,31 @@ def test_dataset_names_cannot_escape_the_data_folder(name):
     for pattern in (data.CUFED_KEY, data.KONIQ_NAME):
         with pytest.raises(ValueError):
             data._checked(pattern, name)
+
+
+def test_only_explicitly_approved_family_moments_are_returned(monkeypatch, tmp_path):
+    monkeypatch.setattr(tasks, "FAMILY", tmp_path)
+    (tmp_path / "sheets").mkdir()
+    picture = io.BytesIO()
+    Image.new("RGB", (8, 6)).save(picture, "JPEG")
+    ids = ["yes", "no", "odd", "unseen"]
+    for i in ids:
+        (tmp_path / "sheets" / f"{i}.jpg").write_bytes(picture.getvalue())
+    (tmp_path / "moments.json").write_text(json.dumps(
+        [{"id": i, "stages": ["event"], "photos": [], "context": "Place: X", "picked_by": "random"} for i in ids]))
+    assert list(tasks.family_event()) == []
+    (tmp_path / "labels.json").write_text(json.dumps({
+        "event:yes": {"send": True, "labels": ["pets"]}, "event:no": {"send": False},
+        "event:odd": {"send": "true", "labels": ["pets"]}}))
+    for task in (tasks.family_event, tasks.family_event_text, tasks.family_event_context):
+        assert [i.id for i in task()] == ["yes"]
+
+
+def test_review_answers_default_to_not_sending():
+    known = {"event:a": {"photos": []}, "best:a": {"photos": ["a_1", "a_2", "a_3", "a_4", "a_5"]}}
+    assert family.clean({"key": "event:a", "send": "yes", "labels": ["pets"]}, known)[1] == {"send": False}
+    assert family.clean({"key": "event:a", "send": True, "labels": ["pets", "junk"]}, known)[1]["labels"] == ["pets"]
+    for bad in ({"key": "event:zzz", "send": True}, {"key": "event:a", "send": True, "labels": []},
+                {"key": "best:a", "send": True, "best": ["a_1", "../x", "a_2", "a_3"]}):
+        with pytest.raises((ValueError, KeyError)):
+            family.clean(bad, known)

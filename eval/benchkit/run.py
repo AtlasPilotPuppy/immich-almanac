@@ -22,9 +22,14 @@ from benchkit.tasks import TASKS
 RESULTS = DATA / "results"
 
 
+PRICES: dict[str, tuple[float, float]] = {}  # by model id, for routers that choose the model themselves
+
+
 def load_arms(path=Path(__file__).resolve().parents[1] / "arms.toml") -> dict[str, Arm]:
     raw = tomllib.loads(path.read_text())
     out = {}
+    PRICES.update({a["model"].rsplit("/", 1)[-1]: (a["usd_in"], a.get("usd_out", 0.0))
+                   for a in raw["arm"].values() if a["model"] != "auto"})
     for name, a in raw["arm"].items():
         host = raw["host"][a["host"]]
         extra = {**host.get("extra", {}), **a.get("extra", {})}
@@ -36,8 +41,8 @@ def load_arms(path=Path(__file__).resolve().parents[1] / "arms.toml") -> dict[st
 class Budget:
     """Books a worst case before each call, then corrects it."""
 
-    def __init__(self, cap):
-        self.cap, self.spent, self.lock = cap, 0.0, threading.Lock()
+    def __init__(self, cap, spent=0.0):
+        self.cap, self.spent, self.lock = cap, spent, threading.Lock()
 
     def book(self, amount) -> bool:
         with self.lock:
@@ -77,8 +82,12 @@ def call(client, arm, item, retries=5, sleep=time.sleep) -> dict:
         tin = usage.get("prompt_tokens", usage.get("input_tokens", 0))
         tout, cost = usage.get("completion_tokens", 0), usage.get("cost")
         row["error"] = f"unusable answer: {type(e).__name__}"
+    price_in, price_out = arm.usd_in, arm.usd_out
+    if arm.model == "auto":  # unknown model: keep the arm's worst-case price
+        row["served"] = str(data.get("model"))[:100]
+        price_in, price_out = PRICES.get(row["served"].rsplit("/", 1)[-1], (price_in, price_out))
     row.update(tokens_in=tin, tokens_out=tout,
-               usd=cost if cost is not None else (tin * arm.usd_in + tout * arm.usd_out) / 1e6)
+               usd=cost if cost is not None else (tin * price_in + tout * price_out) / 1e6)
     return row
 
 
@@ -117,14 +126,19 @@ def run(arm, task, budget, limit=None, workers=8, client=None):
           f"errors {stats['error']:3} stopped {stats['stopped']:3} ${stats['usd']:.4f}")
 
 
+def spent_so_far():
+    """Everything ever recorded, so the cap covers all runs together."""
+    return sum(json.loads(line).get("usd") or 0.0 for f in RESULTS.glob("*.jsonl") for line in f.open())
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--arms", required=True)
     p.add_argument("--tasks", required=True)
-    p.add_argument("--budget", type=float, required=True, help="USD cap for this run")
+    p.add_argument("--budget", type=float, required=True, help="USD cap for all runs together")
     p.add_argument("--limit", type=int)
     a = p.parse_args()
-    arms, budget = load_arms(), Budget(a.budget)
+    arms, budget = load_arms(), Budget(a.budget, spent_so_far())
     names = list(arms) if a.arms == "all" else a.arms.split(",")
     for name in names:
         if not os.environ.get(arms[name].key_env):
@@ -132,7 +146,7 @@ def main():
             continue
         for task in a.tasks.split(","):
             run(arms[name], task, budget, a.limit)
-    print(f"total this run: ${budget.spent:.4f} of ${a.budget:.2f}")
+    print(f"spent in all runs: ${budget.spent:.4f} of ${a.budget:.2f}")
 
 
 if __name__ == "__main__":

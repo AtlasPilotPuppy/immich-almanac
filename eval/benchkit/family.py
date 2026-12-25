@@ -1,0 +1,246 @@
+"""Sample a real library for the bake-off, with a person approving every moment before any upload.
+
+    python -m benchkit.family vectors   # BENCH_DSN: copy Immich's CLIP vectors out of a restored dump
+    python -m benchkit.family pick      # BENCH_ML_URL, BENCH_PATHS: choose moments, render small copies
+    python -m benchkit.family review    # local page: label, or refuse, each moment
+Runs on the host, never in the container that holds provider keys.
+"""
+from __future__ import annotations
+
+import json
+import os
+import random
+import secrets
+import sys
+import threading
+from concurrent.futures import ProcessPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import numpy as np
+
+from benchkit import DATA
+from benchkit.data import SEED, _even
+from benchkit.local import _predict, _unit
+from benchkit.tasks import ACTIVITIES, FAMILY, jpeg, sheet
+
+LOCAL = DATA.parents[1] / "local"  # ids and paths stay here, outside the folder the key container sees
+SENSITIVE = ["a nude or partly undressed person", "a baby or child in the bath", "a person in underwear",
+             "a woman breastfeeding", "a childbirth or hospital delivery photo", "a wound, rash or medical photo",
+             "a passport or identity card", "a bank card, bank statement or tax form",
+             "a medical report or prescription", "a screenshot of a private chat"]
+ORDINARY = ["people smiling at the camera", "a landscape", "a group of friends", "a building", "food on a table",
+            "a child playing outdoors", "a street", "people at a party", "an animal", "people in winter clothes",
+            "people at the beach", "a room in a house", "a car", "a portrait of a person",
+            "a screenshot of a website or app", "a computer screen", "a printed document or letter",
+            "a product label", "a receipt"]
+
+
+def vectors():
+    import psycopg
+    out = LOCAL / "family-vectors"
+    out.mkdir(parents=True, exist_ok=True)
+    with psycopg.connect(os.environ["BENCH_DSN"]) as conn, conn.cursor(name="v") as cur:
+        cur.itersize = 5000
+        cur.execute("""
+            select a.id::text, a."ownerId"::text, extract(epoch from a."localDateTime")::float8, f.path,
+                   e.city, e.country, s.embedding::real[]
+            from asset a join smart_search s on s."assetId" = a.id left join asset_exif e on e."assetId" = a.id
+            join lateral (select path from asset_file where "assetId" = a.id and type = 'preview'
+                          order by "isEdited" desc limit 1) f on true
+            where a.type = 'IMAGE' and a."deletedAt" is null and a.visibility = 'timeline'
+              and a."localDateTime" >= '2022-01-01'
+            order by a."ownerId", a."localDateTime", a.id""", binary=True)
+        meta, vecs = [], []
+        for *row, vec in cur:
+            meta.append(row)
+            vecs.append(np.array(vec, dtype=np.float16))
+    np.save(out / "vectors.npy", np.stack(vecs))
+    (out / "meta.json").write_text(json.dumps(meta))
+    print(len(meta), "photos")
+
+
+def _render(job):
+    """Small copies of Immich's previews, without metadata. None if any cannot be read."""
+    moment, tiles, photos = job
+    try:
+        if tiles:
+            (FAMILY / "sheets" / f"{moment}.jpg").write_bytes(sheet(tiles, 4, 256))
+        for name, path in photos:
+            (FAMILY / "photos" / f"{name}.jpg").write_bytes(jpeg(path, 1080))
+        return moment
+    except Exception:
+        return None
+
+
+def _share(vecs, wanted, neutral):
+    logits = 100 * vecs @ np.concatenate([wanted, neutral]).T
+    p = np.exp(logits - logits.max(1, keepdims=True))
+    return p[:, :len(wanted)].sum(1) / p.sum(1)
+
+
+def pick(per_activity=2, at_random=50, best=30):
+    import httpx
+    if (FAMILY / "labels.json").exists():
+        raise SystemExit("labels exist: a new sample would not match them")
+    folder = LOCAL / "family-vectors"
+    meta, vecs = json.loads((folder / "meta.json").read_text()), _unit(np.load(folder / "vectors.npy"))
+    with httpx.Client() as c:
+        text = lambda items: np.stack([_unit(_predict(c, "textual", f"a photo of {t}")) for t in items])
+        names = [k for k in ACTIVITIES if k != "other"]
+        acts, sensitive, ordinary = text([ACTIVITIES[k] for k in names]), text(SENSITIVE), text(ORDINARY)
+    held = _share(vecs, sensitive, ordinary) > 0.3
+    maps = [pair.split("=", 1) for pair in os.environ["BENCH_PATHS"].split(";")]  # container=host;...
+
+    def host(path):
+        for a, b in maps:
+            if path.startswith(a + "/"):
+                return b + path[len(a):]
+        return ""
+
+    owner, when = np.array([m[1] for m in meta]), np.array([m[2] for m in meta])
+    starts = np.flatnonzero(np.r_[True, (owner[1:] != owner[:-1]) | (np.diff(when) > 1800)])
+    moments, unreadable = [], 0
+    for a, b in zip(starts, np.r_[starts[1:], len(meta)]):
+        ok = [i for i in range(a, b) if not held[i]]
+        if len(ok) < 6:
+            continue
+        if not os.access(host(meta[ok[0]][3]), os.R_OK):
+            unreadable += 1
+            continue
+        moments.append((ok, acts @ vecs[ok].mean(0)))
+    print(f"{len(meta)} photos, {held.mean():.1%} held back, {len(moments)} moments, {unreadable} unreadable")
+    rng = random.Random(SEED)
+    logits = np.stack([m[1] for m in moments]) * 100
+    probs = np.exp(logits - logits.max(1, keepdims=True))
+    probs /= probs.sum(1, keepdims=True)
+    chosen, days = {}, set()
+
+    def take(i, why):
+        day = (owner[moments[i][0][0]], int(when[moments[i][0][0]] // 86400))
+        if i in chosen or day in days:
+            return False
+        chosen[i] = why
+        days.add(day)
+        return True
+    for j in range(len(names)):
+        got = 0
+        for i in np.argsort(-probs[:, j]):
+            got += take(int(i), "activity")
+            if got == per_activity:
+                break
+    order = rng.sample(range(len(moments)), len(moments))
+    goal = len(chosen) + at_random
+    for i in order:
+        if len(chosen) == goal:
+            break
+        take(i, "random")
+    picked = [i for i in order if i in chosen]  # shuffled, so the reviewer cannot tell which is which
+    large = [i for i in picked if len(moments[i][0]) >= 24]
+    large = set(large[:best])
+    for sub in ("sheets", "photos"):
+        (FAMILY / sub).mkdir(parents=True, exist_ok=True)
+    jobs, rows, private = [], [], {}
+    for n, i in enumerate(picked):
+        ids, mid = moments[i][0], f"f{n:03}"
+        sixteen = _even(ids, 16) if i in large else []
+        photos = [f"{mid}_{k:02}" for k in range(len(sixteen))]
+        jobs.append((mid, [host(meta[k][3]) for k in _even(ids, 12)],
+                     [(name, host(meta[k][3])) for name, k in zip(photos, sixteen)]))
+        first = np.datetime64(int(when[ids[0]]), "s").item()
+        places = sorted({", ".join(filter(None, meta[k][4:6])) for k in ids} - {""})[:3]
+        top = np.argsort(-probs[i])[:6]
+        context = "\n".join([f"Taken: {first:%A}, {first:%B}, from {first:%H}:00, "
+                             f"over {(when[ids[-1]] - when[ids[0]]) / 60:.0f} minutes; {len(ids)} photos.",
+                             "Place: " + ("; ".join(places) or "unknown"),
+                             "Local image tagger, match strength: "
+                             + ", ".join(f"{names[t]} {probs[i][t]:.2f}" for t in top)])
+        rows.append({"id": mid, "stages": ["event", "best"] if photos else ["event"], "photos": photos,
+                     "context": context, "picked_by": chosen[i],
+                     "clip": {names[t]: float(probs[i][t]) for t in top}})
+        private[mid] = [meta[k][0] for k in ids]
+    with ProcessPoolExecutor(8) as pool:
+        fine = set(pool.map(_render, jobs)) - {None}
+    (FAMILY / "moments.json").write_text(json.dumps([r for r in rows if r["id"] in fine]))
+    (LOCAL / "family-map.json").write_text(json.dumps(private))
+    print(f"{len(fine)} moments ready ({len(jobs) - len(fine)} failed to render), "
+          f"{sum(bool(r['photos']) for r in rows if r['id'] in fine)} with a best-of-16 question")
+
+
+PAGE = Path(__file__).with_name("review.html")
+
+
+def review(port=8765):
+    moments = json.loads((FAMILY / "moments.json").read_text())
+    store, lock, token = FAMILY / "labels.json", threading.Lock(), secrets.token_urlsafe(16)
+    labels = json.loads(store.read_text()) if store.exists() else {}
+    known = {f"{s}:{m['id']}": m for m in moments for s in m["stages"]}
+    files = {f"sheets/{m['id']}.jpg" for m in moments} | {f"photos/{p}.jpg" for m in moments for p in m["photos"]}
+
+    class Handler(BaseHTTPRequestHandler):
+        def reply(self, code, kind="text/plain", data=b""):
+            self.send_response(code)
+            for k, v in (("Content-Type", kind), ("Content-Length", str(len(data))), ("Cache-Control", "no-store"),
+                         ("Referrer-Policy", "no-referrer"), ("X-Content-Type-Options", "nosniff")):
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def path_after_token(self):
+            got = self.path.split("?")[0].removeprefix("/").split("/", 1)
+            ok = len(got) == 2 and secrets.compare_digest(got[0].encode(), token.encode())
+            return got[1] if ok else None
+
+        def do_GET(self):
+            path = self.path_after_token()
+            if path == "":
+                self.reply(200, "text/html; charset=utf-8", PAGE.read_bytes())
+            elif path == "state":
+                with lock:
+                    state = {"moments": moments, "labels": labels, "activities": ACTIVITIES}
+                    self.reply(200, "application/json", json.dumps(state).encode())
+            elif path in files:
+                self.reply(200, "image/jpeg", (FAMILY / path).read_bytes())
+            else:
+                self.reply(404)
+
+        def do_POST(self):
+            size = int(self.headers.get("Content-Length") or 0)
+            if self.path_after_token() != "label" or not 0 < size < 10_000:
+                return self.reply(404)
+            try:
+                key, label = clean(json.loads(self.rfile.read(size)), known)
+            except (ValueError, KeyError, TypeError):
+                return self.reply(400)
+            with lock:
+                labels[key] = label
+                tmp = store.with_suffix(".part")
+                tmp.write_text(json.dumps(labels))
+                tmp.rename(store)
+            self.reply(204)
+
+        def log_message(self, *args):
+            pass
+
+    print(f"http://localhost:{port}/{token}/", flush=True)
+    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+
+
+def clean(body, known):
+    """Accept only well-formed answers. Anything but an explicit send=true keeps the moment local."""
+    key, moment = body["key"], known[body["key"]]
+    if body["send"] is not True:
+        return key, {"send": False}
+    if key.startswith("event:"):
+        chosen = [x for x in body["labels"] if x in ACTIVITIES]
+        if not 1 <= len(chosen) <= 3:
+            raise ValueError("one to three labels")
+        return key, {"send": True, "labels": chosen, "place": str(body.get("place") or "")[:100]}
+    best = sorted(set(body["best"]) & set(moment["photos"]))
+    if len(best) != 4:
+        raise ValueError("pick four")
+    return key, {"send": True, "best": best}
+
+
+if __name__ == "__main__":
+    {"vectors": vectors, "pick": pick, "review": review}[sys.argv[1]]()

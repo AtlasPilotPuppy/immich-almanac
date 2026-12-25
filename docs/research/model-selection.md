@@ -23,7 +23,7 @@ candidates, not winners.
   counts are not documented on the pages we read.
 - ImageJevBench's operator also sells decision models, and the page read does not define
   "intelligence" or list its tasks.
-- Price hardly matters here: at an assumed 1,400 tokens per photo, 100,000 photos cost $6 at
+- Price per token hardly matters here: at an assumed 1,400 tokens per photo, 100,000 photos cost $6 at
   $0.042 and $14 at $0.10. Choose on accuracy and data terms.
 
 ## Measured: free local baselines
@@ -54,15 +54,37 @@ ship. Train the shipped one on the gold set or on users' own favourites and rati
 | Stage | Family | First candidates | Must beat |
 |---|---|---|---|
 | Junk and technical quality | learned head on CLIP vectors | ours | sharpness |
-| Event guess, cheap routing | CLIP zero-shot, then a **text** decision model over tags, place, people, dates | Fireworks Rune, Drex | CLIP alone (73%) |
-| Uncertain or valuable photos only | **image** decision model | OpenAI Decisions, Zoom Pro, Jev, pplx-decider | learned head |
+| Is this moment worth more work? | **text** decision model over tags, place, people, dates | Fireworks Rune, Drex | CLIP alone |
+| What activity or event is it? | **image** decision on a contact sheet, with place and date as text | OpenAI Decisions, small vision models | CLIP; text decision model |
+| Uncertain or valuable photos only | **image** decision model | OpenAI Decisions | learned head |
 | Moment title and occasion | small vision model on a contact sheet | GLM 5.3 Flash, HY4 Flash, DeepSeek 4.1 Flash, GPT-6 Luna | CLIP (event accuracy) |
 | Key-photo ranking | mid vision model, best-worst sets | MiniMax M4, Qwen4 Max, GPT-6.1 Terra | small vision model |
 | Storylines | large model, mostly text | Kimi K3.1 Pro, GPT-6.2 Sol | human review |
 
+Providers are OpenAI and Fireworks only, so Zoom, Jev and others above are context, not candidates.
 Fireworks' embedding and reranker models are text-only and have no job here yet.
+
+**Activities.** CLIP's 73% is on 23 broad event types. Personal libraries hold niche ones (snow
+sports, hunting, paragliding, monuments), where CLIP labels are expected to be weak. So CLIP tags are
+only a hint in the prompt, and an image model decides once per moment, not per photo. The bake-off
+uses 40 activities including "none of these".
+
+**Nexus.** [Fireworks Nexus Auto](https://docs.fireworks.ai/nexus/auto.md) (model id `auto`) picks a
+model per request and works with a normal Fireworks key. Its docs do not say whether images are
+accepted. A router also makes cost and results vary between runs, so it must win clearly to be used.
+
+## Image size
+Never send originals. Immich already keeps a 250 px thumbnail and a preview (1440 px by default).
+
+| Question | Send | Measured by |
+|---|---|---|
+| What is this moment? | one contact sheet of thumbnails | 128 against 256 px tiles |
+| Is this photo a keeper? | smallest size that does not lose accuracy | 250, 512, 768, 1080 px |
+| Which of these near-identical shots is best? | larger, as focus and eyes need detail | later, on stacks |
+
+Technical quality is judged locally, so no upload has to be large enough to show noise.
 
 ## Bake-off
 `eval/arms.toml` lists the models; `eval/README.md` says how to run it. A tier's model is the
 cheapest whose interval overlaps the best one's, and which beats the "must beat" column.
-Repeat the winners on the gold set before trusting them with a real library.
+Public and family results are reported separately, and the family results decide.

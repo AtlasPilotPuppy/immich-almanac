@@ -1,4 +1,4 @@
-# Idle container that holds the provider keys for the model bake-off (public photos only).
+# Idle container that holds the provider keys for the model bake-off.
 # Start it with your secrets manager, then: docker exec almanac-bench python -m benchkit.run ...
 # Anyone who can use docker on this host can read these keys, so use dedicated ones with a low
 # monthly limit, and stop the container when the bake-off is over.
@@ -17,7 +17,5 @@ services:
       PYTHONDONTWRITEBYTECODE: "1"
       FIREWORKS_API_KEY: ${FIREWORKS_API_KEY:?set by the secrets manager}
       OPENAI_API_KEY: ${OPENAI_API_KEY:?set by the secrets manager}
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY-}
-      ZOOM_API_KEY: ${ZOOM_API_KEY-}
     # This container holds keys: the code it runs is read-only, only results are writable.
     volumes: ["../../eval:/bench:ro", "../../eval/data:/bench/data"]

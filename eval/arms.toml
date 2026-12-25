@@ -1,5 +1,5 @@
 # Models under test. Prices are USD per million tokens, checked 2026-12-25.
-# Public benchmark photos only: this harness has no consent checks.
+# Family photos are used only after approval on the review page (benchkit.family).
 
 [host.openai_decisions]
 url = "https://api.openai.com/v1/decisions"
@@ -23,63 +23,11 @@ wire = "chat"
 key_env = "FIREWORKS_API_KEY"
 extra = { max_tokens = 3000, temperature = 0, context_length_exceeded_behavior = "error" }
 
-[host.openrouter]
-url = "https://openrouter.ai/api/v1/decisions"
-wire = "systemone"
-key_env = "OPENROUTER_API_KEY"
-extra = { provider = { data_collection = "deny" } }
-
-[host.zoom]
-url = "https://api.zoom.us/v2/aiservices/decisions/decide"
-wire = "openai_decisions"
-key_env = "ZOOM_API_KEY"
-extra = { enable_image_input = true }
-
 # --- decision models with images
 [arm.luna-decisions]
 host = "openai_decisions"
 model = "gpt-6-luna"
 usd_in = 0.10
-
-[arm.zoom-decisions]
-host = "zoom"
-model = "zoom-decisions"
-usd_in = 0.042
-
-[arm.zoom-decisions-pro]
-host = "zoom"
-model = "zoom-decisions-pro"
-usd_in = 0.10
-
-[arm.jev]
-host = "openrouter"
-model = "typesafe/jev-1.16"
-usd_in = 0.042
-
-[arm.pplx-decider]
-host = "openrouter"
-model = "perplexity/pplx-decider-v1.2"
-usd_in = 0.02
-
-[arm.liquid-ultra]
-host = "openrouter"
-model = "liquid/d1.3-ultra"
-usd_in = 0.042
-
-[arm.gemini-decision]
-host = "openrouter"
-model = "google/gemini-decision-2"
-usd_in = 0.10
-
-[arm.ms-decision]
-host = "openrouter"
-model = "microsoft/microsoft-decision-1.1"
-usd_in = 0.042
-
-[arm.drex-max]
-host = "openrouter"
-model = "nace-ai/drex-max-v2"
-usd_in = 0.06
 
 # --- text-only decision models on Fireworks
 [arm.fw-rune]
@@ -155,3 +103,11 @@ host = "openai_chat"
 model = "gpt-6.2-sol"
 usd_in = 2.00
 usd_out = 10.00
+
+# --- Fireworks Nexus: a router that picks the model. Image input is undocumented, so this tests it.
+# Prices are the dearest model it may choose; the report uses the served model's own price when known.
+[arm.fw-nexus-auto]
+host = "fireworks_chat"
+model = "auto"
+usd_in = 3.00
+usd_out = 15.00

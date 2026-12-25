@@ -9,16 +9,20 @@ Split once into tuning and held-out parts; report results only on the held-out p
 
 # Model bake-off (built)
 
-Public photos only: [CUFED AlbumBench](https://huggingface.co/datasets/Shawn-Huang/CUFED-AlbumBench)
+Public photos: [CUFED AlbumBench](https://huggingface.co/datasets/Shawn-Huang/CUFED-AlbumBench)
 (CC BY-NC 2.0, evaluation only) and [KonIQ-10k](https://doi.org/10.18419/DARUS-2435) (CC BY 4.0).
-This harness bypasses the consent gateway, so never point it at a real library.
+
+Family photos: `benchkit.family` samples moments from a restored database copy, holds back likely
+sensitive photos, and serves a local review page. Only moments approved there can be sent. Images,
+labels and results stay in the ignored `eval/data/`; ids and paths stay in `local/`.
 
 ```sh
 cd eval
 python -m benchkit.data cufed; python -m benchkit.data koniq      # about 700 MB
 BENCH_ML_URL=http://<ml>:3003 python -m benchkit.local embed      # testbed "eval" profile
 BENCH_ML_URL=http://<ml>:3003 python -m benchkit.local score
-python -m benchkit.run --arms luna-decisions,fw-glm-flash --tasks event,importance --budget 2
+BENCH_DSN=... python -m benchkit.family vectors                    # then pick, then review
+python -m benchkit.run --arms luna-decisions,fw-glm-flash --tasks event,family_event --budget 10
 python -m benchkit.report
 ```
 
@@ -28,5 +32,6 @@ python -m benchkit.report
 | `importance`, `importance_context` | highlight-worthiness of one photo; without and with the event named |
 | `rank_sets` | best and worst of eight, combined into a ranking |
 | `quality` | technical quality |
+| `family_*` | the same on approved family moments, plus 40 activities and other image sizes |
 
 Results are cached per item, so a rerun costs nothing. Keys: `deploy/bench/compose.yml`.

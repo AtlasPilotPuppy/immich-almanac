@@ -5,6 +5,7 @@ import io
 import json
 import random
 from dataclasses import dataclass, field
+from functools import partial
 
 from PIL import Image, ImageDraw, ImageOps
 
@@ -20,6 +21,27 @@ EVENTS = {
     "Protest": "protest or march", "ReligiousActivity": "religious ceremony", "Show": "show, concert or parade",
     "Sports": "watching a sports game", "ThemePark": "theme park", "UrbanTrip": "city trip",
     "Wedding": "wedding", "Zoo": "zoo or aquarium"}
+
+
+# What one family's moments are likely to show, niche pursuits included. "other" keeps models honest.
+ACTIVITIES = {
+    "snow_sports": "skiing or snowboarding", "hunting": "hunting or shooting", "fishing": "fishing",
+    "paragliding": "paragliding, skydiving or hang gliding", "climbing": "rock climbing or mountaineering",
+    "water_sports": "surfing, diving, kayaking or paddling", "boating": "boat trip or cruise",
+    "cycling": "cycling or mountain biking", "motorsport": "motorbikes, racing or off-road driving",
+    "riding": "horse riding", "camping": "camping", "hiking": "hike or nature walk", "beach": "beach or lake day",
+    "pool": "swimming pool", "landmark": "visiting a monument, landmark or tourist attraction",
+    "museum": "museum or gallery", "city": "walking around a city", "travel": "airport, flight, train or road trip",
+    "theme_park": "theme park or fairground", "zoo": "zoo, aquarium or farm animals",
+    "team_sport": "playing or watching a ball game", "running": "race or running event", "gym": "gym or fitness",
+    "concert": "concert, show or festival", "wedding": "wedding", "birthday": "birthday party",
+    "graduation": "graduation or award", "religious": "religious ceremony or festival such as Diwali or Holi",
+    "christmas": "Christmas", "halloween": "Halloween or costume party", "baby": "baby or newborn at home",
+    "kids_play": "children playing at home or in a playground", "pets": "pets",
+    "meal": "restaurant or shared meal", "cooking": "cooking or food preparation",
+    "gathering": "family or friends gathering at home", "gardening": "gardening or yard work",
+    "building": "home improvement, repair or construction", "work": "work, office or conference",
+    "objects": "things photographed for reference: products, documents, screens", "other": "none of these"}
 
 
 @dataclass(frozen=True)
@@ -47,6 +69,8 @@ IMPORTANCE = Question("importance", "score", "How much would the album's owner w
 QUALITY = Question("quality", "score", "Rate the technical quality: focus, noise, exposure, colour.",
                    levels=("bad", "poor", "fair", "good", "excellent"))
 EVENT = Question("event", "choice", "What event do these photos from one album show?", options=tuple(EVENTS.items()))
+ACTIVITY = Question("event", "choice", "What are the people doing, or what is being visited, in these photos taken "
+                    "on one occasion? Choose the most specific option.", options=tuple(ACTIVITIES.items()))
 
 
 def jpeg(path, side=768) -> bytes:
@@ -82,10 +106,10 @@ def _cufed(key):
     return DATA / "cufed" / "images" / f"{key}.jpg"
 
 
-def event():
+def event(tile=256):
     for a in _load("events"):
         yield Item(a["id"], "A contact sheet of photos from one personal album.",
-                   [sheet([_cufed(k) for k in a["images"]], 4, 256)], [EVENT], {"labels": a["labels"]})
+                   [sheet([_cufed(k) for k in a["images"]], 4, tile)], [EVENT], {"labels": a["labels"]})
 
 
 def event_text():
@@ -96,11 +120,11 @@ def event_text():
                    "strongest first:\n" + "\n".join(tags[a["id"]]), [], [EVENT], {"labels": a["labels"]})
 
 
-def _importance(context):
+def _importance(context, side=768):
     for a in _load("importance"):
         about = f" The album shows: {EVENTS[a['labels'][0]]}." if context else ""
         for p in a["images"]:
-            yield Item(p["id"], "One photo from a personal album." + about, [jpeg(_cufed(p["id"]))],
+            yield Item(p["id"], "One photo from a personal album." + about, [jpeg(_cufed(p["id"]), side)],
                        [IMPORTANCE], {"album": a["album"], "human": p["human"]})
 
 
@@ -112,21 +136,26 @@ def importance_context():
     return _importance(True)
 
 
-def rank_sets():
+def _rank_sets(albums, path):
     """Best-worst sets of 8: every photo appears in 4 sets, shuffled with a fixed seed."""
-    for a in _load("importance"):
+    for a in albums:
         rng, ids = random.Random(a["album"]), [p["id"] for p in a["images"]]
+        human = {p["id"]: p["human"] for p in a["images"]}
         options = tuple((str(i + 1), f"photo {i + 1}") for i in range(8))
         for r in range(4):
             rng.shuffle(ids)
             for s in range(0, len(ids), 8):
                 group = ids[s:s + 8]
                 yield Item(f"{a['album']}/{r}/{s}",
-                           f"Eight numbered photos from one album. It shows: {EVENTS[a['labels'][0]]}.",
-                           [sheet([_cufed(k) for k in group], 4, 384, numbered=True)],
+                           f"Eight numbered photos from one album. It shows: {a['about']}.",
+                           [sheet([path(k) for k in group], 4, 384, numbered=True)],
                            [Question("best", "choice", "Which photo belongs most in a short highlight album?", options),
                             Question("worst", "choice", "Which photo should be left out first?", options)],
-                           {"album": a["album"], "group": group})
+                           {"album": a["album"], "group": group, "human": [human[k] for k in group]})
+
+
+def rank_sets():
+    return _rank_sets([{**a, "about": EVENTS[a["labels"][0]]} for a in _load("importance")], _cufed)
 
 
 def quality():
@@ -136,4 +165,73 @@ def quality():
                        [QUALITY], {"human": p["human"]})
 
 
-TASKS = {f.__name__: f for f in (event, event_text, importance, importance_context, rank_sets, quality)}
+# --- The family's own photos. Only moments a person approved on the review page are ever returned.
+FAMILY = DATA / "family"
+
+
+def approved(stage):
+    labels = json.loads((FAMILY / "labels.json").read_text()) if (FAMILY / "labels.json").exists() else {}
+    for m in json.loads((FAMILY / "moments.json").read_text()):
+        label = labels.get(f"{stage}:{m['id']}")
+        if stage in m["stages"] and label and label.get("send") is True:
+            yield m, label
+
+
+def _family_photo(key):
+    return FAMILY / "photos" / f"{key}.jpg"
+
+
+def _shrink(path, share):
+    """A sheet as if built from smaller tiles."""
+    return jpeg(path, round(1024 * share))
+
+
+def _family_event(image, context, tile=256):
+    for m, label in approved("event"):
+        text = "A contact sheet of photos taken on one occasion." if image else "Photos taken on one occasion."
+        yield Item(m["id"], text + ("\n" + m["context"] if context else ""),
+                   [_shrink(FAMILY / "sheets" / f"{m['id']}.jpg", tile / 256)] if image else [],
+                   [ACTIVITY], {"labels": label["labels"], "picked_by": m["picked_by"]})
+
+
+def family_event():
+    return _family_event(True, False)
+
+
+def family_event_context():
+    return _family_event(True, True)
+
+
+def family_event_text():
+    return _family_event(False, True)
+
+
+def _family_albums():
+    for m, label in approved("best"):
+        yield {"album": m["id"], "about": "one occasion",
+               "images": [{"id": k, "human": int(k in label["best"])} for k in m["photos"]]}
+
+
+def family_importance(side=768):
+    for a in _family_albums():
+        for p in a["images"]:
+            yield Item(p["id"], "One photo from a personal album.", [jpeg(_family_photo(p["id"]), side)],
+                       [IMPORTANCE], {"album": a["album"], "human": p["human"]})
+
+
+def family_rank_sets():
+    return _rank_sets(_family_albums(), _family_photo)
+
+
+TASKS = {f.__name__: f for f in (event, event_text, importance, importance_context, rank_sets, quality,
+                                 family_event, family_event_context, family_event_text, family_importance,
+                                 family_rank_sets)}
+
+# The same questions at other image sizes. Immich keeps a 250 px thumbnail and a preview (1440 px by
+# default); anything between is a downscaled preview. CUFED photos are only 500 px, so larger sizes can
+# be compared on family photos alone.
+for _side in (250, 512, 1080):
+    TASKS[f"family_importance_{_side}px"] = partial(family_importance, _side)
+TASKS["importance_250px"] = partial(_importance, False, 250)
+TASKS["event_128px"] = partial(event, 128)
+TASKS["family_event_128px"] = partial(_family_event, True, False, 128)

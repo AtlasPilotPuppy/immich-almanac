@@ -1,0 +1,46 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Almanac photo review</title>
+<style>
+:root{color-scheme:light dark;--b:#8885;--a:#2563eb}
+body{font:16px/1.4 system-ui;margin:0 auto;max-width:1100px;padding:12px}
+header{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap}h1{font-size:18px;margin:0}
+#sheet{width:100%;max-height:62vh;object-fit:contain;background:#000;border-radius:8px}
+.row{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+button{font:inherit;padding:7px 11px;border:1px solid var(--b);border-radius:8px;background:transparent;color:inherit;cursor:pointer}
+button[aria-pressed=true],button.go{background:var(--a);border-color:var(--a);color:#fff}
+button.no{border-color:#dc2626;color:#dc2626}button:disabled{opacity:.4;cursor:default}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px}
+#grid button{padding:3px;aspect-ratio:1}#grid img{width:100%;height:100%;object-fit:contain}
+input{font:inherit;padding:7px;border:1px solid var(--b);border-radius:8px;flex:1;min-width:220px}
+pre{white-space:pre-wrap;opacity:.7;font-size:13px}
+.foot{position:sticky;bottom:0;background:Canvas;padding:10px 0;margin:0}
+</style>
+<header><h1 id="q"></h1><span id="n"></span></header>
+<p id="hint"></p><img id="sheet" alt="Contact sheet of one occasion" hidden><div id="grid" hidden></div>
+<div class="row" id="acts"></div>
+<div class="row" id="placeRow"><input id="place" placeholder="Optional: name of the monument or attraction" maxlength="100"></div>
+<div class="row foot"><button id="back">Back</button><button class="no" id="no">Don't send this one</button><button class="go" id="ok">Save and allow sending</button></div>
+<details><summary>Text that would be sent with it</summary><pre id="ctx"></pre></details>
+<script>
+const $=i=>document.getElementById(i);let S,Q,i=0,sel=new Set();
+const toggle=(b,k,max)=>{sel.has(k)?sel.delete(k):sel.size<max&&sel.add(k);b.setAttribute('aria-pressed',sel.has(k));check()};
+const check=()=>{const best=i<Q.length&&Q[i].s==='best';$('ok').disabled=best?sel.size!==4:sel.size<1};
+const make=(k,max)=>{const b=document.createElement('button');b.setAttribute('aria-pressed',sel.has(k));b.onclick=()=>toggle(b,k,max);return b};
+function show(){
+  if(i>=Q.length){document.body.textContent='All done, thank you. You can close this page and tell Claude it is finished.';return}
+  const {m,s}=Q[i],old=S.labels[s+':'+m.id]||{},best=s==='best';sel=new Set(old.labels||old.best||[]);
+  $('n').textContent=`${i+1} of ${Q.length}`;$('back').disabled=!i;
+  $('q').textContent=best?'Pick the 4 photos you would keep for a highlight album':'What is happening here?';
+  $('hint').textContent=best?'Allowing this sends all 16 photos to OpenAI and Fireworks.':'Pick 1 to 3 labels, most specific first. Allowing this sends this contact sheet to OpenAI and Fireworks.';
+  $('sheet').hidden=best;$('grid').hidden=!best;$('acts').hidden=$('placeRow').hidden=best;$('acts').replaceChildren();$('grid').replaceChildren();
+  $('ctx').textContent=best?'(nothing)':m.context;$('place').value=old.place||'';
+  if(best)for(const p of m.photos){const b=make(p,4),g=new Image();g.src=`photos/${p}.jpg`;g.alt='Photo '+p.slice(-2);b.append(g);$('grid').append(b)}
+  else{$('sheet').src=`sheets/${m.id}.jpg`;for(const [k,d] of Object.entries(S.activities)){const b=make(k,3);b.textContent=d;$('acts').append(b)}}
+  check();scrollTo(0,0)}
+async function save(send){const {m,s}=Q[i],body={key:s+':'+m.id,send,labels:[...sel],best:[...sel],place:$('place').value};
+  const r=await fetch('label',{method:'POST',body:JSON.stringify(body)});if(!r.ok){alert('Not saved, please try again.');return}
+  S.labels[body.key]=send?(s==='best'?{best:[...sel]}:{labels:[...sel],place:body.place}):{};i++;show()}
+$('ok').onclick=()=>save(true);$('no').onclick=()=>save(false);$('back').onclick=()=>{i--;show()};
+fetch('state').then(r=>r.json()).then(d=>{S=d;Q=['event','best'].flatMap(s=>d.moments.filter(m=>m.stages.includes(s)).map(m=>({m,s})));
+  const k=Q.findIndex(({m,s})=>!d.labels[s+':'+m.id]);i=k<0?Q.length:k;show()});
+</script></html>

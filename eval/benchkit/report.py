@@ -76,6 +76,7 @@ def _albums(rows, key):
 
 def per_unit(task, rows):
     """One number per independent unit (album or photo), so arms can be compared in pairs."""
+    task = task.removeprefix("family_")
     if task.startswith("event"):
         return {r["id"]: float(bool(r["answers"]["event"]) and
                                max(r["answers"]["event"], key=r["answers"]["event"].get) in r["meta"]["labels"])
@@ -84,7 +85,7 @@ def per_unit(task, rows):
         return {a: pick_quality([s for _, s, _ in v], [h for *_, h in v])
                 for a, v in _albums(rows, "importance").items() if len(v) >= 8}
     if task == "rank_sets":
-        human = {p["id"]: p["human"] for a in json.loads((DATA / "importance.json").read_text()) for p in a["images"]}
+        human = {k: h for r in rows for k, h in zip(r["meta"]["group"], r["meta"]["human"])}
         wins, ids = defaultdict(lambda: defaultdict(float)), defaultdict(set)
         for r in rows:
             group, album = r["meta"]["group"], r["meta"]["album"]
@@ -125,7 +126,7 @@ def main():
         table[task].append((value[0], f"{arm:24} {value[0]:6.2f} [{value[1]:.2f}, {value[2]:.2f}]  "
                             f"${1000 * np.mean([r['usd'] for r in rows]):.3f}/1k  {speed:9} n={len(rows):4} "
                             f"err={len(allrows) - len(rows):3} {more}"))
-    title = {"event": "accuracy", "event_text": "accuracy", "quality": "rank correlation with humans"}
+    title = {t: "accuracy" for t in table if "event" in t} | {"quality": "rank correlation with humans"}
     for task, lines in table.items():
         print(f"\n## {task} ({title.get(task, 'pick quality: 0 random, 1 best possible')})")
         for _, line in sorted(lines, reverse=True):
