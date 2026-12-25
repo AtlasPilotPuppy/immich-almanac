@@ -1,8 +1,17 @@
 # Almanac for Immich
 
-Tiered photo curation for [Immich](https://immich.app): stack similar shots, build moments and trips,
-rate images, and produce recaps, using local computation first and paid models sparingly.
+Tiered photo curation for [Immich](https://immich.app): stack similar shots, build moments and
+trips, rate images and produce recaps, using local computation first and paid models sparingly.
 
-**Status: design and foundations.** No pipeline stage is implemented yet. See `docs/roadmap.md`.
+**Status: design and foundations.** No pipeline stage is implemented yet.
 
-Not affiliated with the Immich project. MIT licensed.
+| Read | For |
+|---|---|
+| [Architecture](docs/architecture.md) | components and rules |
+| [Roadmap](docs/roadmap.md) | phases and exit criteria |
+| [Pipeline specs](docs/pipeline/) | what each stage does |
+| [Research](docs/research/) | Immich, providers, prior art, quality signals |
+| [Security and privacy](docs/security-privacy.md) | consent and what leaves the server |
+| [Development](docs/development.md) | setup and the isolated test environment |
+
+Tested against Immich 4.0.0. Not affiliated with the Immich project. MIT licensed.

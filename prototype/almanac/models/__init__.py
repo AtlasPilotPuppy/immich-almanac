@@ -89,7 +89,7 @@ class Gateway:
         if (hit := self.ledger.cached(key)) is not None:
             return hit
         # ~3 characters per token over-counts English, which is the safe direction.
-        estimate_in = (len(request.prompt) + len(json.dumps(request.schema))) // 3 \
+        estimate_in = (len(request.prompt) + 2 * len(json.dumps(request.schema))) // 3 \
             + model.tokens_per_image * len(request.images)
         call = self.ledger.reserve(self.settings.budget_usd, model.cost(estimate_in, request.max_tokens),
                                    cache_key=key, tier=request.tier, model=model.id, owner_ids=owner_ids)
