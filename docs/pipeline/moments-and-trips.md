@@ -10,7 +10,12 @@ Walk assets by local time. Start a new moment when any holds:
 - distance > 2 km and gap > 10 min;
 - the local day changes and gap > 90 min.
 
-Exclude from moments: screenshots, documents, and suspected scans of old photos.
+Exclude from moments: screenshots, documents, forwarded media and suspected scans of old photos.
+
+Family events merge several owners, so keep more than one moment open: an asset joins the most
+recent open moment it fits, else starts a new one. Missing location never splits on its own. These
+rules start stricter in time than immich-memories (10 min and 2 km, see research/prior-art.md);
+calibrate both sets on the gold set.
 
 ## Missing location
 
@@ -26,8 +31,8 @@ lasting more than 60 days is a move, not a trip. Allow the user to correct it.
 ## Trips
 
 Consecutive moments more than 50 km from home, spanning at least one night. Bridge gaps without
-location if the days on both sides are away. Adjacent away days merge into one trip. Compare with
-`trip_detection.py` in immich-memories (research/prior-art.md) before implementing.
+location if the days on both sides are away; split when more than 2 calendar days are missing.
+Start from `trip_detection.py` in immich-memories (MIT, research/prior-art.md).
 
 ## Family events
 

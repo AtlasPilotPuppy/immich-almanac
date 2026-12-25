@@ -5,6 +5,9 @@
 
 Thresholds are starting points. Calibrate them on the gold set before the first publish.
 
+Run a variant pass first: the same filename stem within 1 s (RAW+JPEG, edits), and camera
+burst metadata (`asset_exif.autoStackId`). These are near-certain and need no image comparison.
+
 | Pass | Candidates | Rule | Kind |
 |---|---|---|---|
 | 1 | same checksum | identical | `exact` |

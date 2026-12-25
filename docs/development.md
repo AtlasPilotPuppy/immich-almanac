@@ -1,0 +1,41 @@
+# Development
+
+## Setup
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -e 'prototype[dev]'
+.venv/bin/python -m pytest prototype          # integration tests skip without a database
+```
+
+## Test environment
+`deploy/testbed/testbed.sh` runs Postgres, Redis and a fresh Immich on an internal network with no
+published ports and no internet. Never develop against a live server.
+
+```sh
+T=deploy/testbed/testbed.sh
+$T up
+$T restore /path/to/immich-db-backup.sql.gz   # optional: realistic data for read and dry-run tests
+$T ips                                        # container addresses
+source local/testbed.env                      # generated password, not committed
+```
+
+Integration tests use a schema-only copy of the fresh instance:
+```sh
+$T psql postgres -c 'drop database if exists almanac_test' -c 'create database almanac_test'
+docker exec almanac-test-db-1 sh -c "pg_dump -U postgres -s immich_probe |
+  sed \"s/set_config('search_path', '', false)/set_config('search_path', 'public, pg_catalog', false)/\" |
+  psql -q -U postgres -d almanac_test"
+export ALMANAC_TEST_DSN=postgresql://postgres:$TEST_DB_PASSWORD@<db ip>:5432/almanac_test
+```
+
+A restored dump holds real people's data, including password hashes. Keep it on the machine it
+came from and remove it with `testbed.sh down` when done.
+
+## Probing a new Immich version
+Set `IMMICH_VERSION`, recreate the testbed, run `deploy/testbed/probe_sql_writes.py`, check the web
+and mobile apps, then add the version to `SUPPORTED_VERSIONS` in `prototype/almanac/source/db.py`.
+
+## Rules
+- No personal data, names, hostnames or library statistics in the repository. `local/` is ignored
+  for deployment notes.
+- Code from MIT, BSD or Apache projects may be reused with attribution. GPL and AGPL: ideas only.
