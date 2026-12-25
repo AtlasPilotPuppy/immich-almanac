@@ -1,0 +1,157 @@
+# Models under test. Prices are USD per million tokens, checked 2026-12-25.
+# Public benchmark photos only: this harness has no consent checks.
+
+[host.openai_decisions]
+url = "https://api.openai.com/v1/decisions"
+wire = "openai_decisions"
+key_env = "OPENAI_API_KEY"
+
+[host.openai_chat]
+url = "https://api.openai.com/v1/chat/completions"
+wire = "chat"
+key_env = "OPENAI_API_KEY"
+extra = { max_completion_tokens = 3000, reasoning_effort = "low" }
+
+[host.fireworks_decisions]
+url = "https://api.fireworks.ai/inference/v1/decisions"
+wire = "openai_decisions"
+key_env = "FIREWORKS_API_KEY"
+
+[host.fireworks_chat]
+url = "https://api.fireworks.ai/inference/v1/chat/completions"
+wire = "chat"
+key_env = "FIREWORKS_API_KEY"
+extra = { max_tokens = 3000, temperature = 0, context_length_exceeded_behavior = "error" }
+
+[host.openrouter]
+url = "https://openrouter.ai/api/v1/decisions"
+wire = "systemone"
+key_env = "OPENROUTER_API_KEY"
+extra = { provider = { data_collection = "deny" } }
+
+[host.zoom]
+url = "https://api.zoom.us/v2/aiservices/decisions/decide"
+wire = "openai_decisions"
+key_env = "ZOOM_API_KEY"
+extra = { enable_image_input = true }
+
+# --- decision models with images
+[arm.luna-decisions]
+host = "openai_decisions"
+model = "gpt-6-luna"
+usd_in = 0.10
+
+[arm.zoom-decisions]
+host = "zoom"
+model = "zoom-decisions"
+usd_in = 0.042
+
+[arm.zoom-decisions-pro]
+host = "zoom"
+model = "zoom-decisions-pro"
+usd_in = 0.10
+
+[arm.jev]
+host = "openrouter"
+model = "typesafe/jev-1.16"
+usd_in = 0.042
+
+[arm.pplx-decider]
+host = "openrouter"
+model = "perplexity/pplx-decider-v1.2"
+usd_in = 0.02
+
+[arm.liquid-ultra]
+host = "openrouter"
+model = "liquid/d1.3-ultra"
+usd_in = 0.042
+
+[arm.gemini-decision]
+host = "openrouter"
+model = "google/gemini-decision-2"
+usd_in = 0.10
+
+[arm.ms-decision]
+host = "openrouter"
+model = "microsoft/microsoft-decision-1.1"
+usd_in = 0.042
+
+[arm.drex-max]
+host = "openrouter"
+model = "nace-ai/drex-max-v2"
+usd_in = 0.06
+
+# --- text-only decision models on Fireworks
+[arm.fw-rune]
+host = "fireworks_decisions"
+model = "accounts/fireworks/models/rune"
+usd_in = 0.042
+images = false
+
+[arm.fw-drex]
+host = "fireworks_decisions"
+model = "accounts/fireworks/models/drex"
+usd_in = 0.035
+images = false
+
+# --- small vision models
+[arm.fw-hy4-flash]
+host = "fireworks_chat"
+model = "accounts/fireworks/models/hy4-flash"
+usd_in = 0.07
+usd_out = 0.281
+
+[arm.fw-glm-flash]
+host = "fireworks_chat"
+model = "accounts/fireworks/models/glm-5p3-flash"
+usd_in = 0.15
+usd_out = 0.50
+
+[arm.fw-deepseek-flash]
+host = "fireworks_chat"
+model = "accounts/fireworks/models/deepseek-v4p1-flash-1214"
+usd_in = 0.15
+usd_out = 0.60
+
+[arm.fw-inkling-mini]
+host = "fireworks_chat"
+model = "accounts/fireworks/models/inkling-2-mini"
+usd_in = 0.15
+usd_out = 0.50
+
+[arm.luna]
+host = "openai_chat"
+model = "gpt-6-luna"
+usd_in = 0.10
+usd_out = 0.50
+
+# --- mid and large vision models
+[arm.fw-minimax-m4]
+host = "fireworks_chat"
+model = "accounts/fireworks/models/minimax-m4"
+usd_in = 0.80
+usd_out = 3.10
+
+[arm.fw-qwen4-max]
+host = "fireworks_chat"
+model = "accounts/fireworks/models/qwen4-max"
+usd_in = 1.50
+usd_out = 4.50
+
+[arm.fw-kimi-pro]
+host = "fireworks_chat"
+model = "accounts/fireworks/models/kimi-k3p1-pro"
+usd_in = 2.00
+usd_out = 10.00
+
+[arm.terra]
+host = "openai_chat"
+model = "gpt-6.1-terra"
+usd_in = 1.00
+usd_out = 5.00
+
+[arm.sol]
+host = "openai_chat"
+model = "gpt-6.2-sol"
+usd_in = 2.00
+usd_out = 10.00

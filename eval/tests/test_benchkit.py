@@ -1,0 +1,87 @@
+import json
+
+import httpx
+import numpy as np
+import pytest
+
+from benchkit import report, run
+from benchkit.arms import Arm, body, parse
+from benchkit.tasks import Item, Question
+
+CHOICE = Question("event", "choice", "What?", options=(("Zoo", "a zoo"), ("Show", "a show")))
+SCORE = Question("quality", "score", "How good?", levels=("bad", "fair", "good"))
+ITEM = Item("x", "Some text.", [b"\xff\xd8jpeg"], [CHOICE, SCORE])
+
+
+def arm(wire, **kw):
+    return Arm("a", wire, "https://example.test/x", "BENCH_TEST_KEY", "m", 1.0, 2.0, **kw)
+
+
+def test_decision_answers_in_both_vendor_shapes_agree():
+    openai = {"answers": [{"type": "choice", "name": "event", "choice": "Zoo",
+                           "probabilities": [{"value": "Zoo", "probability": .8}, {"value": "Show", "probability": .2}]},
+                          {"type": "score", "name": "quality", "score": 1.5,
+                           "probabilities": [{"value": 1, "label": "fair", "probability": .5},
+                                             {"value": 2, "label": "good", "probability": .5}]}],
+              "usage": {"input_tokens": 9, "output_tokens": 0}}
+    systemone = {"answers": {"event": {"type": "choice", "choice": "Zoo", "probabilities": {"Zoo": .8, "Show": .2}},
+                             "quality": {"type": "score", "score": 1.5, "probabilities": {"fair": .5, "good": .5}}},
+                 "usage": {"input_tokens": 9, "output_tokens": 0, "cost": 0.5}}
+    a, *_ = parse(arm("openai_decisions"), ITEM, openai)
+    b, _, _, cost = parse(arm("systemone"), ITEM, systemone)
+    assert a == b == {"event": {"Zoo": .8, "Show": .2}, "quality": {"value": .75}}
+    assert cost == 0.5
+
+
+def test_refusal_and_off_list_answers():
+    refused = {"answers": [{"type": "refusal", "name": "event"}, {"type": "score", "name": "quality", "score": 2}]}
+    assert parse(arm("openai_decisions"), ITEM, refused)[0] == {"event": None, "quality": {"value": 1.0}}
+    chat = {"choices": [{"message": {"content": '{"event": "Circus", "quality": 5}'}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+    with pytest.raises(ValueError):
+        parse(arm("chat"), ITEM, chat)
+
+
+@pytest.mark.parametrize("wire", ["openai_decisions", "systemone", "chat"])
+def test_body_carries_image_and_questions(wire):
+    text = json.dumps(body(arm(wire, extra=(("flag", 1),)), ITEM))
+    assert "data:image/jpeg;base64," in text and "What?" in text and '"flag": 1' in text
+
+
+def _run(monkeypatch, tmp_path, handler, cap):
+    monkeypatch.setenv("BENCH_TEST_KEY", "sekret")
+    monkeypatch.setattr(run, "RESULTS", tmp_path)
+    monkeypatch.setitem(run.TASKS, "t", lambda: [Item(str(i), "", [], [SCORE]) for i in range(20)])
+    budget = run.Budget(cap)
+    run.run(arm("chat"), "t", budget, workers=1, client=httpx.Client(transport=httpx.MockTransport(handler)))
+    path = tmp_path / "a__t.jsonl"
+    return budget, path.read_text() if path.exists() else ""
+
+
+OK = {"choices": [{"message": {"content": '{"quality": 50}'}}], "usage": {"prompt_tokens": 100, "completion_tokens": 10}}
+
+
+def test_run_caches_and_counts_cost(monkeypatch, tmp_path):
+    calls = []
+    handler = lambda r: calls.append(1) or httpx.Response(200, json=OK)
+    budget, _ = _run(monkeypatch, tmp_path, handler, 1.0)
+    assert len(calls) == 20 and budget.spent == pytest.approx(20 * 120e-6)
+    _run(monkeypatch, tmp_path, handler, 1.0)
+    assert len(calls) == 20
+
+
+def test_run_stops_at_budget_and_on_a_dead_arm(monkeypatch, tmp_path):
+    calls = []
+    _run(monkeypatch, tmp_path / "a", lambda r: calls.append(1) or httpx.Response(200, json=OK), 0.001)
+    assert calls == []
+    _, text = _run(monkeypatch, tmp_path / "b", lambda r: calls.append(1) or httpx.Response(401, text="bad sekret"), 1.0)
+    assert len(calls) == 10 and "sekret" not in text
+
+
+def test_metrics():
+    assert report.pick_quality([1, 2, 3, 4, 5, 6, 7, 8], [1, 2, 3, 4, 5, 6, 7, 8]) == 1
+    assert report.pick_quality([0] * 8, [1, 2, 3, 4, 5, 6, 7, 8]) == pytest.approx(0)
+    assert report.auc([3, 2, 1], [True, False, False]) == 1
+    assert report.spearman([1, 2, 3], [9, 5, 1]) == pytest.approx(-1)
+    s = report.bradley_terry("abc", {("a", "b"): 3, ("b", "c"): 3, ("a", "c"): 3})
+    assert s["a"] > s["b"] > s["c"]

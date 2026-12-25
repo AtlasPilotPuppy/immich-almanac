@@ -7,10 +7,11 @@ proposals. Licences, methods and failure modes: research/quality-signals.md.
 1. Blur (Laplacian variance, tiles and face crops) and exposure.
 2. PDQ hash (shared with stacking).
 3. Screenshot, document, receipt: EXIF, OCR layout and CLIP zero-shot votes.
-4. Aesthetic linear head, as a tiebreak only, after checking it against Immich's embeddings.
+4. Small learned heads on Immich's CLIP vectors for quality and highlight-worthiness
+   (research/model-selection.md). The public LAION aesthetic head measured near chance: not used.
 5. Later: composition, closed eyes (rank within a stack only), photo-of-photo.
 
-Zero-shot prompts and the aesthetic head depend on the CLIP model. Read the model name from the
+Zero-shot prompts and learned heads depend on the CLIP model. Read the model name from the
 instance and disable what does not match it.
 
 ## Decision rules

@@ -6,7 +6,8 @@ stage you are building. If the code and a spec disagree, say so and fix one of t
 - Test: `.venv/bin/python -m pytest prototype`; integration tests need the testbed
   (`docs/development.md`). Never develop or test against a live Immich.
 - Writes to Immich go only through the publisher, are recorded first, and can be undone.
-- Model calls go only through `models.Gateway`.
+- Model calls go only through `models.Gateway`. The one exception is `eval/benchkit`, which may only
+  see public benchmark photos.
 - `contracts/` is shared with the future Rust port: change it deliberately, with a new migration.
 - The repository will be public: no personal data, names, hostnames, host paths or library
   statistics. Deployment notes go in `local/`.

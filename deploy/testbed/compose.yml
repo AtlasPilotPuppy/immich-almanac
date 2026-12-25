@@ -29,9 +29,19 @@ services:
     cpus: 4
     mem_limit: 4g
     networks: [isolated]
+  # Local CLIP for the model bake-off. Needs the internet once, to download the model.
+  ml:
+    image: ghcr.io/immich-app/immich-machine-learning:${IMMICH_VERSION:-v4.0.0}
+    profiles: [eval]
+    volumes: [models:/cache]
+    cpus: 8
+    mem_limit: 6g
+    networks: [egress]
 volumes:
+  models:
   pgdata:
   library:
 networks:
+  egress:
   isolated:
     internal: true
