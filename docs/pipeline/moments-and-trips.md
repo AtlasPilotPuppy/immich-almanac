@@ -38,7 +38,7 @@ include real single occasions that move indoors or outdoors, so calibrate on mom
 left whole. When only the similarity or only the gap qualifies, keep the moment and offer the split in
 the UI.
 
-Exclude from moments: screenshots, documents, forwarded media and suspected scans of old photos.
+Exclude from moments: screenshots and documents, always; forwarded media and suspected scans of old photos.
 Received or saved pictures are found by file name (`-WA1234`, `Screenshot...`) or by having no camera
 make in a moment where most photos have one. Say why a photo was left out and let the user put it
 back. Never apply the no-camera rule to a moment whose photos mostly lack camera details.

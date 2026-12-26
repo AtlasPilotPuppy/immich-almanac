@@ -175,6 +175,12 @@ class ImmichDB:
             WHERE f."ownerId"=%s AND f."deletedAt" IS NULL AND f."isVisible" AND a."deletedAt" IS NULL
               AND a.visibility='timeline' AND a.type='IMAGE' AND a."localDateTime" >= %s""", (owner, since)).fetchall()
 
+    def text_lengths(self, owner: UUID, since: date) -> dict[str, int]:
+        """{photo: characters Immich read in it}. Only the amount leaves the database, never the text."""
+        return dict(self.conn.execute("""SELECT o."assetId"::text, sum(length(o.text))::int FROM public.asset_ocr o
+            JOIN public.asset a ON a.id = o."assetId" WHERE a."ownerId"=%s AND o."isVisible" AND a."localDateTime" >= %s
+            GROUP BY 1""", (owner, since)).fetchall())
+
     def thumbnails(self, ids: list) -> list[str | None]:
         """Immich's 250 px copies: as large as a tile, and ten times cheaper to read than previews."""
         found = dict(self.conn.execute("""SELECT DISTINCT ON ("assetId") "assetId", path FROM public.asset_file

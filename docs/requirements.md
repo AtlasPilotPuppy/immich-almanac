@@ -75,6 +75,11 @@ Defaults: `contracts/taxonomy/activities.toml`.
 4. Providers and models are the admin's list; users pick a route from it. A router can be one of them.
 5. One approval per trip, then an ordinary Immich album that everyone in the group sees.
 
+## R6. Trips with people who do not share their libraries
+Almanac notices on the server that several people were on a trip together and asks each for the specific photos an album
+needs. Opt-in on both sides, each person picks from their own photos, and nobody sees anything before its owner releases it.
+Design: [shared trips](pipeline/shared-trips.md).
+
 ## R2. Things people can make
 | Item | Built from |
 |---|---|

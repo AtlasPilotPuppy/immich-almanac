@@ -42,8 +42,8 @@ function check(){const h=S.health,out=[el('h1',{},'How ready is your library?')]
   if(!h)return[...out,p('Not checked yet.')];
   const y=h.years.map(r=>el('tr',{},el('td',{},r.period),el('td',{},num(r.photos)),el('td',{className:shade(r.place,.3,.6)},pct(r.place)),el('td',{className:shade(r.place_after_filling,.4,.6)},pct(r.place_after_filling)),el('td',{className:shade(r.camera,.5,.7)},pct(r.camera)),el('td',{},num(r.received)),el('td',{},num(r.screenshots))));
   out.push(p(`${plural(h.photos,'photo')} since ${h.years[0]?.period||'the start'}. Better places and names give better trips, titles and albums. This check is free and nothing leaves the server.`),
-    el('div',{className:'scroll'},el('table',{},el('thead',{},el('tr',{},...['Year','Photos','With a place','After filling gaps','Camera known','Received','Screenshots'].map(t=>el('th',{scope:'col'},t)))),el('tbody',{},...y))),
-    p('"After filling gaps" borrows the place from a photo taken within half an hour. Received pictures and screenshots stay out of trips.','muted'),
+    el('div',{className:'scroll'},el('table',{},el('thead',{},el('tr',{},...['Year','Photos','With a place','After filling gaps','Camera known','Received','Screens, papers'].map(t=>el('th',{scope:'col'},t)))),el('tbody',{},...y))),
+    p('"After filling gaps" borrows the place from a photo taken within half an hour. Received pictures, screenshots and documents stay out of trips.','muted'),
     el('h2',{},'Worth doing first'),h.advice.length?el('ul',{className:'tips'},...h.advice.map(a=>el('li',{},p(a.what),p(a.do,'muted')))):p('Nothing important is missing.'));
   const w=h.people;out.push(el('h2',{},'People'),p(`You have named ${plural(w.named,'person').replace('persons','people')}. ${pct(w.photos_with_a_name)} of your ${num(w.photos_with_faces)} photos with faces show somebody you named.`));
   if(w.name_next.length)out.push(p('Naming these people in Immich helps most:','muted'),el('div',{className:'faces'},...w.name_next.map(x=>el('figure',{},el('img',{src:`people/${x.person}.jpg`,alt:'Unnamed person',loading:'lazy'}),el('figcaption',{},plural(x.photos,'photo'))))));
@@ -81,22 +81,22 @@ function you(){const P=draft,out=[el('h1',{},'About you')];
     el('h2',{},'May photos leave this server?'),radio('consent',true,'Yes','Small contact sheets only, after your quick look. Never originals, names of people or faces.'),radio('consent',false,'No','Trips are still found, from dates and places.'));
   out.push(el('div',{className:'bar'},el('button',{className:'go',onclick:async()=>{const r=await post('profile',P);if(r){S=r;draft=structuredClone(S.profile);go(S.sets.some(x=>!x.allowed)?'look':'trips')}}},'Save'),el('span',{className:'muted'},'Names you add here are sent to the models as answer options.')));return out}
 
-let H,pile,skip=0,keep=new Set(),told=0;
-async function more(){H=await post('held',{pile,skip});if(H&&!pile){pile=H.piles['Probably fine']?'Probably fine':Object.keys(H.piles)[0];if(pile)return more()}keep.clear();if(tab==='held')show()}
+const OUT='Screenshots and documents';let H,pile,skip=0,keep=new Set(),told=0;
+async function more(){H=await post('held',{pile,skip});if(H&&!pile){pile=H.piles['Probably fine']?'Probably fine':Object.keys(H.piles).find(k=>k!==OUT)||Object.keys(H.piles)[0];if(pile)return more()}keep.clear();if(tab==='held')show()}
 function held(){const out=[el('h1',{},'Photos held back as maybe private')],build=S.progress.build;
   if(!H){more();return[...out,p('Loading…')]}
   out.push(p('A local filter thinks these look private, and it is wrong often. Until you say they are fine they are never sent and stay out of albums. Only photos from the days of your trips are listed. You can stop at any time: what you have not looked at stays held back.'));
   if(build)out.push(p(build==='running'?'Updating trips and contact sheets. This takes about a minute.':'The update did not finish. Please try again.','warn'));
-  const total=Object.values(H.piles).reduce((a,b)=>a+b,0),update=el('button',{className:told?'go':'',disabled:build==='running',onclick:async()=>{const r=await post('build');if(r){S.progress=r;told=0;show();poll()}}},'Update trips and sheets');
-  if(!total)return[...out,p('Nothing is held back.','good'),told?update:null];
-  out.push(el('div',{className:'chips'},...Object.entries(H.piles).sort((a,b)=>(b[0]==='Probably fine')-(a[0]==='Probably fine')||b[1]-a[1]).map(([k,n])=>{const b=el('button',{onclick:()=>{pile=k;skip=0;more()}},`${k} (${num(n)})`);b.setAttribute('aria-pressed',k===pile);return b})),
-    p(pile==='Probably fine'?'A second, closer check found something ordinary in these.':'Likely mistakes come first.','muted'));
-  const fine=el('button',{className:'go'}),label=()=>{const n=H.photos.length-keep.size;fine.textContent=n?`These ${num(n)} are fine`+(keep.size?`, ${num(keep.size)} stay private`:''):`Keep these ${num(keep.size)} private`};
-  out.push(el('div',{className:'sets small',style:'margin-top:10px'},...H.photos.map(x=>{const small=el('small'),b=el('button',{type:'button'},el('img',{src:`held/${x.id}.jpg`,loading:'lazy',alt:'Held-back photo, resembles: '+x.why}),small);
-    b.paint=()=>{const k=keep.has(x.id);b.setAttribute('aria-pressed',k);small.textContent=k?'Stays private':x.why};b.onclick=()=>{keep.has(x.id)?keep.delete(x.id):keep.add(x.id);b.paint();label()};b.paint();return b})));
+  const total=Object.entries(H.piles).reduce((a,[k,n])=>a+(k===OUT?0:n),0),update=el('button',{className:told?'go':'',disabled:build==='running',onclick:async()=>{const r=await post('build');if(r){S.progress=r;told=0;show();poll()}}},'Update trips and sheets');
+  if(!total)out.push(p('Nothing is left to review.','good'));if(!H.photos.length&&!total&&!H.piles[OUT])return[...out,told?update:null];
+  out.push(el('div',{className:'chips'},...Object.entries(H.piles).sort((a,b)=>(a[0]===OUT)-(b[0]===OUT)||(b[0]==='Probably fine')-(a[0]==='Probably fine')||b[1]-a[1]).map(([k,n])=>{const b=el('button',{onclick:()=>{pile=k;skip=0;more()}},`${k} (${num(n)})`);b.setAttribute('aria-pressed',k===pile);return b})),
+    p(pile===OUT?'These are never memories, so they are always left out and you need not review them. If one is a real photo, tap it and put it back. The least certain come first.':pile==='Probably fine'?'A second, closer check found something ordinary in these.':'Likely mistakes come first.','muted'));
+  const fine=el('button',{className:'go'}),back=pile===OUT,label=()=>{if(back){fine.disabled=!keep.size;fine.textContent=keep.size?`Put ${num(keep.size)} back`:'Put back';return}const n=H.photos.length-keep.size;fine.textContent=n?`These ${num(n)} are fine`+(keep.size?`, ${num(keep.size)} stay private`:''):`Keep these ${num(keep.size)} private`};
+  out.push(el('div',{className:'sets small',style:'margin-top:10px'},...H.photos.map(x=>{const small=el('small'),b=el('button',{type:'button'},el('img',{src:`held/${x.id}.jpg`,loading:'lazy',alt:'Held-back photo'+(x.why?', resembles: '+x.why:'')}),small);
+    b.paint=()=>{const k=keep.has(x.id);b.setAttribute('aria-pressed',k);small.textContent=k?(back?'Real photo':'Stays private'):x.why||''};b.onclick=()=>{keep.has(x.id)?keep.delete(x.id):keep.add(x.id);b.paint();label()};b.paint();return b})));
   if(!H.photos.length)return[...out,p('No more in this pile.'),el('button',{onclick:()=>{skip=0;more()}},'Start this pile again'),update];
-  fine.onclick=async()=>{fine.disabled=true;const r=await post('review',{fine:H.photos.filter(x=>!keep.has(x.id)).map(x=>x.id),keep:[...keep]});if(r){told+=r.done;await more();scrollTo(0,0)}else fine.disabled=false};
-  label();out.push(el('div',{className:'bar'},fine,el('button',{onclick:async()=>{skip+=H.photos.length;await more();scrollTo(0,0)}},'Decide later'),update,el('span',{className:'muted'},'Tap a photo that should stay private.')));return out}
+  fine.onclick=async()=>{fine.disabled=true;const r=await post('review',back?{fine:[...keep],keep:[]}:{fine:H.photos.filter(x=>!keep.has(x.id)).map(x=>x.id),keep:[...keep]});if(r){told+=r.done;await more();scrollTo(0,0)}else fine.disabled=false};
+  label();out.push(el('div',{className:'bar'},fine,el('button',{onclick:async()=>{skip+=H.photos.length;await more();scrollTo(0,0)}},back?'Next':'Decide later'),update,el('span',{className:'muted'},back?'Tap a real photo.':'Tap a photo that should stay private.')));return out}
 
 function look(){const left=S.sets.filter(s=>!s.allowed),out=[el('h1',{},'A quick look before anything is sent')],g=S.progress.detect,running=(g.queued||0)+(g.running||0);
   if(running||g.done)out.push(p(running?`Looking at your photos: ${num(g.done||0)} sets done, ${num(running)} to go. ${usd(S.progress.spent)} spent.`:`${num(g.done)} sets done, ${usd(S.progress.spent)} spent. The results are under Trips.`,running?'warn':'good'));
@@ -120,7 +120,7 @@ function card(t){const name=el('input',{value:t.title,ariaLabel:'Album name',max
   const status={approved:'Album is being made…',published:'Album made. Everyone on this trip can see it in Immich.',refused:'Not an album.'}[t.status];
   const side=el('div',{},name,text,
     t.ideas.length&&open?el('p',{className:'muted'},'Nearby, if you were there: ',...t.ideas.flatMap(([n,why])=>[el('button',{type:'button',title:why,style:'padding:1px 9px;font-size:13px;margin:2px',onclick:e=>{text.value=(text.value.trim()+' '+n+'.').trim();e.target.remove()}},'+ '+n),' '])):null,
-    p(`${plural(t.photos,'photo')}: ${who}. Left out: ${num(t.left_out-t.held)} near-duplicates or received pictures`+(t.held?`, and ${num(t.held)} that look private (see Held back).`:'.'),'muted'),
+    p(`${plural(t.photos,'photo')}: ${who}. Left out: ${num(t.left_out-t.held)} near-duplicates, received pictures, screenshots or documents`+(t.held?`, and ${num(t.held)} that look private (see Held back).`:'.'),'muted'),
     p(t.looked_at?`Based on ${plural(t.looked_at,'moment')} looked at: ${t.activities.join(', ')||'nothing clear'}.`:'Not looked at yet: named from dates and places only.','muted'),
     t.people.length?null:t.activities.some(a=>/children|family|meals|birthday/.test(a))&&open?p('This looks like a visit. Name the people in Immich, or write who it was with.','warn'):null,
     t.album?p(`Your album “${t.album.name}” already holds ${pct(t.album.share)} of these.`,'warn'):null,

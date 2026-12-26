@@ -83,6 +83,11 @@ our own guess: that second score only sorts the review, likely mistakes first.
 
 **What it cannot do.** It misses some private photos. The quick look stays the real safeguard.
 
+**Screenshots and documents** are not memories, so they are always left out and need no review: a file named as a
+screenshot; a picture that looks like a screen, has readable text and no camera details; a photo that looks like paper or a
+screen and has at least 100 characters of text; and what the privacy filter surely takes for papers or a chat. Only the amount
+of text Immich read is used, never the text. A person can put one back from its own pile.
+
 **Review by a person** (page, "Held back"): photos of trip days only, in piles by what they resemble. "Fine" returns a photo
 to its moment and album, and the moment needs a new quick look. "Stays private" is final. Undecided stays held back.
 Decisions are kept per photo (`reviewed_asset`) and survive a rebuild.
@@ -121,7 +126,7 @@ description. Nudity and children bathing deserve a stricter limit than chats and
 12. **One database or two?** [0001](decisions/0001-own-schema.md) puts our schema inside Immich's database. No query joins
     the two, so a separate database would work and keep our writes, migrations and failures away from Immich. Cost: our own backup.
 13. **Nothing runs by itself.** New uploads need a full rebuild (a button on the page, under a minute), and photos arriving after a trip is decided never join its album.
-14. **The page serves one person per process**, with a secret address instead of a login. Job counts, spending and the
+14. **The page serves one person per process**, which also blocks [shared trips](pipeline/shared-trips.md), with a secret address instead of a login. Job counts, spending and the
     last error on it cover everybody.
 15. **No clean-up.** Withdrawing consent stops sending but keeps answers, stored replies and contact sheets.
 16. **Sending and album making depend on an open page**, because only the host process can see who shares with whom.

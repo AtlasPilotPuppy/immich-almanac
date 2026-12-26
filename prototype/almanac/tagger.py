@@ -30,6 +30,21 @@ EVERYDAY = ["a dressed baby or toddler held by an adult", "a family at home on a
             "a phone screen with a map, weather or app", "a product or a tool on a table", "a blurry or dark photo",
             "a hand holding something", "a tent or campsite", "mountains or a trail"]
 HOLD = 0.3
+# Never memories: screenshots, and papers with text. The scenes are what a photo is instead, also when it has words in it.
+SCREENS = ["a screenshot of a phone", "a screenshot of a private chat", "a screenshot of a website or app", "a screenshot of a map",
+           "a screenshot of a social media post"]
+PAPERS = ["a printed document or letter", "a passport or identity card", "a bank card, bank statement or tax form",
+          "a medical report or prescription", "a receipt", "a form filled in by hand", "a page with handwriting",
+          "a printed page of a book", "a ticket or boarding pass", "a business card", "a whiteboard or slide with text",
+          "a barcode, QR code or product label"]
+_WORDS = {"a screenshot of a website or app", "a printed document or letter", "a product label", "a receipt", "a computer screen",
+          "a printed page or a book", "a page with handwriting", "a phone screen with a map, weather or app"}
+SCENES = [x for x in ORDINARY + EVERYDAY if x not in _WORDS] + [
+    "a cockpit with instruments and screens", "a road sign or trail sign", "a museum display with a label",
+    "a restaurant menu on a table", "a shop front with a sign", "a computer screen on a desk"] + [
+    x for x, label in PRIVATE.items() if label not in ("Identity papers", "Bank or tax", "Medical papers", "Private chat")]
+PAPER_LABELS = {"Identity papers", "Bank or tax", "Medical papers", "Private chat"}
+SOME_TEXT, MUCH_TEXT = 20, 100  # characters Immich read in the photo
 
 
 class Tagger:
@@ -67,6 +82,17 @@ class Tagger:
         first, seen, labels = share(ORDINARY), vecs.any(1), list(PRIVATE.values())
         return ((first.sum(1) > HOLD) | ~seen, [labels[k] if ok else "Not checked yet" for k, ok in zip(first.argmax(1), seen)],
                 np.where(seen, share([*ORDINARY, *EVERYDAY]).sum(1), 1.0))
+
+    def not_a_memory(self, vecs: np.ndarray, text: np.ndarray, camera: np.ndarray) -> tuple[list[str | None], np.ndarray]:
+        """("screenshot", "document" or None, how sure) per photo. text: characters read in it. A photo a camera took is
+        never a screenshot, and without readable text nothing is a document."""
+        logits = 100 * vecs @ self.text([*SCREENS, *PAPERS, *SCENES]).T
+        p = np.exp(logits - logits.max(1, keepdims=True))
+        p /= p.sum(1, keepdims=True)
+        screen, both = p[:, :len(SCREENS)].sum(1), p[:, :len(SCREENS) + len(PAPERS)].sum(1)
+        shot = vecs.any(1) & (screen > 0.5) & ~camera & (text >= SOME_TEXT)
+        paper = vecs.any(1) & (both > 0.5) & (text >= MUCH_TEXT)
+        return ["screenshot" if s else "document" if d else None for s, d in zip(shot, paper)], both
 
     def tags(self, mean: np.ndarray, names: dict[str, str], top=6) -> str:
         logits = 100 * self.text(list(names.values())) @ mean

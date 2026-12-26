@@ -42,16 +42,22 @@ def split(ids, when, vecs, gap=600, alike=0.65):
     return split(ids[:c], when, vecs, gap, alike) + split(ids[c:], when, vecs, gap, alike)
 
 
-def moments(when, vecs, known):
-    """[(photos that count, {left out photo: why})] for one person's photos in time order."""
+def moments(when, vecs, known, never=None):
+    """[(photos that count, {left out photo: why})] for one person's photos in time order. never: {photo: why} for those
+    that are no memory at all. They do not hold a moment together, and one with nothing else has no photos that count."""
     if not len(when):
         return []
     out = []
     starts = np.flatnonzero(np.r_[True, np.diff(when) > PAUSE])
     for a, b in zip(starts, np.r_[starts[1:], len(when)]):
         ids = list(range(int(a), int(b)))
-        odd = strays(ids, known)
-        parts = split([i for i in ids if i not in odd], when, vecs)
+        out_for_good = {i: never[i] for i in ids if i in never} if never else {}
+        rest = [i for i in ids if i not in out_for_good]
+        if not rest:
+            out.append(([], out_for_good))
+            continue
+        odd = strays(rest, known) | out_for_good
+        parts = split([i for i in rest if i not in odd], when, vecs)
         for part in parts:
             out.append((part, {}))
         for i, why in odd.items():  # shown with the moment it fell into, so a person can put it back

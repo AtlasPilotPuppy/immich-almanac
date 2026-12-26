@@ -41,6 +41,7 @@ class World:
                                  routes={"both": Route(("x", "y"))}, default_route="both")
         self.pipe = Pipeline(self.settings, ImmichDB(dsn), conn, places.Index([], []))
         self.pipe.tagger.private = lambda vecs: (np.zeros(len(vecs), bool), ["Underwear"] * len(vecs), np.zeros(len(vecs)))
+        self.pipe.tagger.not_a_memory = lambda vecs, text, camera: (["document" if n >= 100 else None for n in text], np.minimum(text / 200, 1))
         self.pipe.tagger.tags = lambda mean, names: "camping 0.9"
 
     def photo(self, owner, day, place, city, state, minutes=0):
@@ -410,3 +411,51 @@ def test_withdrawing_never_undoes_a_refusal(world):
     pipe.recall(world.a, {world.a})
     pipe.viewable = real
     assert world.conn.execute("SELECT upload FROM almanac.moment WHERE id=%s", (one["id"],)).fetchone()[0] == "refused"
+
+
+def rebuilt(world):
+    fresh = Pipeline(world.settings, world.pipe.db, world.conn, world.pipe.index)
+    fresh.tagger = world.pipe.tagger
+    fresh.build(world.group(), 10)
+    return fresh
+
+
+def test_screenshots_and_documents_are_never_memories_unless_a_person_says_so(world, dsn):
+    world.consent(world.a)
+    paper = world.photo(world.a, 31, FAR, "Faraway", "Beyond", minutes=3)
+    world.conn.execute("""INSERT INTO public.asset_ocr ("assetId", x1, y1, x2, y2, x3, y3, x4, y4, "boxScore", "textScore", text)
+        VALUES (%s,0,0,1,0,1,1,0,1,1,1,%s)""", (paper, "Total due " * 20))
+    shot = world.photo(world.a, 45, HOME, "Hometown", "Home")  # alone, so the set is nothing but a screenshot
+    world.conn.execute("""UPDATE public.asset SET "originalFileName"='Screenshot_1.png' WHERE id=%s""", (shot,))
+    pipe = rebuilt(world)
+    out = dict(world.conn.execute("SELECT asset_id, left_out FROM almanac.moment_asset WHERE left_out IS NOT NULL").fetchall())
+    assert out == {paper: "document", shot: "screenshot"}
+    in_trip = lambda: {r[0] for r in world.conn.execute("SELECT asset_id FROM almanac.trip_asset")}
+    assert paper not in in_trip()
+    site = Site(pipe, world.a)
+    got = site.post("held", {"pile": "Screenshots and documents"})
+    assert got["piles"] == {"Screenshots and documents": 1} and got["photos"][0]["id"] == str(paper)  # trip days only
+    assert site.post("review", {"fine": [str(paper)], "keep": []}) == {"done": 1}
+    rebuilt(world)
+    assert paper in in_trip()
+
+
+def test_answers_follow_their_photos_to_a_moment_with_a_new_id(world):
+    world.pipe.build(world.group(), 10)
+    old, first = world.conn.execute("SELECT m.id, a.asset_id FROM almanac.moment m JOIN almanac.moment_asset a ON a.moment_id = m.id "
+                                    "WHERE m.owner_id=%s AND a.position=0 ORDER BY m.starts_at DESC LIMIT 1", (world.a,)).fetchone()
+    world.conn.execute("INSERT INTO almanac.answer (moment_id, source, answer) VALUES (%s,'person','{\"activity\": [\"trail/camping\"]}')", (old,))
+    world.photo(world.a, 32, FAR, "Faraway", "Beyond", minutes=-5)  # an earlier photo arrives
+    rebuilt(world)
+    new, = world.conn.execute("SELECT moment_id FROM almanac.answer").fetchone()
+    assert new != old and world.conn.execute("SELECT count(*) FROM almanac.moment WHERE id=%s", (new,)).fetchone()[0] == 1
+
+
+def test_a_camera_photo_is_no_screenshot_and_no_text_means_no_document():
+    from almanac.tagger import PAPERS, SCENES, SCREENS, Tagger
+    t = Tagger(None, None)
+    t.text = lambda phrases: np.eye(len(phrases), dtype=np.float32)
+    like = np.eye(len(SCREENS) + len(PAPERS) + len(SCENES), dtype=np.float32)
+    vecs = like[[0, 0, 0, len(SCREENS), len(SCREENS), -1]]
+    kinds, _ = t.not_a_memory(vecs, np.array([50, 50, 0, 500, 30, 500]), np.array([False, True, False, True, True, True]))
+    assert kinds == ["screenshot", None, None, "document", None, None]

@@ -1,0 +1,59 @@
+# Shared trips: asking people who were there together
+
+**Status:** design, not built. For people who do **not** already share their libraries. Partners who do are one pool
+([decision 0005](../decisions/0005-shared-pools.md)) and need none of this.
+
+**Goal:** three people were on a trip. Each is asked for the few photos the album needs, picks which ones to give, and all
+three get one album. Nobody's library is opened to anybody.
+
+## Rules
+1. **Only specific photos.** A photo is shared because its owner released that photo to those people, for that album.
+2. **Matching is opt-in, on both sides.** "You were on a trip together" already says where somebody was. A person turns on
+   "notice trips I took with others" and may limit it to chosen people. Nobody, admins included, can turn it on for them.
+3. **The match stays on the server** and shows no photo, count, place or time from anybody else's library.
+4. **No answer and "no" look the same** to the others: "not joined".
+5. **A yes covers the people named in it.** Adding a person later asks everybody again.
+6. **A person can take their photos back** at any time, one by one or all.
+7. Cloud detection stays each owner's own choice, separate from sharing.
+
+## Steps
+
+| Step | What happens | Who sees what |
+|---|---|---|
+| 1. Match | Trips of people who opted in are compared: photos within 2 km and one hour of each other, on at least two days, or one day with many photos | nobody |
+| 2. Suggest | One person sees "You may have been on this trip with B and C" and chooses whom to ask | dates and place from their **own** photos, and the names |
+| 3. Pick | Each person asked sees which of their own photos are suggested, and takes out or adds any | only their own photos |
+| 4. Join | On "share these", their picks are released to those who joined | the picks of everybody who joined |
+| 5. Album | One Immich album, all who joined are editors | the album |
+| 6. Later | Photos that turn up afterwards are offered, never added by themselves | their owner |
+
+## Which photos are "needed"
+From each person's photos of the trip:
+1. only those taken near another traveller in place and time, or showing a person both have named;
+2. never screenshots, documents, received pictures or anything the privacy filter holds back;
+3. one of each burst, then the best few of each shared moment, so nobody is asked for hundreds;
+4. where several people photographed the same thing, the suggestion favours the person with the better or only picture. The
+   comparison runs on the server and is not shown.
+
+Strangers in the same town must not match: a busy place needs more days, or a face as well.
+
+## What it needs
+- **A login for each person.** Today's page serves one person per process. "Sign in with Immich" fits best: Immich checks the
+  password, and Almanac learns only who it is. This comes first.
+- **Each person's own Immich key.** Immich lets a person add only photos that are theirs or a partner's. So one member's key
+  makes the album and each participant's key adds their own picks. That also means no key can give away others' photos.
+- **Tables:** `shared_trip` (days, state), `shared_trip_member` (person, asked by, joined or not, when) and
+  `shared_trip_photo` (photo, owner, released to whom, when). The opt-in and the chosen people go in the profile.
+- **An addition to decision 0005:** a pool holds photos every member already sees, **or that their owner released to exactly
+  these members**.
+- **Checks before each step:** still opted in, still released, photo still visible to its owner.
+
+## Order of work
+1. Sign in with Immich. 2. Opt-in, matching and the suggestion. 3. Picking and joining. 4. The album with several keys, first
+on the throwaway Immich. 5. Taking back, and photos that turn up later.
+
+**Accept:** on synthetic people, no response of the page or album contains anything from a person who has not joined; a "no" cannot
+be told from silence; taking back removes exactly that person's photos; two strangers at one sight are not matched.
+
+**Open:** who may start (anybody who opted in, or only the person with most photos); whether a reminder is sent, and how; how
+many photos per moment to suggest.

@@ -110,7 +110,7 @@ class Site:
         if kind == "held" and re.fullmatch(r"[0-9a-f-]{36}", key):
             asset = UUID(key)
             row = self.pipe.conn.execute("SELECT m.owner_id FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id "
-                                         "WHERE a.asset_id=%s AND a.left_out='maybe private'", (asset,)).fetchone()
+                                         "WHERE a.asset_id=%s AND a.left_out IN ('maybe private','screenshot','document')", (asset,)).fetchone()
             if not row or row[0] not in self.may_send() or not self.pipe.db.visible_to(self.user, [asset]):
                 return None
             path = self.pipe.db.thumbnails([asset])[0]

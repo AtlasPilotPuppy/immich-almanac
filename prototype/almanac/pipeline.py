@@ -23,7 +23,7 @@ from almanac.moments.trips import Photos
 from almanac.sheets import sheet
 from almanac.source.db import ImmichDB
 from almanac.source.paths import map_path
-from almanac.tagger import HOLD, Tagger
+from almanac.tagger import HOLD, PAPER_LABELS, Tagger
 
 FEWEST = 10     # photos a trip needs to be worth an album
 FEW = 20        # an album made by several people is worth splitting into trips only when a trip has this many photos
@@ -32,6 +32,7 @@ ENOUGH = 4      # photos a moment needs to be worth looking at
 SHEET = 12
 DRAWERS = 10    # mostly waiting for the disks
 EPOCH = date(1970, 1, 1)
+OUT_FOR_GOOD = "Screenshots and documents"
 
 
 def day(n: int) -> date:
@@ -117,14 +118,22 @@ class Pipeline:
             if max(years.count(y) for y in set(years)) >= OFTEN:
                 often.add(c)
         agreed = [m for m in self.pool_members(owner) if m == owner or self.cloud_allowed(m)]  # these words may be sent
+        # Screenshots and documents are never memories, unless a person said this one is.
+        text = self.db.text_lengths(owner, self.settings.date_floor)
+        named = np.array([segment.stray(f, True, True) == "screenshot" for f in r["file"]], bool)
+        kind, sure = self.tagger.not_a_memory(p.vecs, np.array([text.get(i, 0) for i in ids]), np.array([bool(m) for m in r["make"]]))
+        never = {i: "screenshot" if named[i] else kind[i] or "document" for i in range(len(p)) if said.get(ids[i]) is None
+                 and (named[i] or kind[i] or private[i] and looks[i] in PAPER_LABELS and score[i] > HOLD)}
+        sure = np.where(named, 1.0, sure)
         names = {k: v for k, v in taxonomy.names(self.own(agreed)[0]).items() if k != "other/other"}
         rows, assets, found = [], [], {}
-        for photos, odd in segment.moments(p.when, p.vecs, list(zip(r["file"], r["make"]))):
+        for photos, odd in segment.moments(p.when, p.vecs, list(zip(r["file"], r["make"])), never):
             left = {ids[i]: why for i, why in odd.items()} | {ids[i]: "kept private" if ids[i] in said else "maybe private" for i in photos if private[i]}
             found.update(left)
             good = [i for i in photos if not private[i]]
-            mid = hashlib.sha256(f"{owner}|{ids[photos[0]]}".encode()).hexdigest()[:16]
-            t0, t1 = p.when[photos[0]], p.when[photos[-1]]
+            span = photos or sorted(odd)
+            mid = hashlib.sha256(f"{owner}|{ids[span[0]]}".encode()).hexdigest()[:16]
+            t0, t1 = p.when[span[0]], p.when[span[-1]]
             context = {"photos": len(good)}
             if len(good) >= ENOUGH:
                 start = datetime.fromtimestamp(t0, timezone.utc)
@@ -139,7 +148,7 @@ class Pipeline:
                     "spot": None if spot is None or hidden else [round(float(x), 2) for x in spot]}
             stamp = lambda t: datetime.fromtimestamp(t, timezone.utc)
             rows.append((mid, owner, stamp(t0), stamp(t1), Jsonb(context)))
-            assets += [(mid, ids[i], n, left.get(ids[i]), *((looks[i], float(score[i])) if private[i] else (None, None))) for n, i in enumerate(sorted([*photos, *odd]))]
+            assets += [(mid, ids[i], n, left.get(ids[i]), *((None, float(sure[i])) if i in never else (looks[i], float(score[i])) if private[i] else (None, None))) for n, i in enumerate(sorted([*photos, *odd]))]
         p.left_out = found
         counted = defaultdict(set)
         for mid, asset, _, left, *_ in assets:
@@ -151,10 +160,18 @@ class Pipeline:
                 "WHERE m.owner_id=%s AND a.left_out IS NULL GROUP BY 1", (owner,))}
             gone = [r[0] for r in self.conn.execute("SELECT id FROM almanac.moment WHERE owner_id=%s", (owner,))]
             gone = list(set(gone) - {r[0] for r in rows})
+            # Answers follow their photos: a moment gets a new id when its first photo changes.
+            answered = self.conn.execute("SELECT moment_id, source, answer, created_at FROM almanac.answer WHERE moment_id = ANY(%s)", (gone,)).fetchall()
+            now_in = {a: m for m, photos in counted.items() for a in photos}
             self.conn.execute("DELETE FROM almanac.moment WHERE id = ANY(%s)", (gone,))
             with self.conn.cursor() as cur:
                 cur.executemany("INSERT INTO almanac.moment (id, owner_id, starts_at, ends_at, context) VALUES (%s,%s,%s,%s,%s) "
                                 "ON CONFLICT (id) DO UPDATE SET ends_at=excluded.ends_at, context=excluded.context", rows)
+                for old, source, answer, at in answered:
+                    new, n = Counter(now_in[a] for a in before.get(old, ()) if a in now_in).most_common(1)[0] if before.get(old, set()) & now_in.keys() else (None, 0)
+                    if n * 2 > len(before.get(old, ())):
+                        cur.execute("INSERT INTO almanac.answer (moment_id, source, answer, created_at) VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+                                    (new, source, Jsonb(answer), at))
                 cur.execute("DELETE FROM almanac.moment_asset USING almanac.moment m WHERE m.id = moment_id AND m.owner_id=%s", (owner,))
                 with cur.copy("COPY almanac.moment_asset (moment_id, asset_id, position, left_out, why, score) FROM STDIN") as copy:
                     for row in assets:
@@ -175,6 +192,7 @@ class Pipeline:
         if not rows:
             return None
         p = Photos.of(rows)
+        p.left_out = {i: "screenshot" for i, f in zip(p.rows["id"], p.rows["file"]) if segment.stray(f, True, True) == "screenshot"}
         p.place = p.own_place  # several people's photos: a neighbour in time may have been elsewhere
         return p
 
@@ -415,10 +433,10 @@ class Pipeline:
         return sent
 
     # On the days of somebody's trips only: the others change neither an album nor what is sent now.
-    _HELD = """FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.left_out='maybe private'
+    _HELD = """FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.left_out IN ('maybe private','screenshot','document')
                AND m.owner_id = ANY(%(owners)s) AND EXISTS (SELECT 1 FROM almanac.trip t WHERE m.owner_id = ANY(t.members)
                AND t.status='proposed' AND m.starts_at::date BETWEEN t.first_day AND t.last_day)"""
-    _PILE = f"CASE WHEN a.score <= {HOLD} THEN 'Probably fine' ELSE a.why END"
+    _PILE = f"CASE WHEN a.left_out IN ('screenshot','document') THEN '{OUT_FOR_GOOD}' WHEN a.score <= {HOLD} THEN 'Probably fine' ELSE a.why END"
 
     def held(self, user: UUID, owners: set[UUID], pile: str | None = None, skip: int = 0, size: int = 120) -> dict:
         """Photos the privacy filter holds back and this person can open in Immich: how many in each pile, and one page
@@ -437,7 +455,7 @@ class Pipeline:
             done = self.conn.execute("""
                 WITH said AS (SELECT a.moment_id, a.asset_id, m.owner_id, a.asset_id = ANY(%s::uuid[]) AS fine
                     FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id
-                    WHERE a.asset_id = ANY(%s::uuid[]) AND a.left_out='maybe private' AND m.owner_id = ANY(%s)),
+                    WHERE a.asset_id = ANY(%s::uuid[]) AND a.left_out IN ('maybe private','screenshot','document') AND m.owner_id = ANY(%s)),
                 kept AS (INSERT INTO almanac.reviewed_asset SELECT asset_id, owner_id, fine FROM said ON CONFLICT (asset_id) DO UPDATE SET fine=excluded.fine)
                 UPDATE almanac.moment_asset a SET left_out=CASE WHEN said.fine THEN NULL ELSE 'kept private' END
                 FROM said WHERE a.moment_id = said.moment_id AND a.asset_id = said.asset_id RETURNING a.moment_id, said.fine""",
