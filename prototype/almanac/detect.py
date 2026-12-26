@@ -13,7 +13,7 @@ ASK = ("What are the people doing, or what is being visited, in these photos tak
        "At most three, the most specific first. Only what is clearly shown.")
 
 
-def request(context: dict, sheet: bytes, own: dict, level: str) -> Request:
+def request(context: dict, sheet: bytes, own: dict, level: str, tiles: int | None = None) -> Request:
     """Every dimension in one request, so the photos are paid for once."""
     where = context["towns"] if level in ("name", "coordinates") else sorted({x.split(", ")[-1] for x in context["towns"]})
     lines = ["A contact sheet of photos taken on one occasion.\n" + context["taken"]
@@ -30,8 +30,12 @@ def request(context: dict, sheet: bytes, own: dict, level: str) -> Request:
     ask("activity", ASK, options, True)
     for f, v in taxonomy.facets(own, for_provider=True).items():
         ask(f, v["ask"], {k: d.split(" | ")[-1] for k, d in v["options"].items()}, v.get("max") != 1)
+    known = context.get("region") if level != "off" else None
+    if known and (known["food"] or known["customs"]):  # as words to choose from, not as something to find
+        lines.append("Common in this country. Use such a word in `seen` only if the thing itself is plainly visible; most photos show none of them. "
+                     + " ".join(f"{k.capitalize()}: {', '.join(known[k])}." for k in ("food", "customs") if known[k]))
     # Last, so that it changes nothing about the labels: what later writers build on, and which pictures stand out.
-    tiles = min(context["photos"], TILES) if "photos" in context else TILES
+    tiles = tiles or min(context["photos"], TILES) if "photos" in context else TILES
     lines.append("seen: In one sentence of at most 25 words, what is literally visible across the tiles? No guesses, names or mood.")
     lines.append(f"best: Which tiles would you put in an album? At most three, best first. Tile 1 is top left, counting along each row; there are {tiles}.")
     props["seen"] = {"type": "string"}
@@ -42,6 +46,19 @@ def request(context: dict, sheet: bytes, own: dict, level: str) -> Request:
 
 def seen(answers: dict[str, dict]) -> list[str]:
     return [" ".join(str(a["seen"]).split())[:200] for a in answers.values() if a.get("seen")]
+
+
+PLAIN = set("a an and are as at by for from her his in into is it its near of off on one or out over some the their them there these they this through to under up while with "
+            "tile tiles photo photos image images shot shots several various many view views views showing shows shown visible plus then two three four other another person people "
+            "man men woman women wearing holding standing sitting seated stand stands sit sits".split())
+
+
+def agreed(texts: list[str]) -> list[str]:
+    """The words for things that at least two models used, as the first of them wrote them. One model alone may have misread a picture."""
+    stem = lambda w: re.sub(r"(ies|es|s|ing|ed)$", "", w) if len(w) > 4 else w
+    said = [{stem(w): w for w in reversed(re.findall(r"[^\W\d_]{3,}", t.casefold())) if w not in PLAIN} for t in texts]
+    count = Counter(k for x in said for k in x)
+    return list(dict.fromkeys(next(x[k] for x in said if k in x) for x in said for k in reversed(x) if count[k] > 1))[:15]
 
 
 MEDICAL = re.compile(r"(?i)\b(blood|hospitals?|nurses?|syringes?|needles?|injections?|surgery|surgical|intravenous|bandag\w+|ultrasound|clinic|patients?|medical)\b")

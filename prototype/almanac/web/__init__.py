@@ -18,7 +18,7 @@ from uuid import UUID
 
 import psycopg
 
-from almanac import captions, compose, profile, taxonomy
+from almanac import captions, compose, graph, profile, taxonomy
 from almanac.jobs import Queue
 from almanac.ledger import Ledger
 from almanac.pipeline import Pipeline
@@ -173,7 +173,7 @@ class Site:
         route = self.pipe.route(self.user)
         return {"version": VERSION, "user": str(self.user), "names": self.names, "groups": [
                     {"source": g.source, "members": [str(m) for m in g.members]} for g in self.groups],
-                "profile": {k: getattr(p, k) for k in ("hobbies", "own", "household", "apart", "relations", "periods", "route", "places", "names", "signs", "done", "consent")},
+                "profile": {k: getattr(p, k) for k in ("hobbies", "own", "household", "apart", "relations", "periods", "route", "places", "names", "signs", "graph", "done", "consent")}, "graph": graph.summary(self.pipe.conn, self.user),
                 "alerts": profile.alerts(p, s, self.pipe.cloud_allowed(self.user)), "consent_default": s.consent_mode.value,
                 "activities": taxonomy.activities(own), "facets": taxonomy.facets(own, for_provider=True),
                 "routes": {k: {"about": r.about, "models": r.models, "how": r.how, "usd": s.usd_per_set(k)} for k, r in s.routes.items()},
@@ -240,9 +240,19 @@ class Site:
     def post(self, path: str, body: dict) -> dict:
         if path == "profile":
             now = profile.load(self.pipe.conn, self.user)
-            p = profile.clean({"apart": now.apart, "relations": now.relations, "periods": now.periods, "names": now.names, "signs": now.signs} | body | {"voice": now.voice, "voices": now.voices}, self.pipe.settings)
-            p.stacks = now.stacks
+            p = profile.clean({"apart": now.apart, "relations": now.relations, "periods": now.periods, "names": now.names, "signs": now.signs, "graph": now.graph} | body | {"voice": now.voice, "voices": now.voices}, self.pipe.settings)
+            p.stacks, p.bursts = now.stacks, now.bursts
             profile.save(self.pipe.conn, self.user, p)
+            if p.graph and not now.graph:  # from now on with every run
+                graph.update(self.pipe, self.user)
+            return self.state()
+        if path == "graph":
+            if body != {"forget": True}:
+                raise ValueError("unknown request")
+            me = profile.load(self.pipe.conn, self.user)
+            me.graph = False
+            profile.save(self.pipe.conn, self.user, me)
+            graph.forget(self.pipe.conn, self.user)
             return self.state()
         if path == "look":
             allow, refuse = dict(body["allow"]), list(body["refuse"])
@@ -281,9 +291,9 @@ class Site:
         if path == "caption":
             return self.judge(str(body["id"]), int(body["which"]), body.get("verdict"), body.get("better"))
         if path == "stacks":  # of their own photos only
-            if type(body.get("on")) is not bool:
+            if type(body.get("on")) is not bool or type(body.get("bursts", False)) is not bool:
                 raise ValueError("yes or no")
-            self.pipe.stack(self.user, body["on"])
+            self.pipe.stack(self.user, body["on"], body.get("bursts", False))
             return self.stacks()
         if path == "quality":
             ask.answer(self.pipe, self.user, str(body["id"]), body.get("answer"))
@@ -336,7 +346,7 @@ def serve(pipe: Pipeline, user: UUID, port: int = 8766, ready=print, build: list
 
         def do_POST(self):
             size, path = int(self.headers.get("Content-Length") or 0), self.inside()
-            if path not in ("profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "stacks") or not 0 < size < 400_000:
+            if path not in ("profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "stacks", "graph") or not 0 < size < 400_000:
                 return self.reply(404)
             body = self.rfile.read(size)
             self.answer(lambda: site.post(path, json.loads(body)))

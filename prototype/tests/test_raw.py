@@ -202,7 +202,7 @@ def test_albums_use_the_finished_picture_and_stacking_is_a_choice(world, monkeyp
     assert jpg in album and dng not in album
     assert not album & {dng2, jpg2}  # held back in one form is held back in both
     site, queue = Site(world.pipe, world.a), Queue(world.conn)
-    assert site.stacks() == {"shots": 2, "on": False, "made": 0, "working": False, "problem": None} and queue.claim("stack") is None
+    assert site.stacks() == {"shots": 2, "bursts": 0, "frames": 0, "on": False, "with_bursts": False, "made": 0, "working": False, "problem": None} and queue.claim("stack") is None
     immich = Immich(world.a)
     for i in (dng, jpg, dng2, jpg2):
         immich.add(str(i))

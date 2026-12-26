@@ -27,6 +27,8 @@ class Profile:
     voice: str | None = None                            # who writes the captions; None: the instance default
     voices: dict = field(default_factory=dict)          # own ones: "own_x" -> {"name", "about", "prompt"}
     stacks: bool = False                                # stack RAW and JPEG of one shot in Immich
+    bursts: bool = False                                # and the frames of a burst, or of one view tried again
+    graph: bool = False                                 # build a knowledge graph and keep it up to date, see almanac.graph
     done: bool = False                                  # the person has been through the setup page
     consent: bool | None = None                         # stored in its own column, which the gateway checks
 
@@ -80,7 +82,7 @@ def clean(body: dict, settings: Settings) -> Profile:
                    relations={str(UUID(k)): v for k, x in list(dict(body.get("relations") or {}).items())[:200]
                               if (v := taxonomy.tidy(str(x)).casefold()[:30])},
                    periods={str(UUID(k)): months for k, x in list(dict(body.get("periods") or {}).items())[:200] if any(months := _months(x))}, route=route, places=places, names=names, signs=signs, voice=body.get("voice"), voices=body.get("voices") or {},
-                   done=True, consent=consent)
+                   graph=body.get("graph") is True, done=True, consent=consent)
 
 
 def voices(p: Profile) -> dict[str, dict]:

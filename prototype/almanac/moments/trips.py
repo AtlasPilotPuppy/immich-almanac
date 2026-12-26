@@ -34,6 +34,7 @@ class Photos:
     sure: np.ndarray | None = None   # from their own camera; None: all are
     held: set = field(default_factory=set)  # photos of shots held back in any version, see almanac.similarity.raw
     prints: set = field(default_factory=set)  # photos taken of old printed photographs: true of the day, but they show another time
+    behind: dict[str, str] = field(default_factory=dict)  # frame -> the better frame of the same picture, see almanac.similarity.frames
     _bases: tuple | None = None
     _shots: list | None = None
     _finished: dict | None = None
@@ -78,7 +79,7 @@ class Photos:
         own = self.own_place[keep]
         return Photos(rows, self.when[keep], own, fill(self.when[keep], own) if keep.any() else own, self.day[keep],
                       None if self.vecs is None else self.vecs[keep], self.left_out,
-                      None if self.guest is None else self.guest[keep], self.bases(), held=self.held, prints=self.prints)
+                      None if self.guest is None else self.guest[keep], self.bases(), held=self.held, prints=self.prints, behind=self.behind)
 
     def counts(self, i) -> bool:
         """Whether this photo says anything about where this person was and with whom."""
@@ -296,7 +297,7 @@ def for_album(photos, lib):
     for o, i in photos:
         p = lib(o)
         r = p.rows
-        if not shows(p, i) or r["checksum"][i] in checksums or not there.isdisjoint(p.finished().get(r["id"][i], ())):
+        if not shows(p, i) or r["checksum"][i] in checksums or not there.isdisjoint(p.finished().get(r["id"][i], ())) or p.behind.get(r["id"][i]) in there:
             continue
         checksums[r["checksum"][i]] = True
         twin = next((k for k in range(len(kept) - 1, max(-1, len(kept) - 12), -1) if kept[k][0] == o

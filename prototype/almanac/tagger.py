@@ -47,6 +47,7 @@ PRINTS = ["an open photo album with old printed photographs", "old printed photo
           "printed photographs laid out on a table"]
 NOT_PRINTS = ["a framed picture on a wall", "a painting or drawing", "a poster or an advertisement", "a museum exhibit", "a collage of pictures",
               "an open book or magazine with pictures", "an old faded photograph from the 1980s", "a photograph of a photograph"]
+MEALS = ["a plate of food", "people eating at a restaurant table", "a cup of coffee or tea", "street food at a stall"]
 PAPER_LABELS = {"Identity papers", "Bank or tax", "Medical papers", "Private chat"}
 SOME_TEXT, MUCH_TEXT = 20, 100  # characters Immich read in the photo
 
@@ -97,6 +98,13 @@ class Tagger:
         shot = vecs.any(1) & (screen > 0.5) & ~camera & (text >= SOME_TEXT)
         paper = vecs.any(1) & (both > 0.5) & (text >= MUCH_TEXT)
         return ["screenshot" if s else "document" if d else None for s, d in zip(shot, paper)], both
+
+    def meal(self, vecs: np.ndarray) -> bool:
+        """Whether something in these photos looks like food or drink."""
+        logits = 100 * vecs @ self.text(SCENES + MEALS).T
+        p = np.exp(logits - logits.max(1, keepdims=True))
+        food = [n for n, x in enumerate(SCENES + MEALS) if x in MEALS or x == "food on a table"]
+        return bool((p[:, food].sum(1) / p.sum(1) > 0.3).any())
 
     def prints(self, vecs: np.ndarray) -> np.ndarray:
         """Photos taken of printed photographs, as when a family copies its old albums. On one set of 104 such photos it found 98."""

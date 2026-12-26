@@ -13,7 +13,7 @@ from uuid import UUID
 import numpy as np
 from psycopg.types.json import Jsonb
 
-from almanac import captions, context, detect, places, profile, taxonomy
+from almanac import captions, context, detect, graph, places, profile, taxonomy
 from almanac.jobs import Queue
 from almanac.moments import describe
 from almanac.moments.timeline import km
@@ -131,6 +131,8 @@ class Composer:
         chapters = [p for p in parts if p[1] == "chapter"] or [p for p in parts if p[0] == root]
         chapter_of = lambda ms: next((p for p in chapters if in_part[p[0]] & ms), next(p for p in parts if p[0] == root))
         rows, cards, choices = [], {}, []
+        # From their own knowledge graphs, for those who keep one: towns they had been to before this trip.
+        back = graph.visits(pipe, owners, members, min(s["start"] for s in sets), {t for s in sets for t in s["context"].get("towns", [])})
         for n, o in enumerate(groups):
             ms = {s["id"] for s in o}
             part = chapter_of(ms)
@@ -138,6 +140,8 @@ class Composer:
             card = self._card(o, photos, tiles, on, texts, shots, who, owners, level, own, names, birthdays)
             near = [(label, groups[k]) for label, k in (("before", n - 1), ("after", n + 1)) if 0 <= k < len(groups)]
             card["measured"].append(self._where_in(parts, part, root, o, groups, facts))
+            card["matched"] += [f"{t.split(', ')[0]}: photos show {n} earlier visit{'s' if n > 1 else ''}, the last in {last}" for t, (n, last) in back.items()
+                                if level in ("name", "coordinates") and any(t in s["context"].get("towns", []) for s in o)]
             card["hints"] += [f"the occasion {label} this one: {g[0]['day']}, {self._gist(g, own)}" for label, g in near]
             cid = self._id(root, "occasion", sorted(ms))
             sha = o[0]["sha"] if len(o) == 1 else self._draw(cid, tiles)
@@ -147,10 +151,11 @@ class Composer:
             cards[cid] = card
             day = o[0]["start"].date()
             for s in o:
-                jpeg = self.pipe.library(s["owner"], vectors=False).finished() if s["best"].keys() - kept else {}
+                lib = self.pipe.library(s["owner"], vectors=False) if s["best"].keys() - kept else None
                 votes = Counter()
-                for a, v in s["best"].items():  # a vote for a RAW file is one for the finished picture of the same shot
-                    votes[next((UUID(x) for x in jpeg.get(str(a), ()) if UUID(x) in kept), a)] += v
+                for a, v in s["best"].items():  # a vote for a RAW file or another frame is one for the frame in the album
+                    same = [*lib.finished().get(str(a), ()), lib.behind.get(str(a))] if lib and a not in kept else ()
+                    votes[next((UUID(x) for x in same if x and UUID(x) in kept), a)] += v
                 choices += [(a, v, cid, day) for a, v in votes.items() if a in kept and a not in self.prints]
         by_cid = {r["id"]: r for r in rows}
         # Key pictures: a few for each chapter, and a few for each big day, which are often the same.
@@ -189,19 +194,23 @@ class Composer:
     def _sets(self, moments, hobbies, level) -> list[dict]:
         """Sets a person allowed, with labels. One that was not allowed is not described from anything at all."""
         out = []
-        for mid, owner, start, end, ctx, sha, photos in self.conn.execute(
-                "SELECT m.id, m.owner_id, m.starts_at, m.ends_at, m.context, m.sheet_sha, array_agg(a.asset_id ORDER BY a.position) FROM almanac.moment m "
+        for mid, owner, start, end, ctx, sha, tiles, photos in self.conn.execute(
+                "SELECT m.id, m.owner_id, m.starts_at, m.ends_at, m.context, m.sheet_sha, m.tiles, array_agg(a.asset_id ORDER BY a.position) FROM almanac.moment m "
                 "JOIN almanac.moment_asset a ON a.moment_id = m.id AND a.left_out IS NULL WHERE m.id = ANY(%s) AND m.upload='allowed' AND m.allowed_sha = m.sheet_sha "
                 "GROUP BY m.id ORDER BY m.starts_at", (sorted(moments),)).fetchall():
             if detect.medical(dict(self.conn.execute("SELECT source, answer FROM almanac.answer WHERE moment_id=%s", (mid,)).fetchall())):
                 continue  # whatever photos that was said of
             answers = detect.current(self.conn, mid)
-            tiles = _even(photos)
-            votes = detect.best(answers)
+            tiles = tiles or _even(photos)  # as on the sheet that was looked at
+            saw = dict(self.conn.execute("SELECT source, tiles FROM almanac.answer WHERE moment_id=%s", (mid,)).fetchall())
+            best = Counter()
+            for who, a in answers.items():  # tile numbers count on the sheet that model saw
+                sheet = saw.get(who) or _even(photos)
+                best.update(sheet[t] for t in detect.best({who: a}) if 0 <= t < len(sheet))
             start, end = start.astimezone(timezone.utc), end.astimezone(timezone.utc)  # local time at the place, stored as if it were UTC
             out.append({"id": mid, "owner": owner, "start": start, "end": end,
                         "day": f"{start:%A} {_part_of_day(start.hour)}",
-                        "context": ctx, "towns": _towns(ctx, level), "sha": sha, "photos": photos, "tiles": tiles, "best": {tiles[t]: v for t, v in votes.items() if 0 <= t < len(tiles)},
+                        "context": ctx, "towns": _towns(ctx, level), "sha": sha, "photos": photos, "tiles": tiles, "best": dict(best),
                         "labels": detect.labels(answers, hobbies), "typed": "person" in answers, "seen": detect.seen(answers)})
         return out
 
@@ -296,9 +305,16 @@ class Composer:
         for x in o:
             (confirmed if x["typed"] else matched).extend(self._labels(x["labels"], own, "yes"))
             hints += self._labels(x["labels"], own, "maybe", ("activity",))
-            matched += [f"a small model saw: {self._said(t, who)}" for t in x["seen"]]
+            if both := detect.agreed(x["seen"]):
+                matched.append(f"at least two of {len(x['seen'])} small models saw: {self._said(', '.join(both), who)}")
+            hints += [f"one small model's words, details may be wrong: {self._said(t, who)}" for t in x["seen"]]
         if words := context.signs([t for a in tiles for t in context.unsecret(texts.get(a, ()))], self.known, self.signs and self.names):
             matched.append("readable in the pictures: " + "; ".join(words))
+        country = next((t.split(", ")[-1] for x in o for t in x["context"].get("towns", [])), None) if level != "off" else None
+        if self.pipe.region and country:
+            said = [t for x in o for t in x["seen"]] + [str(t) for t in confirmed]
+            matched += [f"what {name} is, in general: {what}" for _, name, what in self.pipe.region.named(country, said)]
+            hints += [f"in the calendar of {country}: {t}; whether it was celebrated is not known" for t in self.pipe.region.festivals(country, first.date())]
         hints += [f"it is the birthday of {who[n]}" for n, month, day in sorted(birthdays) if n in seen and (month, day) == (first.month, first.day)]
         if (first.month, first.day) in HOLIDAYS:
             hints.append(HOLIDAYS[first.month, first.day])
@@ -330,7 +346,7 @@ class Composer:
     def _photo_card(self, base, a, on, texts, shots, who, level) -> dict:
         """The facts of the occasion, but only the people and words in this picture."""
         x = shots.get(a)
-        keep = lambda t: not t.startswith(("people recognised", "where they are", "readable in", "there are people", "a small model saw"))
+        keep = lambda t: not t.startswith(("people recognised", "where they are", "readable in", "there are people", "at least two of"))
         matched, measured = [t for t in base["matched"] if keep(t)], [t for t in base["measured"] if not t.startswith("measured light") and " photos" not in t]  # who took it stays out: it is one picture
         here = context.positions(on[a], who)
         matched.append(f"in this picture: {here}" if here else "no face was found in this picture")

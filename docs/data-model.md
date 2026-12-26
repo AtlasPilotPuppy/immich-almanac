@@ -20,6 +20,8 @@ Implemented in `contracts/migrations`:
 | `0014_typed_by` | whose words an album has |
 | `0015_quality` | measurements of a photo, and photos a person is asked to judge, with the answers |
 | `0016_prints` | which photos were taken of old printed photographs |
+| `0017_stacks_first` | the frame that stands for a picture taken several times; the photos on each contact sheet, also with each answer |
+| `0018_graph` | a person's knowledge graph: `node`, `edge`, and `graph_moment` with the stamp of what each occasion's links were made from |
 
 `moment` belongs to one owner, `trip` to a group (`members`). `answer` holds one row per moment and model, and
 `person` for a correction, which always wins. Ids are hashes of the owner or group and the first photo, so a

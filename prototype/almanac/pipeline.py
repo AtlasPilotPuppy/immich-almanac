@@ -14,10 +14,12 @@ import numpy as np
 import psycopg
 from psycopg.types.json import Jsonb
 
-from almanac import compose, detect, groups, health, household, places, profile, taxonomy
+from almanac import compose, detect, graph, groups, health, household, places, profile, region, taxonomy
 from almanac.config import Settings, cloud_allowed
 from almanac.jobs import Queue
-from almanac.similarity import raw
+from almanac.context import seconds
+from almanac.quality import ask, kinds
+from almanac.similarity import frames, raw
 from almanac.ledger import Ledger
 from almanac.moments import chapters, describe, origin, segment, trips
 from almanac.moments.trips import Photos
@@ -62,7 +64,14 @@ class Pipeline:
         self.sheets = settings.data_dir / "sheets"
         self.sheets.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.tagger = Tagger(settings.ml_url, settings.data_dir / "text-vectors")
-        self._index, self._libraries = index, {}
+        self._index, self._region, self._libraries = index, None, {}
+
+    @property
+    def region(self):
+        """What is known about countries, or None if it was not downloaded."""
+        if self._region is None and self.settings.places_dir:
+            self._region = region.load(self.settings.places_dir)
+        return self._region
 
     @property
     def index(self):
@@ -116,6 +125,8 @@ class Pipeline:
                 "SELECT asset_id, left_out FROM almanac.moment_asset JOIN almanac.moment m ON m.id = moment_id "
                 "WHERE m.owner_id=%s AND left_out IS NOT NULL", (owner,))}
             self._libraries[owner].held = self.held_shots(owner)
+            self._libraries[owner].behind = {str(a): str(b) for a, b in self.conn.execute(
+                "SELECT asset_id, behind FROM almanac.moment_asset JOIN almanac.moment m ON m.id = moment_id WHERE m.owner_id=%s AND behind IS NOT NULL", (owner,))}
             self._libraries[owner].prints = {str(a) for a, in self.conn.execute(
                 "SELECT asset_id FROM almanac.moment_asset JOIN almanac.moment m ON m.id = moment_id WHERE m.owner_id=%s AND print", (owner,))}
         return self._libraries[owner]
@@ -126,6 +137,21 @@ class Pipeline:
                                                                "WHERE m.owner_id=%s AND left_out IN ('maybe private','kept private','screenshot','document')", (owner,))}
         fine = {str(a) for a, in self.conn.execute("SELECT asset_id FROM almanac.reviewed_asset WHERE owner_id=%s AND fine", (owner,))}
         return raw.held(self.library(owner, vectors=False).shots(), private, fine)
+
+    def _frames(self, owner: UUID, p, shown: list[int]) -> dict[str, str]:
+        """{frame: the better frame of the same picture}, RAW files included. Only pictures with several frames are measured, each once."""
+        ids, stacks = p.rows["id"], frames.stacked(p, shown)
+        many = [s for s in stacks if len(s) > 1]
+        flat = [i for s in many for i in s]
+        if flat:
+            said = ask.measured(self, [ids[i] for i in flat])
+            faces, shutter = self.db.face_counts(owner), self.db.shutters(owner, self.settings.date_floor)
+            kind = dict(zip(flat, kinds(p.vecs[flat], self.tagger.text, np.array([faces.get(ids[i], 0) for i in flat]),
+                                        np.array([seconds(shutter.get(ids[i])) or np.nan for i in flat], float))[0]))
+            many = [frames.best_first(s, p.rows["liked"], kind[s[0]], [said.get(ids[i]) for i in s]) for s in many]
+        behind = {ids[i]: ids[s[0]] for s in many for i in s[1:]}
+        top = {ids[i] for i in shown}
+        return behind | {r: behind.get(f, f) for r, finished in p.finished().items() if r in top for f in finished[:1] if f in top}
 
     def build_moments(self, owner: UUID) -> int:
         p = self.library(owner)
@@ -186,6 +212,8 @@ class Pipeline:
         never |= {int(i): origin.ELSEWHERE for i in np.flatnonzero(p.guest == origin.ELSEWHERE) if i not in never}
         never |= {int(i): p.guest[i] for i in np.flatnonzero(np.isin(p.guest, (origin.SCANNED, origin.MISDATED)))}
         names = {k: v for k, v in taxonomy.names(self.own(agreed)[0]).items() if k != "other/other"}
+        # One frame stands for a picture from here on: for what is worth a look, on contact sheets, in albums and as key pictures.
+        p.behind = self._frames(owner, p, [i for i in range(len(p)) if i not in never and i not in paper and not private[i]])
         rows, assets, found = [], [], {}
         for photos, odd in segment.moments(p.when, p.vecs, list(zip(r["file"], r["make"])), never):
             left = {ids[i]: why for i, why in odd.items()} | {ids[i]: "kept private" if ids[i] in said else "maybe private" for i in photos if private[i]}
@@ -195,24 +223,28 @@ class Pipeline:
             span = photos or sorted(odd)
             mid = hashlib.sha256(f"{owner}|{ids[span[0]]}".encode()).hexdigest()[:16]
             t0, t1 = p.when[span[0]], p.when[span[-1]]
-            context = {"photos": len(good)}
+            pictures = sum(ids[i] not in p.behind for i in good)
+            context = {"photos": len(good), "pictures": pictures}
             if len(good) >= ENOUGH:
                 start = datetime.fromtimestamp(t0, timezone.utc)
                 spots = p.place[good][~np.isnan(p.place[good, 0])]
                 spot = np.median(spots, 0) if len(spots) else None
                 hidden = spot is not None and any((cell(spot)[0] + a, cell(spot)[1] + b) in often for a in (-1, 0, 1) for b in (-1, 0, 1))
                 context |= {
-                    "taken": f"Taken: {start:%A}, {start:%B}, from {start:%H}:00, over {(t1 - t0) / 60:.0f} minutes; {len(good)} photos.",
+                    "taken": f"Taken: {start:%A}, {start:%B}, from {start:%H}:00, over {(t1 - t0) / 60:.0f} minutes; {pictures} photos.",
                     "towns": sorted({", ".join(filter(None, (r["city"][i], r["country"][i]))) for i in good} - {""})[:3],
                     "tags": self.tagger.tags(segment.unit(p.vecs[good].mean(0)), names),
                     "places": self.index.near(*spot) if spot is not None and not hidden else [],
                     "spot": None if spot is None or hidden else [round(float(x), 2) for x in spot]}
+                lands = Counter(r["country"][i] for i in good if r["country"][i])
+                if lands and self.region:
+                    context["region"] = self.region.words(lands.most_common(1)[0][0], self.tagger.meal(p.vecs[good]))
             stamp = lambda t: datetime.fromtimestamp(t, timezone.utc)
             rows.append((mid, owner, stamp(t0), stamp(t1), Jsonb(context)))
             assets += [(mid, ids[i], n, left.get(ids[i]), *((None, float(sure[i])) if i in never or i in paper else (looks[i], float(score[i])) if private[i] else (None, None))) for n, i in enumerate(sorted([*photos, *odd]))]
         p.left_out = found
         p.prints = {ids[i] for i in np.flatnonzero(self.tagger.prints(p.vecs))}
-        assets = [(*row, row[1] in p.prints) for row in assets]
+        assets = [(*row, row[1] in p.prints, p.behind.get(row[1])) for row in assets]
         counted = defaultdict(set)
         for mid, asset, _, left, *_ in assets:
             if not left:
@@ -224,19 +256,19 @@ class Pipeline:
             gone = [r[0] for r in self.conn.execute("SELECT id FROM almanac.moment WHERE owner_id=%s", (owner,))]
             gone = list(set(gone) - {r[0] for r in rows})
             # Answers follow their photos: a moment gets a new id when its first photo changes.
-            answered = self.conn.execute("SELECT moment_id, source, answer, created_at, photos FROM almanac.answer WHERE moment_id = ANY(%s)", (gone,)).fetchall()
+            answered = self.conn.execute("SELECT moment_id, source, answer, created_at, photos, tiles FROM almanac.answer WHERE moment_id = ANY(%s)", (gone,)).fetchall()
             now_in = {a: m for m, photos in counted.items() for a in photos}
             self.conn.execute("DELETE FROM almanac.moment WHERE id = ANY(%s)", (gone,))
             with self.conn.cursor() as cur:
                 cur.executemany("INSERT INTO almanac.moment (id, owner_id, starts_at, ends_at, context) VALUES (%s,%s,%s,%s,%s) "
                                 "ON CONFLICT (id) DO UPDATE SET ends_at=excluded.ends_at, context=excluded.context", rows)
-                for old, source, answer, at, photos in answered:
+                for old, source, answer, at, photos, tiles in answered:
                     new, n = Counter(now_in[a] for a in before.get(old, ()) if a in now_in).most_common(1)[0] if before.get(old, set()) & now_in.keys() else (None, 0)
                     if n * 2 > len(before.get(old, ())):
-                        cur.execute("INSERT INTO almanac.answer (moment_id, source, answer, created_at, photos) VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
-                                    (new, source, Jsonb(answer), at, photos))
+                        cur.execute("INSERT INTO almanac.answer (moment_id, source, answer, created_at, photos, tiles) VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+                                    (new, source, Jsonb(answer), at, photos, tiles))
                 cur.execute("DELETE FROM almanac.moment_asset USING almanac.moment m WHERE m.id = moment_id AND m.owner_id=%s", (owner,))
-                with cur.copy("COPY almanac.moment_asset (moment_id, asset_id, position, left_out, why, score, print) FROM STDIN") as copy:
+                with cur.copy("COPY almanac.moment_asset (moment_id, asset_id, position, left_out, why, score, print, behind) FROM STDIN") as copy:
                     for row in assets:
                         copy.write_row(row)
             # Other photos than before: the old sheet and the go-ahead for it no longer count.
@@ -490,6 +522,9 @@ class Pipeline:
             self.stack(o)  # only for people who asked for it
         n = self.build_trips(group)
         report("  trips:", n)
+        for o in group.contributors if not group.pool and not alone else ():
+            if said := graph.update(self, o):  # only for people who asked for it
+                report("  graph:", said["written"])
         route = self.route(group.members[0])
         if not group.pool and not sets and route:
             left = self.settings.budget_usd - Ledger(self.conn).spent()
@@ -500,25 +535,39 @@ class Pipeline:
     # --- RAW and JPEG of one shot -----------------------------------------------------------------------------
 
     def stacks(self, owner: UUID) -> dict:
-        """How many shots were saved twice, and what became of stacking them."""
-        shots, on = self.library(owner, vectors=False).shots(), profile.load(self.conn, owner).stacks
+        """How many shots were saved twice, how many pictures were taken several times, and what became of stacking them."""
+        me = profile.load(self.conn, owner)
         made = self.conn.execute("SELECT count(*) FROM almanac.change WHERE op='create_stack' AND status='applied' AND owner_id=%s", (owner,)).fetchone()[0]
         left, problem = self.conn.execute("SELECT count(*), max(last_error) FROM almanac.job WHERE kind='stack' AND state IN ('queued','running','dead') AND payload->>'owner'=%s", (str(owner),)).fetchone()
-        return {"shots": len(shots), "on": on, "made": made, "working": left > 0, "problem": problem}
+        bursts = self.together(owner)
+        return {"shots": len(self.library(owner, vectors=False).shots()), "bursts": len(bursts), "frames": sum(map(len, bursts)), "on": me.stacks, "with_bursts": me.stacks and me.bursts,
+                "made": made, "working": left > 0, "problem": problem}
 
-    def stack(self, owner: UUID, on: bool | None = None) -> None:
-        """on: the person's choice, or None to follow the choice they made. The worker does it with that person's key."""
+    def together(self, owner: UUID) -> list[list[str]]:
+        """[[best frame, the others, their RAW files]] for every picture with more than one finished frame."""
+        p, groups_ = self.library(owner, vectors=False), defaultdict(list)
+        for a in p.rows["id"]:
+            if a in p.behind:
+                groups_[p.behind[a]].append(a)
+        second = p.finished()
+        return [[top, *sorted(rest, key=lambda a: a in second)] for top, rest in groups_.items() if any(a not in second for a in rest)]
+
+    def stack(self, owner: UUID, on: bool | None = None, bursts: bool | None = None) -> None:
+        """on, bursts: the person's choice, or None to follow the choice they made. The worker does it with that person's key."""
         me, queue = profile.load(self.conn, owner), Queue(self.conn)
-        if on is not None and on != me.stacks:
-            me.stacks = on
+        bursts = me.bursts if bursts is None else bursts
+        if on is not None and (on, on and bursts) != (me.stacks, me.stacks and me.bursts):
+            before, me.stacks, me.bursts = me.stacks, on, on and bursts
             profile.save(self.conn, owner, me)
             self.conn.execute("DELETE FROM almanac.job WHERE kind='stack' AND state IN ('queued','dead') AND payload->>'owner'=%s", (str(owner),))
-            if not on:
+            if before or not on:  # other stacks than before: the old ones go first, see almanac.worker.do_stack
                 queue.enqueue("stack", f"{owner}:undo", {"owner": str(owner), "undo": True}, again=True)
         if me.stacks:
             p = self.library(owner, vectors=False)
             loose = {i for i, spare, s in zip(p.rows["id"], p.rows["spare"], p.rows["stacked"]) if not s and not spare}
-            todo = [s for s in p.shots() if loose.issuperset(s)]
+            many = self.together(owner) if me.bursts else []
+            inside = {a for s in many for a in s}
+            todo = [s for s in [*many, *(s for s in p.shots() if inside.isdisjoint(s))] if on is not None or loose.issuperset(s)]
             for n in range(0, len(todo), SHOTS):
                 part = todo[n:n + SHOTS]
                 queue.enqueue("stack", f"{owner}:{hashlib.sha256(json.dumps(part).encode()).hexdigest()[:24]}", {"owner": str(owner), "shots": part}, again=on is True)
@@ -529,8 +578,8 @@ class Pipeline:
         """Moments that were labelled once and changed since: their go-ahead is gone, so they need a new sheet to look at."""
         return [m for m, in self.conn.execute(
             "SELECT DISTINCT m.id FROM almanac.moment m JOIN almanac.trip_moment x ON x.moment_id = m.id JOIN almanac.trip t ON t.id = x.trip_id "
-            "WHERE t.members=%s AND t.source=%s AND t.status='proposed' AND m.owner_id = ANY(%s) AND m.upload='waiting' AND m.sheet_sha IS NULL "
-            "AND EXISTS (SELECT 1 FROM almanac.answer a WHERE a.moment_id = m.id)", (list(group.members), group.source, list(group.contributors)))]
+            "WHERE t.members=%s AND t.source=%s AND t.status='proposed' AND m.owner_id = ANY(%s) AND m.upload='waiting' "
+            "AND (m.sheet_sha IS NULL AND EXISTS (SELECT 1 FROM almanac.answer a WHERE a.moment_id = m.id) OR m.sheet_sha IS NOT NULL AND m.tiles IS NULL)", (list(group.members), group.source, list(group.contributors)))]
 
     def choose(self, group: groups.Group, limit: int) -> list[str]:
         """Moments worth a paid look: trips first, newest first, spread over each trip's days."""
@@ -538,7 +587,7 @@ class Pipeline:
             SELECT t.id, m.id, m.starts_at::date, (m.context->>'photos')::int,
                    m.upload = 'refused' OR EXISTS (SELECT 1 FROM almanac.answer a WHERE a.moment_id = m.id)
             FROM almanac.trip t JOIN almanac.trip_moment x ON x.trip_id = t.id JOIN almanac.moment m ON m.id = x.moment_id
-            WHERE t.members=%s AND t.source=%s AND t.status='proposed' AND m.owner_id = ANY(%s) AND (m.context->>'photos')::int >= %s
+            WHERE t.members=%s AND t.source=%s AND t.status='proposed' AND m.owner_id = ANY(%s) AND COALESCE((m.context->>'pictures')::int, (m.context->>'photos')::int) >= %s
             ORDER BY t.last_day DESC, t.id, m.starts_at""",
                                  (list(group.members), group.source, list(group.contributors), ENOUGH)).fetchall()
         queues: dict[str, list] = {}
@@ -561,16 +610,21 @@ class Pipeline:
 
     def prepare(self, chosen: list[str]) -> int:
         """Draw the contact sheets. Only what is drawn here can be allowed, and only what is allowed can be sent."""
-        jobs = []
+        jobs, tiles = [], {}
+        # A sheet somebody allowed stays the sheet they saw.
+        settled = {r[0] for r in self.conn.execute("SELECT id FROM almanac.moment WHERE id = ANY(%s) AND upload='allowed' AND allowed_sha = sheet_sha", (chosen,))}
         for m in chosen:
-            rows = [r[0] for r in self.conn.execute(
-                "SELECT asset_id FROM almanac.moment_asset WHERE moment_id=%s AND left_out IS NULL ORDER BY position", (m,))]
-            jobs.append((m, self.db.thumbnails(segment.even(rows, SHEET)), 4))
+            if m in settled:
+                continue
+            tiles[m] = segment.even([r[0] for r in self.conn.execute(  # one frame of each picture
+                "SELECT asset_id FROM almanac.moment_asset a WHERE moment_id=%s AND left_out IS NULL AND NOT EXISTS (SELECT 1 FROM almanac.moment_asset b "
+                "WHERE b.moment_id = a.moment_id AND b.asset_id = a.behind AND b.left_out IS NULL) ORDER BY position", (m,))], SHEET)
+            jobs.append((m, self.db.thumbnails(tiles[m]), 4))
         made = self._draw(jobs)
         with self.conn.transaction(), self.conn.cursor() as cur:
-            cur.executemany("UPDATE almanac.moment SET sheet_sha=%s, upload=CASE WHEN upload='allowed' AND allowed_sha=%s "
+            cur.executemany("UPDATE almanac.moment SET sheet_sha=%s, tiles=%s, upload=CASE WHEN upload='allowed' AND allowed_sha=%s "
                             "THEN 'allowed' WHEN upload='refused' THEN 'refused' ELSE 'waiting' END WHERE id=%s",
-                            [(sha, sha, m) for m, sha in made.items()])
+                            [(sha, tiles[m], sha, m) for m, sha in made.items()])
         if not self.settings.look_first:
             by_owner = defaultdict(dict)
             for m, owner in self.conn.execute("SELECT id, owner_id FROM almanac.moment WHERE id = ANY(%s)", (list(made),)):

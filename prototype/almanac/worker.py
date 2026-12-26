@@ -39,7 +39,7 @@ def own_names(conn, settings, owner) -> dict:
 def do_detect(conn: psycopg.Connection, settings: Settings, providers, queue: Queue, job: Job) -> None:
     payload = job.payload
     row = conn.execute("SELECT owner_id, context, allowed_sha, upload, checked_at > now() - %s::interval, ARRAY(SELECT asset_id FROM "
-                       "almanac.moment_asset WHERE moment_id = id AND left_out IS NULL), allowed_to FROM almanac.moment WHERE id=%s",
+                       "almanac.moment_asset WHERE moment_id = id AND left_out IS NULL), allowed_to, tiles FROM almanac.moment WHERE id=%s",
                        (CHECKED, payload["moment"])).fetchone()
     if not row or row[3] != "allowed" or row[2] != payload["sha"]:
         return  # refused, rebuilt or redrawn since: the go-ahead no longer holds
@@ -54,11 +54,11 @@ def do_detect(conn: psycopg.Connection, settings: Settings, providers, queue: Qu
         return
     owner, level = row[0], profile.load(conn, row[0]).places or settings.places_level
     known = detect.current(conn, payload["moment"])
-    request = detect.request(row[1], image, own_names(conn, settings, owner), level)
+    request = detect.request(row[1], image, own_names(conn, settings, owner), level, len(row[7] or ()) or None)
     for model, answer in detect.ask(Gateway(settings, conn, providers), settings, payload["route"], request, owner, known):
-        conn.execute("INSERT INTO almanac.answer (moment_id, source, answer, photos) VALUES (%s,%s,%s,%s) "
-                     "ON CONFLICT (moment_id, source) DO UPDATE SET answer=excluded.answer, photos=excluded.photos, created_at=now()",
-                     (payload["moment"], model, Jsonb(answer), row[5]))
+        conn.execute("INSERT INTO almanac.answer (moment_id, source, answer, photos, tiles) VALUES (%s,%s,%s,%s,%s) "
+                     "ON CONFLICT (moment_id, source) DO UPDATE SET answer=excluded.answer, photos=excluded.photos, tiles=excluded.tiles, created_at=now()",
+                     (payload["moment"], model, Jsonb(answer), row[5], row[7]))
         go = conn.execute("SELECT upload = 'allowed' AND allowed_sha = %s FROM almanac.moment WHERE id=%s",
                           (payload["sha"], payload["moment"])).fetchone()
         if not (go and go[0] and queue.renew(job, LEASE)):
@@ -224,6 +224,9 @@ def do_stack(conn: psycopg.Connection, settings: Settings, payload: dict) -> Non
     owner = UUID(payload["owner"])
     if not payload.get("undo") and not profile.load(conn, owner).stacks:
         return
+    if not payload.get("undo") and conn.execute("SELECT 1 FROM almanac.job WHERE kind='stack' AND state IN ('queued','running') AND payload->>'owner'=%s "
+                                                "AND (payload->>'undo')::boolean", (str(owner),)).fetchone():
+        raise NotReady("the stacks made before are taken apart first")
     key = immich_key(settings, owner)
     if key is None:
         raise NotReady("there is no Immich key of yours yet")

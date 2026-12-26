@@ -1,0 +1,91 @@
+# Customs a camera may see, with what they are, for models and writers. words: how somebody may write it. where: country codes.
+# Only what is common knowledge and holds everywhere it is done. Never a reason to say that it happened: somebody must have seen it.
+
+[havan]
+words = ["havan", "homa", "hawan", "yajna", "fire altar", "ritual fire"]
+where = ["IN", "NP"]
+is = "a Hindu fire ceremony: offerings such as ghee, grains and herbs go into a small consecrated fire while mantras are said"
+[puja]
+words = ["puja", "pooja"]
+where = ["IN", "NP", "BD", "LK", "MU"]
+is = "Hindu worship at home or in a temple, with flowers, light, incense and food offered to a deity"
+[aarti]
+words = ["aarti", "arti"]
+where = ["IN", "NP"]
+is = "the part of Hindu worship in which lamps are waved in circles before a deity, with singing"
+[tilak]
+words = ["tilak", "tika"]
+where = ["IN", "NP"]
+is = "a mark of coloured paste on the forehead, given as a blessing or a welcome"
+[mehndi]
+words = ["mehndi", "mehendi", "henna"]
+where = ["IN", "PK", "BD", "NP", "MA", "AE"]
+is = "patterns painted on hands and feet with henna paste, above all before weddings and festivals"
+[haldi]
+words = ["haldi"]
+where = ["IN", "PK", "BD", "NP"]
+is = "the turmeric ceremony before a wedding: family spread turmeric paste on the couple"
+[baraat]
+words = ["baraat"]
+where = ["IN", "PK", "NP"]
+is = "the groom's procession to the wedding, with music and dancing"
+[garland]
+words = ["flower garland", "flower garlands", "marigold garland", "marigold garlands"]
+where = ["IN", "NP"]
+is = "strings of flowers, often marigolds, given to honour guests, couples and deities"
+[rangoli]
+words = ["rangoli", "kolam"]
+where = ["IN", "NP"]
+is = "patterns of coloured powder, rice or petals on the ground at an entrance, for luck and welcome"
+[diya]
+words = ["diya", "diyas"]
+where = ["IN", "NP"]
+is = "small oil lamps, lit in rows at Diwali"
+[prayer_flags]
+words = ["prayer flag", "prayer flags"]
+where = ["IN", "NP", "BT", "CN"]
+is = "strings of coloured cloth printed with prayers, which Tibetan Buddhists hang so that the wind spreads their blessing"
+[prayer_wheels]
+words = ["prayer wheel", "prayer wheels"]
+where = ["IN", "NP", "BT", "CN", "MN"]
+is = "cylinders filled with written mantras, turned by hand, which counts as saying them"
+[tea_ceremony]
+words = ["tea ceremony"]
+where = ["JP", "CN", "KR"]
+is = "the careful making and serving of tea as an art"
+[torii]
+words = ["torii"]
+where = ["JP"]
+is = "the gate that marks the entrance to the sacred ground of a Shinto shrine"
+[ofrenda]
+words = ["ofrenda", "ofrendas"]
+where = ["MX"]
+is = "an altar for the dead with photographs, candles, marigolds and their favourite food, for Day of the Dead"
+[quinceanera]
+words = ["quinceañera", "quinceanera"]
+where = ["MX", "US", "CU", "DO", "CO", "GT"]
+is = "the celebration of a girl's fifteenth birthday"
+[posada]
+words = ["posada", "piñata"]
+where = ["MX", "GT"]
+is = "part of the festivities before Christmas and of birthdays: children break a hanging figure filled with sweets"
+[mezuzah]
+words = ["hanukkah", "menorah"]
+where = ["IL", "US"]
+is = "the Jewish festival of lights, for which one more candle is lit each evening on eight evenings"
+[iftar]
+words = ["iftar"]
+where = ["AE", "SA", "EG", "TR", "MA", "PK", "BD", "ID", "MY", "IN"]
+is = "the evening meal that ends each day of fasting in Ramadan"
+[hongi]
+words = ["hongi", "haka"]
+where = ["NZ"]
+is = "Māori customs of greeting: noses pressed together, or a chanted dance with stamping"
+[lei]
+words = ["lei", "leis"]
+where = ["US"]
+is = "the Hawaiian garland of flowers, given in welcome and affection"
+[maypole]
+words = ["maypole", "midsummer pole"]
+where = ["SE", "DE", "AT", "FI", "GB"]
+is = "a tall decorated pole people dance around in May or at midsummer"
