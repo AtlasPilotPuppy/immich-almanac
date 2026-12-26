@@ -41,7 +41,9 @@ how much it matters. Defaults: `eval/facets.toml`.
    - only the text they typed and the current list of names are sent, no photos and no other user's
      entries, and only if the user's consent setting allows cloud use;
    - accepted entries follow rule 5, so moments already in the group are checked again.
-8. Every dimension has its own search-or-add box. Nothing is mandatory except one activity, and a
+8. An entry may carry a Wikidata id, for synonyms and translations. It is suggested by name search on the
+   word only and accepted by a person. The hierarchy stays ours (research/knowledge-graphs.md).
+9. Every dimension has its own search-or-add box. Nothing is mandatory except one activity, and a
    blocked button always says why. The picker is search-first, shows groups before activities, offers recently used ones, and works
    by keyboard and on a phone.
 

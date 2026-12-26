@@ -7,6 +7,11 @@ The index is what lets recaps answer "trip to X", "trips with Y", "our year".
   them: it is the cheapest quality gain available.
 - **Place:** `asset_exif.city/state/country`, plus inferred locations reverse-geocoded from
   Immich's `geodata_places`.
+- **Nearby places (proposed):** a local table of named places with kind, outline or point, source and
+  licence: airfields, parks, sights, trails, water. Points only for small things (within 1 km for a runway);
+  outlines for lakes, parks and glaciers. Used as a caption candidate and, if the test in
+  research/knowledge-graphs.md supports it, as a hint to the image model. Never a label by itself, never
+  for homes, and never looked up on a public service. Places a user names win.
 - **Time:** local date; holidays and birthdays (Immich person birth dates) as annotations.
 
 Queries are views joining moments to people and places; no separate search engine.
