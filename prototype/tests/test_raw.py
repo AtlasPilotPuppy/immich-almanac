@@ -50,6 +50,46 @@ def test_neither_version_is_shown_when_only_the_raw_was_held(world):  # noqa: F8
     assert not in_album() and site.picture(f"quality/{jpg}.jpg") is None
 
 
+def test_a_no_to_one_version_ends_what_was_allowed_with_the_other(world):  # noqa: F811
+    dng, jpg = pair(world, 31, 90, "PXL_20230601_101112123")
+    world.consent(world.a)
+    group, one = world.group(), lambda q, *x: world.conn.execute(q, x).fetchone()
+    world.pipe.build(group, 10)
+    moment = one("SELECT moment_id FROM almanac.moment_asset WHERE asset_id=%s", jpg)[0]
+    site = Site(world.pipe, world.a)
+    # Only the RAW is suspected later on, after a person looked at the set and allowed it ...
+    world.conn.execute("UPDATE almanac.moment SET upload='allowed', sheet_sha='x', allowed_sha='x' WHERE id=%s", (moment,))
+    world.conn.execute("UPDATE almanac.moment_asset SET left_out='maybe private' WHERE asset_id=%s", (dng,))
+    world.conn.execute("UPDATE almanac.trip SET cover=%s", ([jpg],))
+    trip = one("SELECT id FROM almanac.trip")[0]
+    assert site.picture(f"sheets/trip-{trip}.jpg") is None                          # the cover shows it: closed at once
+    world.conn.execute("UPDATE almanac.moment_asset SET left_out=NULL WHERE asset_id=%s", (dng,))
+    assert site.picture(f"sheets/trip-{trip}.jpg")
+    # ... until they say no to the RAW.
+    world.pipe.review({world.a}, [], [str(dng)])
+    assert one("SELECT sheet_sha, allowed_sha, upload FROM almanac.moment WHERE id=%s", moment) == (None, None, "waiting")
+    assert {r[0] for r in world.conn.execute("SELECT left_out FROM almanac.moment_asset WHERE asset_id = ANY(%s)", ([dng, jpg],))} == {"kept private"}
+    assert one("SELECT count(*) FROM almanac.trip_asset WHERE asset_id = ANY(%s)", [dng, jpg])[0] == 0
+    assert one("SELECT cover, cover_sha FROM almanac.trip WHERE id=%s", trip) == (None, None) and site.picture(f"sheets/trip-{trip}.jpg") is None
+    # A later "fine" for the JPEG that comes with it does not win, nor does a set allowed before.
+    world.pipe.review({world.a}, [str(jpg)], [])
+    world.conn.execute("DELETE FROM almanac.reviewed_asset WHERE asset_id=%s", (jpg,))
+    world.conn.execute("UPDATE almanac.moment_asset SET left_out=NULL WHERE asset_id=%s", (jpg,))
+    world.conn.execute("UPDATE almanac.moment SET upload='allowed', sheet_sha='x', allowed_sha='x' WHERE id=%s", (moment,))
+    world.pipe._libraries.clear()
+    world.pipe.build(group, 0)
+    assert one("SELECT left_out FROM almanac.moment_asset WHERE asset_id=%s", jpg)[0] == "kept private"
+
+
+def test_the_raw_of_a_paper_is_a_paper(world):  # noqa: F811
+    dng, jpg = pair(world, 31, 90, "PXL_20230601_101112123")
+    lengths = world.pipe.db.text_lengths
+    world.pipe.db.text_lengths = lambda *a: {**lengths(*a), str(jpg): 200}
+    world.pipe.build(world.group(), 0)
+    assert {r[0] for r in world.conn.execute("SELECT left_out FROM almanac.moment_asset WHERE asset_id = ANY(%s)", ([dng, jpg],))} == {"document"}
+    assert not {a for a, in world.conn.execute("SELECT asset_id FROM almanac.trip_asset")} & {dng, jpg}
+
+
 class Immich:
     """As much of Immich as stacking needs."""
 

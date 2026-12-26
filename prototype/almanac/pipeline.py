@@ -121,7 +121,7 @@ class Pipeline:
     def held_shots(self, owner: UUID) -> set[str]:
         """Both versions of every shot saved as RAW and JPEG of which one is held back. Read afresh: a person may just have said so."""
         private = {str(a): why for a, why in self.conn.execute("SELECT asset_id, left_out FROM almanac.moment_asset JOIN almanac.moment m ON m.id = moment_id "
-                                                               "WHERE m.owner_id=%s AND left_out IN ('maybe private','kept private')", (owner,))}
+                                                               "WHERE m.owner_id=%s AND left_out IN ('maybe private','kept private','screenshot','document')", (owner,))}
         fine = {str(a) for a, in self.conn.execute("SELECT asset_id FROM almanac.reviewed_asset WHERE owner_id=%s AND fine", (owner,))}
         return raw.held(self.library(owner, vectors=False).shots(), private, fine)
 
@@ -143,15 +143,20 @@ class Pipeline:
             private[i], looks[i], score[i] = True, ill[ids[i]], 1.0
         said = dict(self.conn.execute("SELECT asset_id::text, fine FROM almanac.reviewed_asset WHERE owner_id=%s", (owner,)).fetchall())
         private = np.array([not said.get(i, not held) for i, held in zip(ids, private)], bool)
-        # The other version of a shot that is held back is too, unless a person has looked at a set with it and allowed that.
+        # The other version of a shot that is held back is too. A "no" to one always counts for all; a mere "maybe" does not undo
+        # what a person said, or a set with it that they looked at and allowed.
         looked = {str(a) for a, in self.conn.execute("SELECT a.asset_id FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE m.owner_id=%s "
                                                      "AND m.upload='allowed' AND m.allowed_sha = m.sheet_sha AND a.left_out IS NULL", (owner,))}
-        at = {a: i for i, a in enumerate(ids)}
-        word = {a: "kept private" if said.get(a) is False else "maybe private" for a, i in at.items() if private[i]}
-        for a in raw.held(p.shots(), word, {a for a, ok in said.items() if ok}) - looked:
-            if said.get(a) is None and not private[at[a]]:
-                other = next(i for s in p.shots() if a in s for i in (at[x] for x in s) if private[i])
-                private[at[a]], looks[at[a]], score[at[a]] = True, looks[other], score[other]
+        at, shots = {a: i for i, a in enumerate(ids)}, p.shots()
+        for s in shots:
+            no = any(said.get(a) is False for a in s)
+            first = next((at[a] for a in s if private[at[a]]), None)
+            if no or first is not None and not any(said.get(a) for a in s):
+                for a in s:
+                    if no and said.get(a) is not False:
+                        said[a], private[at[a]] = False, True
+                    elif not private[at[a]] and a not in looked:
+                        private[at[a]], looks[at[a]], score[at[a]] = True, looks[first], score[first]
         cell = lambda spot: tuple(np.round(spot / 0.005).astype(int))
         days = defaultdict(set)
         for i in np.flatnonzero(~np.isnan(p.every_place[:, 0])):  # a home counts as one whoever's camera saw it
@@ -170,14 +175,21 @@ class Pipeline:
         never = {i: "screenshot" if named[i] else kind[i] or "document" for i in range(len(p)) if said.get(ids[i]) is None
                  and (named[i] or kind[i] or private[i] and looks[i] in PAPER_LABELS and score[i] > HOLD)}
         sure = np.where(named, 1.0, sure)
+        paper = {}  # the other version of a paper is one too. Left out after the moments are cut, so that these stay the same
+        for s in shots:
+            first = next((at[a] for a in s if at[a] in never), None)
+            for a in s if first is not None and not any(a in said for a in s) else ():
+                if at[a] not in never and a not in looked:
+                    paper[at[a]], sure[at[a]] = never[first], sure[first]
         never |= {int(i): origin.ELSEWHERE for i in np.flatnonzero(p.guest == origin.ELSEWHERE) if i not in never}
         never |= {int(i): p.guest[i] for i in np.flatnonzero(np.isin(p.guest, (origin.SCANNED, origin.MISDATED)))}
         names = {k: v for k, v in taxonomy.names(self.own(agreed)[0]).items() if k != "other/other"}
         rows, assets, found = [], [], {}
         for photos, odd in segment.moments(p.when, p.vecs, list(zip(r["file"], r["make"])), never):
             left = {ids[i]: why for i, why in odd.items()} | {ids[i]: "kept private" if ids[i] in said else "maybe private" for i in photos if private[i]}
+            left |= {ids[i]: paper[i] for i in photos if i in paper}
             found.update(left)
-            good = [i for i in photos if not private[i]]
+            good = [i for i in photos if not private[i] and i not in paper]
             span = photos or sorted(odd)
             mid = hashlib.sha256(f"{owner}|{ids[span[0]]}".encode()).hexdigest()[:16]
             t0, t1 = p.when[span[0]], p.when[span[-1]]
@@ -195,7 +207,7 @@ class Pipeline:
                     "spot": None if spot is None or hidden else [round(float(x), 2) for x in spot]}
             stamp = lambda t: datetime.fromtimestamp(t, timezone.utc)
             rows.append((mid, owner, stamp(t0), stamp(t1), Jsonb(context)))
-            assets += [(mid, ids[i], n, left.get(ids[i]), *((None, float(sure[i])) if i in never else (looks[i], float(score[i])) if private[i] else (None, None))) for n, i in enumerate(sorted([*photos, *odd]))]
+            assets += [(mid, ids[i], n, left.get(ids[i]), *((None, float(sure[i])) if i in never or i in paper else (looks[i], float(score[i])) if private[i] else (None, None))) for n, i in enumerate(sorted([*photos, *odd]))]
         p.left_out = found
         counted = defaultdict(set)
         for mid, asset, _, left, *_ in assets:
@@ -623,21 +635,29 @@ class Pipeline:
 
     def review(self, owners: set[UUID], fine: list[str], keep: list[str]) -> int:
         """A person's word on held-back photos, which every later build follows. The moments they are in need a new
-        sheet, and with it a new look."""
+        sheet, and with it a new look. A word on one version of a shot counts for all of them, and a "no" ends at once whatever was
+        allowed or proposed with it."""
+        shots = [s for o in sorted(owners) for s in self.library(o, vectors=False).shots()]
+        both = lambda some: sorted({*some, *(x for s in shots if not some.isdisjoint(s) for x in s)})
+        keep = both(set(map(str, keep)))
+        fine = sorted(set(both(set(map(str, fine)))) - set(keep))
         with self.conn.transaction():
             done = self.conn.execute("""
-                WITH said AS (SELECT a.moment_id, a.asset_id, m.owner_id, a.asset_id = ANY(%s::uuid[]) AS fine
+                WITH said AS (SELECT a.moment_id, a.asset_id, m.owner_id, a.asset_id = ANY(%s::uuid[]) AS fine, a.left_out IS NULL AS shown
                     FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id
-                    WHERE a.asset_id = ANY(%s::uuid[]) AND a.left_out IN ('maybe private','screenshot','document') AND m.owner_id = ANY(%s)),
+                    WHERE m.owner_id = ANY(%s) AND (a.asset_id = ANY(%s::uuid[]) AND a.left_out IN ('maybe private','screenshot','document')
+                        OR a.asset_id = ANY(%s::uuid[]) AND a.left_out IS NULL)),
                 kept AS (INSERT INTO almanac.reviewed_asset SELECT asset_id, owner_id, fine FROM said ON CONFLICT (asset_id) DO UPDATE SET fine=excluded.fine)
                 UPDATE almanac.moment_asset a SET left_out=CASE WHEN said.fine THEN NULL ELSE 'kept private' END
-                FROM said WHERE a.moment_id = said.moment_id AND a.asset_id = said.asset_id RETURNING a.moment_id, said.fine""",
-                                     (sorted(set(fine) - set(keep)), [*fine, *keep], sorted(owners))).fetchall()
+                FROM said WHERE a.moment_id = said.moment_id AND a.asset_id = said.asset_id RETURNING a.moment_id, said.fine OR said.shown""",
+                                     (fine, sorted(owners), [*fine, *keep], keep)).fetchall()
             self.conn.execute("UPDATE almanac.moment SET sheet_sha=NULL, allowed_sha=NULL, upload=CASE WHEN upload='refused' THEN upload "
                               "ELSE 'waiting' END WHERE id = ANY(%s)", ([m for m, ok in done if ok],))
-            if keep:  # nor may the other version of a shot stay in a proposal
-                both = {x for o in owners for s in self.library(o, vectors=False).shots() if not set(map(str, keep)).isdisjoint(s) for x in s}
-                self.conn.execute("DELETE FROM almanac.trip_asset USING almanac.trip t WHERE t.id = trip_id AND t.status IN ('proposed','approved') AND asset_id = ANY(%s::uuid[])", (sorted(both),))
+            if keep:
+                self.conn.execute("DELETE FROM almanac.trip_asset USING almanac.trip t WHERE t.id = trip_id AND t.status IN ('proposed','approved') AND asset_id = ANY(%s::uuid[])", (keep,))
+                self.conn.execute("UPDATE almanac.trip SET cover=NULL, cover_sha=NULL WHERE cover && %s::uuid[]", (keep,))
+        for o in owners & self._libraries.keys():
+            self._libraries[o].held = self.held_shots(o)
         return len(done)
 
     def knows(self, user: UUID) -> set[str]:

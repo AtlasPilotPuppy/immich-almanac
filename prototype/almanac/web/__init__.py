@@ -226,6 +226,7 @@ class Site:
             row = c.execute("SELECT members, cover_sha, cover FROM almanac.trip WHERE id=%s", (key[5:],)).fetchone()
             ok = bool(row) and any(g.members == tuple(sorted(row[0])) for g in self.groups)
             shown = row[2] if row else None
+            ok = ok and shown is not None and set(shown) <= ask.open_photos(self.pipe, self.user, shown)  # none held back since
         else:
             row = c.execute("SELECT owner_id, sheet_sha FROM almanac.moment WHERE id=%s", (key,)).fetchone()
             shown = [r[0] for r in c.execute("SELECT asset_id FROM almanac.moment_asset WHERE moment_id=%s AND left_out IS NULL", (key,))]
