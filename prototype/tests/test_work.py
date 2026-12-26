@@ -1,0 +1,213 @@
+"""Runs: sorted first, a price, a yes, a limit; and nothing that costs money without one."""
+import json
+from dataclasses import replace
+
+import pytest
+
+from almanac import choose, instance, profile, watch, work, worker
+from almanac.jobs import Queue
+from almanac.ledger import LIMIT, Ledger
+from almanac.models import Reply
+from almanac.quality import ask
+from almanac.web.admin import Admin
+from test_captions import Writer
+from test_pipeline import world  # noqa: F401
+from test_score import burst
+
+
+class All(Writer):
+    """Scores, labels and writes."""
+
+    def complete(self, model, request):
+        if request.tier != "score":
+            return super().complete(model, request)
+        self.asked.append((model.id, request))
+        return Reply(json.dumps({"kind": "candid", "expresses": ["nothing"], "feeling": 3, "score": 6}), 1000, 10)
+
+
+@pytest.fixture
+def admin(world, monkeypatch):  # noqa: F811
+    monkeypatch.setitem(choose.RULES, "send", 0)
+    models = {m: replace(world.settings.models["x"], id=m) for m in ("x", "y", "mid", "top")}
+    world.settings = world.pipe.settings = replace(world.settings, models=models, critics=["x"], writers={"occasion": ["mid"], "photo": ["top"], "album": ["top"]}, budget_usd=50.0)
+    burst(world)
+    instance.save(world.conn, world.settings, world.a, {"cloud": True, "everybody": True, "every_hours": 12, "score": {"to": ["p"], "what": ask.WHAT}}, lambda *_: True)
+    return Admin(world.pipe, world.a)
+
+
+def scope(world, **more):  # noqa: F811
+    return {"since": "2020-01-01", "until": None, "people": [str(world.a), str(world.b)], "steps": ["score", "label", "write"], "way": "now", "look": False, **more}
+
+
+def turn(world, model, rounds=400):  # noqa: F811
+    """Runner and worker by turns, until neither has anything left."""
+    queue = Queue(world.conn)
+    for _ in range(rounds):
+        moved = work.tick(world.pipe)
+        world.conn.execute("UPDATE almanac.job SET run_after=now() WHERE state='queued'")
+        job = next((j for k in ("score", "detect", "caption", "weigh") if (j := queue.claim(k))), None)
+        if job:
+            worker.handle(world.conn, world.settings, {"p": model}, queue, job)
+        elif not moved:
+            return
+
+
+def begun(world, admin, limit=20, **more):  # noqa: F811
+    admin.post("run", {"do": "new", "scope": scope(world, **more)})
+    turn(world, All())
+    run = admin.home()["runs"][0]
+    assert run["state"] == "ready"
+    if limit:
+        admin.post("run", {"do": "go", "id": run["id"], "limit": limit, "to": run["price"]["to"]})
+    return run
+
+
+def test_from_the_page_to_the_words_of_an_album(world, admin):  # noqa: F811
+    model = All()
+    run = begun(world, admin, limit=None)
+    turn(world, model)
+    assert not model.asked and not Ledger(world.conn).spent()  # the price is there, and nobody has said yes
+    assert run["price"]["exact"] and run["price"]["usd"] > 0 and {r["step"] for r in run["price"]["rows"]} == set(work.STEPS)
+    for bad in ({"limit": 20, "to": ["q"]}, {"limit": 0, "to": ["p"]}, {"limit": True, "to": ["p"]}, {"to": ["p"]}):
+        with pytest.raises(ValueError):
+            admin.post("run", {"do": "go", "id": run["id"], **bad})
+    with pytest.raises(ValueError):
+        admin.post("run", {"do": "new", "scope": scope(world)})  # one at a time
+    admin.post("run", {"do": "go", "id": run["id"], "limit": 20, "to": ["p"]})
+    turn(world, model)
+    now = admin.home()["runs"][0]
+    assert now["state"] == "done" and all(s["laid"] and s["of"] == s["done"] > 0 and not s["failed"] for s in now["steps"]), [(s["step"], s["of"], s["done"], s["failed"]) for s in now["steps"]] + world.conn.execute("SELECT kind, last_error FROM almanac.job WHERE state <> 'done'").fetchall()
+    tiers = [r.tier for _, r in model.asked]
+    assert tiers.index("detect") > max(i for i, t in enumerate(tiers) if t == "score") and tiers.index("occasion") > max(i for i, t in enumerate(tiers) if t == "detect")
+    assert 0 < now["spent"] == pytest.approx(Ledger(world.conn).spent()) and world.conn.execute("SELECT count(*) FROM almanac.model_call WHERE work_id IS NULL").fetchone()[0] == 0
+    n = next(r["n"] for r in run["price"]["rows"] if r["step"] == "score")
+    assert now["steps"][0]["done"] == n >= tiers.count("score")  # as many as the page said; the same picture is never paid for twice
+    again = begun(world, admin, limit=None)
+    assert "score" not in {r["step"] for r in again["price"]["rows"]} and "label" not in {r["step"] for r in again["price"]["rows"]}  # only what is new
+
+
+def test_a_run_stops_at_its_limit_and_goes_on_with_more(world, admin):  # noqa: F811
+    model = All()
+    run = begun(world, admin, limit=0.01)
+    turn(world, model)
+    now = admin.home()["runs"][0]
+    assert now["state"] == "paused" and now["problem"] == LIMIT and now["spent"] <= 0.01
+    n = len(model.asked)
+    turn(world, model)
+    assert len(model.asked) == n
+    with pytest.raises(ValueError):
+        admin.post("run", {"do": "resume", "id": run["id"], "limit": -1})
+    admin.post("run", {"do": "resume", "id": run["id"], "limit": 20})
+    turn(world, model)
+    assert admin.home()["runs"][0]["state"] == "done" and len(model.asked) > n
+
+
+def test_pause_and_stop_hold_the_worker_too(world, admin):  # noqa: F811
+    model, queue = All(), Queue(world.conn)
+    run = begun(world, admin)
+    work.tick(world.pipe)
+    assert queue.counts("score")["queued"] > 1
+    admin.post("run", {"do": "pause", "id": run["id"]})
+    assert queue.claim("score") is None
+    admin.post("run", {"do": "resume", "id": run["id"]})
+    job = queue.claim("score")
+    admin.post("run", {"do": "pause", "id": run["id"]})
+    worker.handle(world.conn, world.settings, {"p": model}, queue, job)  # taken just before: it asks the ledger once more
+    assert not model.asked and queue.counts("score").get("done", 0) == 0
+    admin.post("run", {"do": "stop", "id": run["id"]})
+    turn(world, model)
+    assert not model.asked and not queue.counts("score").get("queued") and world.conn.execute("SELECT count(*) FROM almanac.photo_score").fetchone()[0] == 0
+    with pytest.raises(ValueError):
+        admin.post("run", {"do": "resume", "id": run["id"]})
+    assert begun(world, admin, limit=None)["price"]["usd"] == pytest.approx(run["price"]["usd"])  # what was not sent can be asked for again
+
+
+def test_a_look_first_keeps_the_sheets_until_somebody_has_looked(world, admin):  # noqa: F811
+    from almanac.web import Site
+    model = All()
+    run = begun(world, admin, look=True, steps=["label"])
+    turn(world, model)
+    now = admin.home()["runs"][0]
+    assert now["state"] == "sending" and now["to_look"] > 1 and not model.asked
+    site = Site(world.pipe, world.a)
+    first = site.sets()[0]
+    site.post("look", {"allow": {first["id"]: first["sha"]}, "refuse": [], "to": ["p"]})
+    turn(world, model)
+    assert {r.tier for _, r in model.asked} == {"detect"} and admin.home()["runs"][0]["state"] == "sending"
+    n = len(model.asked)
+    admin.post("run", {"do": "go on", "id": run["id"]})
+    turn(world, model)
+    assert admin.home()["runs"][0]["state"] == "done" and len(model.asked) == n
+
+
+def test_only_the_people_and_the_days_that_were_asked_for(world, admin):  # noqa: F811
+    model = All()
+    run = begun(world, admin, people=[str(world.a)], steps=["score", "label"])
+    turn(world, model)
+    whose = {o for r in world.conn.execute("SELECT owner_ids FROM almanac.model_call WHERE work_id=%s", (run["id"],)) for o in r[0]}
+    assert whose == {world.a}
+    early = begun(world, admin, limit=None, until="2021-01-01")
+    assert not early["price"]["rows"] and not early["price"]["trips"]
+    admin.post("run", {"do": "stop", "id": early["id"]})
+    profile.save(world.conn, world.b, profile.Profile(consent=False))
+    begun(world, admin, steps=["score", "label"])
+    asked = len(model.asked)
+    turn(world, model)
+    assert len(model.asked) == asked  # a no holds, whatever an admin asks for
+
+
+def test_nothing_starts_by_itself_unless_an_admin_said_so(world, admin, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(watch, "Pipeline", lambda *_: world.pipe)
+    model = All()
+    watch.run(world.settings, world.pipe.db, world.conn, once=True)
+    assert not work.shown(world.pipe) and not world.conn.execute("SELECT 1 FROM almanac.job LIMIT 1").fetchone()
+    auto = {"usd": 5, "to": ["p"], "unseen": True, "since": "2020-01-01"}
+    for bad in ({**auto, "to": ["q"]}, {**auto, "unseen": None}, {**auto, "usd": -1}, {"usd": 5}, {**auto, "since": "soon"}):
+        with pytest.raises(ValueError):
+            admin.post("spending", {"budget": 50, "auto": bad})
+    admin.post("spending", {"budget": 50, "auto": auto})
+    instance.put(world.conn, world.a, least=1)
+    watch.run(world.settings, world.pipe.db, world.conn, once=True)
+    turn(world, model)
+    run = work.shown(world.pipe)[0]
+    assert run["by"] is None and run["state"] == "done" and run["limit"] <= 5 and {r.tier for _, r in model.asked} >= {"score", "detect", "occasion"}
+
+
+def test_the_admin_page_shows_counts_and_the_budget_can_be_changed(world, admin):  # noqa: F811
+    home = admin.home()
+    assert not home["services"]["worker"]["ok"] and home["budget"] == 50
+    work.alive(world.conn, "worker", {"providers": ["p"]})
+    assert admin.home()["services"]["worker"]["ok"] and admin.home()["services"]["worker"]["providers"] == ["p"]
+    assert admin.post("spending", {"budget": 3, "auto": None})["budget"] == 3
+    assert instance.over(world.settings, world.conn).budget_usd == 3 and instance.over(world.settings, world.conn).everybody  # the other choices stay
+    rough = admin.post("price", scope(world))
+    assert rough["unsorted"] == rough["images"] > 0 and not rough["exact"]
+    them = {p["id"]: p for p in admin.people()}
+    assert them[str(world.a)]["images"] > 5 and them[str(world.a)]["sorted"] is None and json.dumps(list(them.values()))
+    for bad in ({"since": "2023-01-01", "until": "2022-01-01"}, {"people": []}, {"steps": ["print"]}, {"look": None}, {"way": "later"}):
+        with pytest.raises(ValueError):
+            admin.post("run", {"do": "new", "scope": scope(world, **bad)})
+
+
+def test_an_error_while_sorting_is_shown(world, admin, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(type(world.pipe), "build", lambda *a, **k: 1 / 0)
+    admin.post("run", {"do": "new", "scope": scope(world)})
+    assert not work.tick(world.pipe)
+    run = admin.home()["runs"][0]
+    assert run["state"] == "stopped" and "ZeroDivisionError" in run["problem"]
+
+
+def test_a_run_pauses_when_most_answers_fail(world, admin):  # noqa: F811
+    class Broken(All):
+        def complete(self, model, request):
+            self.asked.append((model.id, request))
+            return Reply("{}", 10, 1)
+    run = begun(world, admin, steps=["score"])
+    turn(world, Broken(), 2000)
+    now = admin.home()["runs"][0]
+    assert now["state"] == "paused" and now["problem"] == "most answers failed" and now["steps"][0]["failed"] >= work.MANY
+    admin.post("run", {"do": "retry", "id": run["id"]})
+    admin.post("run", {"do": "resume", "id": run["id"]})
+    turn(world, All())
+    now = admin.home()["runs"][0]
+    assert now["state"] == "done" and not now["steps"][0]["failed"]

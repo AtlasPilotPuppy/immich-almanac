@@ -65,6 +65,7 @@ class Pipeline:
         self.sheets.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.tagger = Tagger(settings.ml_url, settings.data_dir / "text-vectors")
         self._index, self._region, self._libraries = index, None, {}
+        self.work: int | None = None  # the run that jobs laid out from here belong to
 
     @property
     def region(self):
@@ -725,7 +726,7 @@ class Pipeline:
                                         "AND owner_id = ANY(%s) AND upload <> 'refused' RETURNING owner_id", (sha, by, told, m, sha, list(owners))).fetchone()
                 if row:
                     route = self.route(row[0])
-                    sent += Queue(self.conn).enqueue("detect", f"{m}:{sha[:16]}:{route}", {"moment": m, "sha": sha, "route": route}, again=True)
+                    sent += Queue(self.conn, self.work).enqueue("detect", f"{m}:{sha[:16]}:{route}", {"moment": m, "sha": sha, "route": route}, again=True)
         return sent
 
     # On the days of somebody's trips only: the others change neither an album nor what is sent now.

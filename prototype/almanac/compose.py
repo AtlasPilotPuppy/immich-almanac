@@ -494,7 +494,7 @@ class Composer:
 
     def ask(self, root: str, voice: str, prompt: str, sample: dict[str, int] | None = None) -> int:
         """Queue the writing in one voice. sample: how many of each kind, spread over the trip; then albums are built on what is written already."""
-        queue, sent = Queue(self.conn), 0
+        queue, sent = Queue(self.conn, self.pipe.work), 0
         for kind, i, model in self.missing(root, voice, prompt, sample):
             sent += queue.enqueue("caption", f"{i}:{model}:{voice}", {"caption": i, "model": model, "voice": voice, "prompt": prompt, "sample": bool(sample)}, again=True)
         if sent and not sample and self.settings.judge:

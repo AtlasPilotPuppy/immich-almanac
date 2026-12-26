@@ -16,6 +16,7 @@ class Job:
     payload: dict
     attempts: int
     lease_token: UUID
+    work: int | None = None  # the run it belongs to
 
 
 class NotReady(RuntimeError):
@@ -25,15 +26,16 @@ class NotReady(RuntimeError):
 class Queue:
     """Expects an autocommit connection: every method is one short transaction."""
 
-    def __init__(self, conn: psycopg.Connection):
-        self.conn = conn
+    def __init__(self, conn: psycopg.Connection, work: int | None = None):
+        """work: the run that new jobs belong to. They are handed out only while it is being sent."""
+        self.conn, self.work = conn, work
 
     def enqueue(self, kind: str, key: str, payload: dict | None = None, priority: int = 0, again: bool = False) -> bool:
-        """again: a person asked once more, so a finished or dead job runs again."""
+        """again: a person asked once more, so a finished or dead job runs again. One that waits outside this run joins it."""
         cur = self.conn.execute(
-            "INSERT INTO almanac.job AS j (kind, key, payload, priority) VALUES (%s,%s,%s,%s) "
-            "ON CONFLICT (kind, key) DO UPDATE SET state='queued', attempts=0, run_after=now(), last_error=NULL "
-            "WHERE %s AND j.state IN ('done','dead')", (kind, key, Jsonb(payload or {}), priority, again))
+            "INSERT INTO almanac.job AS j (kind, key, payload, priority, work_id) VALUES (%s,%s,%s,%s,%s) "
+            "ON CONFLICT (kind, key) DO UPDATE SET state='queued', attempts=0, run_after=now(), last_error=NULL, payload=excluded.payload, work_id=excluded.work_id "
+            "WHERE %s AND (j.state IN ('done','dead') OR j.state='queued' AND j.work_id IS DISTINCT FROM excluded.work_id AND excluded.work_id IS NOT NULL)", (kind, key, Jsonb(payload or {}), priority, self.work, again))
         return cur.rowcount == 1
 
     def claim(self, kind: str, lease_seconds: float = 300) -> Job | None:
@@ -50,9 +52,10 @@ class Queue:
               SELECT id FROM almanac.job
               WHERE kind=%s AND ((state='queued' AND run_after <= now())
                               OR (state='running' AND lease_until < now()))
+                AND (work_id IS NULL OR EXISTS (SELECT 1 FROM almanac.work w WHERE w.id = work_id AND w.state='sending'))
               ORDER BY priority DESC, id
               FOR UPDATE SKIP LOCKED LIMIT 1)
-            RETURNING id, kind, key, payload, attempts, lease_token
+            RETURNING id, kind, key, payload, attempts, lease_token, work_id
             """, (lease_seconds, kind)).fetchone()
         return Job(*row) if row else None
 

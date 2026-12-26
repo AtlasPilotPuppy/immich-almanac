@@ -98,6 +98,7 @@ usd_per_mtok_in = 2.0
 usd_per_mtok_cached = 0.1
 usd_per_mtok_write = 2.5
 usd_per_mtok_out = 10.0
+batch = 0.5                       # what is left of the price if the answer may take a day
 tokens_per_image = 1500
 extra = { reasoning_effort = "low" }
 

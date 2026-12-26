@@ -1,0 +1,82 @@
+"""What an admin sees and does for the whole server: runs, money, the processes behind the page, and how far each library is. Counts only,
+never a picture: photos of others stay with them. It has a database connection of its own, so that it answers while a long question of the
+other pages is being worked on."""
+from __future__ import annotations
+
+import threading
+import time
+from uuid import UUID
+
+from almanac import instance, profile, work
+from almanac.ledger import Ledger
+from almanac.quality import score
+
+LATE = {"runner": 1800, "worker": 45}  # seconds without a sign of life; the runner may be busy with one large library
+
+
+class Admin:
+    def __init__(self, pipe, user: UUID, recent=None):
+        """recent: where the older photos end and the new ones begin, as in the settings file; a run may have gone further back since."""
+        self.recent = recent or pipe.settings.date_floor
+        self.pipe, self.user, self.lock = pipe, user, threading.RLock()
+        self._people, self._counted = [], 0.0
+
+    def _now(self) -> None:
+        self.pipe.settings = instance.over(self.pipe.settings, self.pipe.conn)
+
+    def home(self) -> dict:
+        self._now()
+        c, s = self.pipe.conn, self.pipe.settings
+        seen = {n: (about, age) for n, about, age in c.execute("SELECT name, about, extract(epoch FROM now() - at)::float FROM almanac.alive")}
+        services = {n: {"ok": n in seen and seen[n][1] < late, "ago": round(seen[n][1]) if n in seen else None, **(seen[n][0] if n in seen else {})} for n, late in LATE.items()}
+        month = float(c.execute("SELECT COALESCE(sum(cost_usd),0) FROM almanac.model_call WHERE created_at > now() - interval '30 days'").fetchone()[0])
+        return {"user": str(self.user), "recent": self.recent.isoformat(), "runs": work.shown(self.pipe), "services": services, "spent": Ledger(c).spent(), "month": month, "budget": s.budget_usd, "auto": s.auto,
+                "look_first": s.look_first, "names": s.names_level == "names", "scoring": bool(s.score_all), "cloud": s.consent_mode.value == "opt_out", "to": self._to(), "needed": sorted({s.models[m].provider for m in self._models()})}
+
+    def _models(self) -> set[str]:
+        s = self.pipe.settings
+        return {*score.judges(s), *(s.routes[s.default_route].models if s.default_route else ()), *(m for v in s.writers.values() for m in v[:1]), *([s.judge] if s.judge else [])}
+
+    def _to(self) -> list[str]:
+        return work.to(self.pipe, {"steps": list(work.STEPS), "people": list(self.pipe.db.user_names())})
+
+    def people(self) -> list[dict]:
+        """How far each library is. Counted again every minute at most."""
+        self._now()
+        if self._people and time.monotonic() - self._counted < 60:
+            return self._people
+        c, s, out = self.pipe.conn, self.pipe.settings, []
+        rows = lambda q: dict((r[0], r[1:]) for r in c.execute(q).fetchall())
+        kept = rows("SELECT m.owner_id, count(*) FILTER (WHERE a.left_out IS NULL AND a.behind IS NULL) FROM almanac.moment m JOIN almanac.moment_asset a ON a.moment_id = m.id GROUP BY 1")
+        trips = rows("SELECT u, count(*) FROM almanac.trip, unnest(members) u WHERE parent IS NULL AND source <> 'album' AND status <> 'refused' GROUP BY 1")
+        scored = rows("SELECT owner_id, count(*) FROM almanac.photo_score WHERE draft IS NOT NULL GROUP BY 1")
+        labelled = rows("SELECT owner_id, count(DISTINCT m.id) FROM almanac.moment m JOIN almanac.answer a ON a.moment_id = m.id GROUP BY 1")
+        sorted_ = rows("SELECT user_id, at, since FROM almanac.watched")
+        all_ = self.pipe.db.years()
+        for u, name in self.pipe.db.user_names().items():
+            years = all_.get(u, {})
+            me = profile.load(c, u)
+            out.append({"id": str(u), "name": name, "years": years, "images": sum(years.values()), "kept": kept.get(u, (0,))[0], "trips": trips.get(u, (0,))[0], "scored": scored.get(u, (0,))[0],
+                        "labelled": labelled.get(u, (0,))[0], "sorted": sorted_[u][0].isoformat() if u in sorted_ else None, "since": sorted_[u][1].isoformat() if u in sorted_ and sorted_[u][1] else None,
+                        "cloud": self.pipe.cloud_allowed(u), "said": me.consent is not None, "partners": [str(x) for x in self.pipe.pool_members(u) if x != u]})
+        self._people, self._counted = sorted(out, key=lambda p: -p["images"]), time.monotonic()
+        return self._people
+
+    def post(self, path: str, body: dict) -> dict:
+        self._now()
+        c = self.pipe.conn
+        if path == "price":
+            return work.price(self.pipe, work.scope(self.pipe, body))
+        if path == "run":
+            do = body.get("do")
+            if do == "new":
+                work.new(self.pipe, self.user, body["scope"])
+            elif do == "go":
+                work.go(self.pipe, int(body["id"]), body.get("limit"), [str(x) for x in body.get("to") or ()])
+            else:
+                work.change(self.pipe, int(body["id"]), str(do), body.get("limit"))
+            return self.home()
+        if path == "spending":
+            instance.spending(c, self.pipe.settings, self.user, body, self._to())
+            return self.home()
+        raise KeyError(path)

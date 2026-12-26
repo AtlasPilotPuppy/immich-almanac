@@ -120,9 +120,10 @@ def test_new_trip_photos_are_scored_by_themselves_only_for_who_wants_it(world, c
     site.post("profile", {"consent": True})  # an older page does not know it
     assert profile.load(conn, world.a).score
     world.pipe.build(world.group(), 0)
-    assert not score.gather(world.pipe, [world.a, world.b]) and conn.execute("SELECT count(*) FROM almanac.gathering").fetchone()[0] == 1  # too few to be worth a run
+    assert not score.enough(world.pipe, [world.a, world.b]) and conn.execute("SELECT count(*) FROM almanac.gathering").fetchone()[0] == 1  # too few to be worth a run
     conn.execute("UPDATE almanac.gathering SET since = now() - interval '15 days'")
-    assert score.gather(world.pipe, [world.a, world.b]) and not conn.execute("SELECT count(*) FROM almanac.gathering").fetchone()[0]  # but nobody waits for ever
+    assert score.enough(world.pipe, [world.a, world.b])  # but nobody waits for ever
+    assert sum(score.update(world.pipe, o) for o in (world.a, world.b))
     owners = lambda: {o for o, in conn.execute("SELECT DISTINCT owner_id FROM almanac.photo_score")}
     assert owners() == {world.a}  # not those of the partner, who did not say so
     n = conn.execute("SELECT count(*) FROM almanac.photo_score").fetchone()[0]
@@ -139,7 +140,7 @@ def test_new_trip_photos_are_scored_by_themselves_only_for_who_wants_it(world, c
 def test_watch_builds_only_when_something_changed(world, monkeypatch):  # noqa: F811
     ready(world)
     built = []
-    monkeypatch.setattr(type(world.pipe), "build", lambda self, g, sets: built.append(g.members))
+    monkeypatch.setattr(type(world.pipe), "build", lambda self, g, sets: built.append(g.members) or {})
     assert not watch.build(world.pipe, lambda *_: None) and not built  # nobody has been through the setup page
     for who in (world.a, world.b):
         profile.save(world.conn, who, profile.Profile(consent=True, done=True))
@@ -321,9 +322,9 @@ def test_a_run_waits_for_enough_photos_of_all_people(world):  # noqa: F811
     n = [len(score.waiting(pipe, o, owners={o})) for o in them]
     assert score.least(pipe.settings) == 25 and all(n)
     pipe.settings = replace(pipe.settings, least=sum(n) + 1)
-    assert not score.gather(pipe, them)
+    assert not score.enough(pipe, them)
     pipe.settings = replace(pipe.settings, least=sum(n))  # neither has so many alone
-    assert score.gather(pipe, them) == sum(n)
+    assert score.enough(pipe, them)
 
 
 def test_the_gateway_knows_when_an_admin_ends_the_cloud_default(world):  # noqa: F811

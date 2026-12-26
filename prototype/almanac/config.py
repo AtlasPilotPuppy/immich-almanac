@@ -30,6 +30,7 @@ class ModelSpec:
     typical_tokens: tuple[int, int] = (6000, 150)  # in and out for one detection, for the cost shown beforehand
     usd_per_mtok_cached: float | None = None       # for the start of a request the provider still knows from the last one
     usd_per_mtok_write: float | None = None        # for what it keeps for the next one, where that costs more
+    batch: float = 1.0                             # the part of this price that is left if the answer may take a day
 
     def cost(self, input_tokens: int, output_tokens: int, cached: int = 0, written: int = 0) -> float:
         """cached and written are parts of the input tokens."""
@@ -92,6 +93,7 @@ class Settings:
     everybody: bool = False            # work on every library, not only of those who have been through the setup page
     least: int | None = None           # new photos of all people together that a run by itself needs; None: worked out from the prices
     longest: int = 14                  # days after which fewer are sent too
+    auto: dict | None = None           # {"usd" a month, "to" providers, "unseen" sheets may go, "since"}: new photos are worked on without asking. None: only runs started on the page cost money
     score_all: dict | None = None      # {"to", "what"}: score new trip photos of all who did not choose otherwise
     weather_dir: Path | None = None    # open weather records, see almanac.context
     immich_keys: dict[str, str] = field(default_factory=dict)  # user id -> environment variable with their API key. IMMICH_API_KEYS adds to it
@@ -141,6 +143,14 @@ class Settings:
     def usd_per_set(self, route: str) -> float:
         """Expected cost of one detection. For a cascade or fallback it is the most it normally costs."""
         return sum(self.models[m].cost(*self.models[m].typical_tokens) for m in self.routes[route].models)
+
+
+def immich_people() -> list[str]:
+    """Whose Immich keys are here."""
+    try:
+        return [str(k) for k in json.loads(os.environ.get("IMMICH_API_KEYS") or "{}")]
+    except ValueError:
+        return []
 
 
 def immich_key(settings: Settings, user) -> str | None:

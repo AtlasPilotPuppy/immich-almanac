@@ -15,8 +15,8 @@ import httpx
 import psycopg
 from psycopg.types.json import Jsonb
 
-from almanac import captions, detect, instance, judge, places, profile, taxonomy
-from almanac.config import Settings, cloud_allowed, immich_key
+from almanac import captions, detect, instance, judge, places, profile, taxonomy, work
+from almanac.config import Settings, cloud_allowed, immich_key, immich_people
 from almanac.jobs import Job, NotReady, Queue
 from almanac.ledger import BudgetExceeded
 from almanac.models import ConsentDenied, Gateway, InvalidModelOutput, RequestRejected
@@ -56,7 +56,7 @@ def do_detect(conn: psycopg.Connection, settings: Settings, providers, queue: Qu
     owner, level = row[0], profile.load(conn, row[0]).places or settings.places_level
     known = detect.asked(conn, payload["moment"])
     request = detect.request(row[1], image, own_names(conn, settings, owner), level, len(row[7] or ()) or None)
-    for model, answer in detect.ask(Gateway(settings, conn, providers), settings, payload["route"], request, owner, known):
+    for model, answer in detect.ask(Gateway(settings, conn, providers, job.work), settings, payload["route"], request, owner, known):
         conn.execute("INSERT INTO almanac.answer (moment_id, source, answer, photos, tiles) VALUES (%s,%s,%s,%s,%s) "
                      "ON CONFLICT (moment_id, source) DO UPDATE SET answer=excluded.answer, photos=excluded.photos, tiles=excluded.tiles, created_at=now()",
                      (payload["moment"], model, Jsonb(answer), row[5], row[7]))
@@ -104,7 +104,7 @@ def do_weigh(conn: psycopg.Connection, settings: Settings, providers, queue: Que
             raise NotReady("the occasions are written first")
         asked.append((cid, owners, card, captions.words(answer)))
     if asked:
-        said = Gateway(settings, conn, providers).run(model, judge.about_weight([(card, text) for _, _, card, text in asked]), sorted({o for _, them, *_ in asked for o in them}))
+        said = Gateway(settings, conn, providers, job.work).run(model, judge.about_weight([(card, text) for _, _, card, text in asked]), sorted({o for _, them, *_ in asked for o in them}))
         with conn.cursor() as cur:
             cur.executemany("UPDATE almanac.caption SET weight=%s WHERE id=%s", [(said[f"o{n}"], cid) for n, (cid, *_) in enumerate(asked, 1)])
 
@@ -149,7 +149,7 @@ def do_caption(conn: psycopg.Connection, settings: Settings, providers, queue: Q
                 "doubtful": sorted({n for _, bad, _ in done.values() for n in captions.doubtful(bad)})}
     if names:
         card = captions.with_names(card, people)
-    gateway, ask = Gateway(settings, conn, providers), lambda fault=None: captions.request(kind, card, image, fault, p["prompt"], names)
+    gateway, ask = Gateway(settings, conn, providers, job.work), lambda fault=None: captions.request(kind, card, image, fault, p["prompt"], names)
     variant, old = f"{p['model']}:{p['voice']}", None
     if p.get("check"):
         old = conn.execute("SELECT answer, better FROM almanac.caption_text WHERE caption_id=%s AND variant=%s AND prompt=%s AND names <= %s AND signs <= %s",
@@ -248,7 +248,7 @@ def handle(conn, settings, providers, queue: Queue, job: Job) -> None:
         elif job.kind == "stack":
             do_stack(conn, settings, job.payload)
         elif job.kind == "score":
-            score.do(conn, settings, Gateway(settings, conn, providers), queue, job, LEASE)
+            score.do(conn, settings, Gateway(settings, conn, providers, job.work), queue, job, LEASE)
         else:
             {"detect": do_detect, "caption": do_caption, "weigh": do_weigh}[job.kind](conn, settings, providers, queue, job)
         queue.complete(job)
@@ -290,10 +290,21 @@ def run(settings: Settings, dsn: str, providers, workers: int = 12, once: bool =
                 if once:
                     raise
                 time.sleep(5)
+
+    def beat():  # the page shows whether anybody works, and with which keys: their names, never the keys
+        while not stop.is_set():
+            try:
+                with psycopg.connect(dsn, autocommit=True) as conn:
+                    while not stop.is_set():
+                        work.alive(conn, "worker", {"providers": sorted(providers), "workers": workers, "albums": sorted(immich_people())})
+                        stop.wait(10)
+            except psycopg.Error:
+                stop.wait(5)
     # Albums one at a time: they must not wait behind hundreds of detections, nor race each other.
     threads = [threading.Thread(target=loop, args=(["publish", "stack"],))]
     threads += [threading.Thread(target=loop, args=(["detect", "caption", "weigh", "score"],)) for _ in range(workers)]
+    threads.append(threading.Thread(target=beat, daemon=True))
     for t in threads:
         t.start()
-    for t in threads:
+    for t in threads[:-1]:
         t.join()

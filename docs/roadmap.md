@@ -13,7 +13,7 @@ Each phase is implemented from the specs named. Scope is 2022 onward until Phase
 | 6. Print and frame | Original checks, selection | print-and-frame | a print set of about 100 approved |
 | 6b. Creations | Trip and people albums, photo books, yearbooks, calendars; draft, edit, export (R2). Needs the web UI | requirements | one trip book and one calendar approved and printed |
 | 7. History correction | Detect, propose, confirm, write. Move earlier if digitized sets are large | history-correction | proposals match a hand-dated sample |
-| 8. Production | Rust workers, Node web UI (activity editor, creation permissions), watch new uploads, packaging | architecture | matches fixtures; clean install |
+| 8. Production (the admin console is built in the prototype: see [console](console.md)) | Rust workers, Node web UI (activity editor, creation permissions), watch new uploads, packaging | architecture | matches fixtures; clean install |
 
 Videos join moments by time and place from Phase 3; video analysis comes after Phase 6.
 

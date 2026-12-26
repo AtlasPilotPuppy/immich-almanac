@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import secrets
 import subprocess
@@ -19,12 +20,13 @@ from uuid import UUID
 
 import psycopg
 
-from almanac import captions, choose, compose, costs, graph, instance, profile, tags, taxonomy, worth
+from almanac import captions, choose, compose, costs, graph, instance, profile, tags, taxonomy, work, worth
 from almanac.jobs import Queue
 from almanac.ledger import Ledger
 from almanac.pipeline import Pipeline
 from almanac.quality import DIMENSIONS, FEELING, KINDS, QUESTIONS, SCALE, ask, score
 from almanac.source.paths import map_path
+from almanac.web.admin import Admin
 
 PAGE = Path(__file__).with_name("page.html")
 VERSION = 1
@@ -377,6 +379,7 @@ class Site:
                 raise ValueError("who gets the pictures has changed: please load the page again")
             can = self.pipe.viewable(self.user, list(allow))  # what could not be looked at cannot be allowed
             allow = {m: sha for m, sha in allow.items() if m in can}
+            self.pipe.work = work.sending(self.pipe.conn)  # a run that waits for this look takes them along
             return {"queued": self.pipe.look(self.may_send(), allow, refuse, by=self.user, told=told), **self.progress()}
         if path == "held":
             return self.pipe.held(self.user, self.may_send(), body.get("pile"), max(0, int(body.get("skip") or 0)))
@@ -420,8 +423,10 @@ class Site:
         raise KeyError(path)
 
 
-def serve(pipe: Pipeline, user: UUID, port: int = 8766, ready=print, build: list[str] | None = None) -> None:
-    site, token = Site(pipe, user, build), secrets.token_urlsafe(16)
+def serve(pipe: Pipeline, user: UUID, port: int = 8766, ready=print, build: list[str] | None = None, admin: Admin | None = None) -> None:
+    """admin: the pages for the whole server, on a connection of their own."""
+    site, token = Site(pipe, user, build), os.environ.get("ALMANAC_PAGE_SECRET") or secrets.token_urlsafe(16)
+    admin = admin or Admin(pipe, user)
     if site.health() is None:
         site.health(again=True)
 
@@ -439,9 +444,9 @@ def serve(pipe: Pipeline, user: UUID, port: int = 8766, ready=print, build: list
             ok = len(got) == 2 and secrets.compare_digest(got[0].encode(), token.encode())
             return got[1] if ok else None
 
-        def answer(self, make):
+        def answer(self, make, lock=None):
             try:
-                with site.lock:
+                with lock or site.lock:
                     self.reply(200, "application/json", json.dumps(make()).encode())
             except (ValueError, KeyError, TypeError, AttributeError) as e:
                 self.reply(400, data=str(e).encode())
@@ -454,6 +459,10 @@ def serve(pipe: Pipeline, user: UUID, port: int = 8766, ready=print, build: list
                 self.reply(200, "text/html; charset=utf-8", PAGE.read_bytes())
             elif path in ("state", "progress", "trips", "captions", "quality", "stacks"):
                 self.answer(getattr(site, path))
+            elif path == "admin.js":
+                self.reply(200, "text/javascript; charset=utf-8", PAGE.with_name("admin.js").read_bytes())
+            elif path in ("home", "people"):
+                self.answer(getattr(admin, path), admin.lock)
             elif path and path.endswith(".jpg"):
                 with site.lock:
                     data = site.picture(path)
@@ -463,6 +472,9 @@ def serve(pipe: Pipeline, user: UUID, port: int = 8766, ready=print, build: list
 
         def do_POST(self):
             size, path = int(self.headers.get("Content-Length") or 0), self.inside()
+            if path in ("run", "price", "spending"):
+                body = self.rfile.read(size)
+                return self.answer(lambda: admin.post(path, json.loads(body)), admin.lock)
             if path not in ("profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "score", "everyone", "costs", "keys") or not 0 < size < 400_000:
                 return self.reply(404)
             body = self.rfile.read(size)

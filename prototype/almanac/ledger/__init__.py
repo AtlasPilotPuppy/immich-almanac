@@ -7,7 +7,10 @@ from uuid import UUID
 import psycopg
 from psycopg.types.json import Jsonb
 
+from almanac.jobs import NotReady
+
 _BUDGET_LOCK = 0x616C6D62
+LIMIT = "the spending limit of this run is reached"
 
 
 class BudgetExceeded(RuntimeError):
@@ -75,16 +78,22 @@ class Ledger:
             "SELECT COALESCE(sum(cost_usd),0) FROM almanac.model_call").fetchone()[0])
 
     def reserve(self, budget: float, estimate: float, *, cache_key: str, tier: str, model: str,
-                owner_ids: list[UUID]) -> int:
-        """Book the worst-case cost before calling, so parallel workers cannot overshoot."""
+                owner_ids: list[UUID], work: int | None = None) -> int:
+        """Book the worst-case cost before calling, so parallel workers cannot overshoot. work: the run it belongs to, with a limit of its own."""
         with self.conn.transaction():
             self.conn.execute("SELECT pg_advisory_xact_lock(%s)", (_BUDGET_LOCK,))
             if self.spent() + estimate > budget:
                 raise BudgetExceeded(f"budget {budget:.2f} USD would be exceeded")
+            if work is not None:
+                state, left = self.conn.execute("SELECT state, limit_usd - (SELECT COALESCE(sum(cost_usd),0) FROM almanac.model_call WHERE work_id = w.id) FROM almanac.work w WHERE id=%s", (work,)).fetchone()
+                if state != "sending":
+                    raise NotReady("this run is not being sent now")
+                if left is not None and estimate > left:
+                    raise BudgetExceeded(LIMIT)
             return self.conn.execute(
-                "INSERT INTO almanac.model_call (cache_key, tier, model, owner_ids, status, cost_usd) "
-                "VALUES (%s,%s,%s,%s,'reserved',%s) RETURNING id",
-                (cache_key, tier, model, owner_ids, estimate)).fetchone()[0]
+                "INSERT INTO almanac.model_call (cache_key, tier, model, owner_ids, status, cost_usd, work_id) "
+                "VALUES (%s,%s,%s,%s,'reserved',%s,%s) RETURNING id",
+                (cache_key, tier, model, owner_ids, estimate, work)).fetchone()[0]
 
     def settle(self, call_id: int, status: str, cost: float | None = None, response: dict | None = None,
                input_tokens: int | None = None, output_tokens: int | None = None, cached: int = 0) -> None:

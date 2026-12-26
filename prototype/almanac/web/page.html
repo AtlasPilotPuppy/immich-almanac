@@ -5,7 +5,12 @@
 @media(prefers-color-scheme:dark){:root{--a:#3b82f6;--warn:#f59e0b;--no:#f87171;--ok:#4ade80}}
 *{box-sizing:border-box}[hidden]{display:none!important}
 body{font:16px/1.45 system-ui;margin:0 auto;padding:0 18px 90px;max-width:1240px}
-nav{position:sticky;top:0;background:Canvas;z-index:2;display:flex;gap:4px;padding:10px 0;border-bottom:1px solid var(--line);flex-wrap:wrap;align-items:center}
+header{position:sticky;top:0;background:Canvas;z-index:2;border-bottom:1px solid var(--line)}nav{display:flex;gap:4px;padding:10px 0;flex-wrap:wrap;align-items:center}#sub{padding:0 0 8px}#sub button{font-size:14px;padding:4px 10px}
+#say{position:fixed;inset:auto 18px 18px auto;margin:0;z-index:5;background:Canvas;border:1px solid currentColor;border-radius:8px;padding:10px 14px;max-width:min(420px,calc(100vw - 36px))}
+progress{width:100%;height:8px;border:0;border-radius:4px;overflow:hidden;background:var(--soft);appearance:none;accent-color:var(--a);display:block}progress::-webkit-progress-bar{background:var(--soft)}progress::-webkit-progress-value{background:var(--a);border-radius:4px}progress::-moz-progress-bar{background:var(--a)}
+.run{border:1px solid var(--line);border-radius:10px;padding:4px 18px 16px;margin:18px 0}.run h2{margin-top:14px}.run h2 span{font-weight:400}.step{margin:12px 0}.step .row{margin-bottom:5px}.end{margin-left:auto}.big{font-size:24px;font-variant-numeric:tabular-nums}
+.two,.plan{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:4px 48px}.two>*,.plan>*{min-width:0}.state{list-style:none;padding:0;margin:0}.state li{padding:9px 0;border-bottom:1px solid var(--line)}.state small{display:block;opacity:.72}
+th.l,td.l{text-align:left}.wrap{white-space:normal;display:block}.wrap small{display:block;opacity:.72}input[type=number]{width:7em}.chips button{min-height:32px}
 nav b{margin-right:12px;font-size:18px}nav .muted{margin-left:auto}
 h1{font-size:24px;margin:22px 0 4px}h2{font-size:17px;margin:26px 0 8px}h3{font-size:15px;margin:14px 0 6px}p{margin:6px 0;max-width:75ch}
 button,input,select,textarea{font:inherit;max-width:100%;color:inherit;border:1px solid var(--line);border-radius:8px;background:transparent;padding:7px 12px}
@@ -37,13 +42,15 @@ article input,article textarea{width:100%}article input{font-weight:600}article 
 .shot.open{grid-column:1/-1;border:1px solid var(--line);border-radius:8px;padding:10px}.shot.open>button{max-width:260px}.edit{margin-top:8px}.edit .row{margin-top:6px}@media(max-width:800px){.tagrow{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:800px){.pair{grid-template-columns:minmax(0,1fr)}.stay{position:static}.pair .stay .judge img{max-height:52vh}}
 </style>
-<nav><b>Almanac</b><button data-to="check">Library check</button><button data-to="you">About you</button><button data-to="held">Held back</button><button data-to="look">Quick look</button><button data-to="tags">Tags</button><button data-to="quality">Photo quality</button><button data-to="trips">Trips</button><button data-to="captions">Captions</button><button data-to="everyone">Everybody</button><span class="muted" id="who"></span></nav>
+<header><nav aria-label="Pages"><b>Almanac</b><button data-to="home">Overview</button><button data-to="runs">Runs</button><button data-to="trips">Trips</button><button data-to="captions">Captions</button><button data-to="look">Review</button><button data-to="people">People</button><button data-to="everyone">Settings</button><span class="muted" id="who"></span></nav><nav id="sub" aria-label="Pages of this part" hidden></nav></header><p id="say" role="status" hidden></p>
 <main id="main"><p>Loading…</p></main>
+<script src="admin.js"></script>
 <script>
 const $=q=>document.querySelector(q),el=(t,p={},...c)=>{const e=document.createElement(t);for(const[k,v]of Object.entries(p))k.startsWith('aria-')||k==='for'?e.setAttribute(k,v):e[k]=v;e.append(...c.filter(x=>x!==null&&x!==undefined&&x!==false));return e};
 let S,tab,draft,hold=new Set(),only='open',timer;
 const pct=x=>x===null?'–':Math.round(x*100)+'%',num=x=>x.toLocaleString(),usd=x=>'$'+x.toFixed(2),p=(t,c)=>el('p',{className:c||''},t),plural=(n,w)=>`${num(n)} ${w}${n===1?'':'s'}`;
-const post=async(path,body={})=>{let r;try{r=await fetch(path,{method:'POST',body:JSON.stringify(body)})}catch{alert('Not saved: this page has lost its connection. Is it still running?');return null}if(!r.ok){alert('Not saved: '+(await r.text()||'please try again.'));return null}return r.json()};
+const post=async(path,body={})=>{let r;try{r=await fetch(path,{method:'POST',body:JSON.stringify(body)})}catch{say('Not saved: this page has lost its connection. Is it still running?',true);return null}if(!r.ok){say('Not saved: '+((await r.text()).replace(/^'|'$/g,'')||'please try again')+'.',true);return null}return r.json()};
+let saying;const say=(t,bad)=>{const s=$('#say');s.textContent=t;s.className=bad?'bad':'good';s.hidden=false;clearTimeout(saying);saying=setTimeout(()=>{s.hidden=true},bad?12000:4000)};
 const shade=(x,low,mid)=>x===null?'':x<low?'bad':x<mid?'warn':'';
 const pool=()=>S.groups.find(g=>g.source==='partners');
 
@@ -339,9 +346,10 @@ function tags(){const out=[el('h1',{},'Tags')],trips=S.trips.filter(t=>t.status!
   out.push(p(`${plural(T.found,'occasion')}${T.found?`, ${T.skip+1} to ${T.skip+T.sets.length} shown`:''}. The models disagree on ${T.unsure} of ${T.all}. “2/3” means two of three models saw it.`+(T.change?' Click a photo to change its quality tags.':' Only those who share a library with its owner can change these tags.'),'muted'));
   for(const s of T.sets)out.push(el('section',{className:'tagset'},el('h2',{},s.at+(s.towns[0]?' · '+s.towns[0]:'')+' · '+S.names[s.owner]),tagSet(s),el('div',{className:'shots'},...s.photos.map(f=>tagPhoto(f,s.change)))));
   out.push(el('div',{className:'row',style:'margin-top:20px'},el('button',{disabled:!T.skip,onclick:()=>tagsOf(Math.max(0,T.skip-T.page))},'Back'),el('button',{disabled:T.skip+T.page>=T.found,onclick:()=>tagsOf(T.skip+T.page)},'Next')));return out}
-const pages={check,you,held,look,tags,quality,trips,captions,everyone};
+const pages={home,runs,people,check,you,held,look,tags,quality,trips,captions,everyone},light=new Set(['home','runs','people']);
+const PARTS={look:{look:'Quick look',held:'Held back',tags:'Tags',quality:'Photo quality'},everyone:{everyone:'Everybody',you:'About you',check:'Library check'}},part=t=>Object.keys(PARTS).find(k=>t in PARTS[k])||t;
 const cents=x=>x<.01?'$'+x.toFixed(5).replace(/0+$/,''):usd(x);let bill,E;
-function everyone(){E??=structuredClone(S.everyone);const out=[el('h1',{},'Defaults for everybody on this server'),p('What a person chose in About you stands over these. A no to the cloud always holds.','muted')];
+function everyone(){E??=structuredClone(S.everyone);const out=[el('h1',{},'Settings for everybody on this server'),...spending(),el('h2',{},'Defaults'),p('What a person chose in About you stands over these. A no to the cloud always holds.','muted')];
   const tick=(on,title,about,set)=>el('label',{className:'pick'},el('input',{type:'checkbox',checked:on,onchange:e=>set(e.target.checked)}),el('span',{},title,el('small',{},about)));
   const pick=(k,say)=>el('select',{ariaLabel:k==='least'?'How many together':'Longest wait',onchange:e=>{E[k]=JSON.parse(e.target.value)}},...S.everyone.choices[k].map(n=>el('option',{value:JSON.stringify(n),selected:n===E[k]},say(n))));
   const every=el('select',{ariaLabel:'How often',onchange:e=>{E.every_hours=+e.target.value}},...S.everyone.choices.hours.map(h=>el('option',{value:h,selected:h===E.every_hours},`Every ${h} hours`)));
@@ -362,13 +370,19 @@ function everyone(){E??=structuredClone(S.everyone);const out=[el('h1',{},'Defau
     p(`Spent so far: ${usd(bill.spent)} of ${usd(bill.budget)}. Nothing is sent once the budget is reached.`),
     el('details',{},el('summary',{},'What was paid, by task and model'),el('div',{className:'scroll'},el('table',{},el('tbody',{},...bill.ledger.map(r=>el('tr',{},el('td',{},r.tier),cell(r.model),el('td',{},num(r.calls)),el('td',{},'$'+r.usd.toFixed(3)))))))));
   return out}
-function show(){for(const b of document.querySelectorAll('nav button'))b.dataset.to===tab?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current');$('#who').textContent=S.names[S.user];const n=unasked(S.profile).length;$('nav button[data-to=you]').textContent='About you'+(n?` (${n} to answer)`:'');const was=document.activeElement?.closest('#main button'),name=was&&(was.ariaLabel||was.textContent);$('#main').replaceChildren(...pages[tab]().filter(Boolean));if(name)[...document.querySelectorAll('#main button')].find(b=>(b.ariaLabel||b.textContent)===name)?.focus({preventScroll:true})}
+function show(){const on=part(tab),sub=PARTS[on],n=S?unasked(S.profile).length:0;for(const b of document.querySelectorAll('header nav:first-child button'))b.dataset.to===on?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current');
+  $('#sub').hidden=!sub;$('#sub').replaceChildren(...Object.entries(sub||{}).map(([k,name])=>{const b=el('button',{onclick:()=>go(k)},name+(k==='you'&&n?` (${n} to answer)`:''));if(k===tab)b.setAttribute('aria-current','page');return b}));
+  $('#who').textContent=S?S.names[S.user]:'';if(!S&&!light.has(tab)||!H0){$('#main').replaceChildren(p('Loading…'));return}const was=document.activeElement?.closest('#main button'),name=was&&(was.ariaLabel||was.textContent);$('#main').replaceChildren(...pages[tab]().filter(Boolean));if(name)[...document.querySelectorAll('#main button')].find(b=>(b.ariaLabel||b.textContent)===name)?.focus({preventScroll:true})}
 function go(t){tab=t;location.hash=t;show();scrollTo(0,0)}
+const busy=()=>{const a=document.activeElement;return!!(a&&['INPUT','TEXTAREA','SELECT'].includes(a.tagName)&&a.closest('#main'))};
+async function pulse(){try{const was=JSON.stringify(H0);await refresh();if((tab==='home'||tab==='runs'&&open_())&&JSON.stringify(H0)!==was&&!busy()){const y=scrollY;show();scrollTo(0,y)}const now=open_()?.state;if(pulse.was==='sending'&&now!=='sending'){crowd=null;C=null;await load();if(!busy()&&!edited())show()}pulse.was=now}catch{}setTimeout(pulse,document.hidden?20000:4000)}
 async function load(){const r=await fetch('state');if(!r.ok)throw 0;S=await r.json();draft=structuredClone(S.profile)}
 async function poll(){clearTimeout(timer);const g=S.progress,building=g.build==='running',before=building||(g.score.queued||0)+(g.score.running||0)+(g.detect.queued||0)+(g.detect.running||0)+(g.publish.queued||0)+(g.publish.running||0);
   if(before)try{S.progress=await(await fetch('progress')).json();if(building&&S.progress.build!=='running'){const u=draft;await load();draft=u;H=null;if(tab!=='you'&&!edited())show()}const f=document.activeElement;if(!(f&&['INPUT','TEXTAREA'].includes(f.tagName))&&(tab==='look'||tab==='trips')){const y=scrollY;if(tab==='trips'){const n=await(await fetch('trips')).json();const same=JSON.stringify(n.map(t=>[t.id,t.status,t.looked_at]))===JSON.stringify(S.trips.map(t=>[t.id,t.status,t.looked_at]));if(!same&&!edited()){S.trips=n;show();scrollTo(0,y)}}else if(!S.sets.some(s=>!s.allowed)){show();scrollTo(0,y)}}}catch{}
   timer=setTimeout(poll,5000)}
 const edited=()=>[...document.querySelectorAll('article input,article textarea')].some(x=>x.value!==x.defaultValue&&!S.trips.some(t=>t.title===x.value||t.description===x.value));
-for(const b of document.querySelectorAll('nav button'))b.onclick=()=>go(b.dataset.to);
-load().then(()=>{if(S.version!==1){document.body.textContent='This page was updated. Please start it again.';return}const h=location.hash.slice(1);go(pages[h]?h:S.profile.done?(S.sets.some(s=>!s.allowed)?'look':'trips'):'check');poll()}).catch(()=>$('#main').textContent='Could not load. Is the page still running?');
+for(const b of document.querySelectorAll('header nav:first-child button'))b.onclick=()=>go(b.dataset.to);
+addEventListener('hashchange',()=>{const h=location.hash.slice(1);if(pages[h]&&h!==tab)go(h)});
+const lost=()=>$('#main').replaceChildren(p('Could not load. Is the page still running?','bad'));
+refresh().then(()=>{const h=location.hash.slice(1);go(pages[h]?h:'home');setTimeout(pulse,4000);return load().then(()=>{if(S.version!==1){document.body.textContent='This page was updated. Please start it again.';return}if(!busy())show();poll()})}).catch(lost);
 </script></html>

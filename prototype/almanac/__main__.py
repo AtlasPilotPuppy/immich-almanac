@@ -85,14 +85,14 @@ def main(argv=None) -> None:
             else:
                 print("photos and bursts to judge:", ask.prepare(pipe, user))
         elif a.command == "build":
-            from almanac.quality import score
             for g in pipe.groups_of(user):
                 print(g.source, "+".join(names[m] for m in g.members), pipe.build(g, a.sets, report=print), flush=True)
-            print("photos to score:", score.gather(pipe, pipe.pool_members(user)), flush=True)
             print("no longer in a trip, not to be sent:", pipe.withdraw_unlisted(user), flush=True)
         else:
             from almanac.web import serve
-            serve(pipe, user, a.port, build=[sys.executable, "-m", "almanac", "--config", a.config, "build", "--user", str(user)])
+            from almanac.web.admin import Admin
+            other = Pipeline(settings, ImmichDB(env_secret("IMMICH_DSN")), psycopg.connect(dsn, autocommit=True))
+            serve(pipe, user, a.port, admin=Admin(other, user, settings.date_floor), build=[sys.executable, "-m", "almanac", "--config", a.config, "build", "--user", str(user)])
 
 
 if __name__ == "__main__":

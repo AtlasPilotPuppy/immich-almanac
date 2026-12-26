@@ -8,7 +8,7 @@ from almanac.pipeline import ENOUGH
 from almanac.quality import score
 
 
-def _each(pipe, kind: str, model: str) -> float:
+def each(pipe, kind: str, model: str) -> float:
     """About what a caption of this kind costs with this model at today's price, the check by the judge included."""
     s = pipe.settings
     said, wrote = pipe.conn.execute("SELECT avg(input_tokens), avg(output_tokens) FROM almanac.model_call WHERE tier=%s AND model=%s AND status='ok' AND cost_usd > 0", (kind, s.models[model].id)).fetchone()
@@ -43,14 +43,14 @@ def table(pipe) -> dict:
     w = s.writers
     if w.get("occasion"):
         plain = w["occasion"][0]
-        rows.append({"step": "Caption the occasions", "by": plain, "sends": "the same sheet, with facts", "n": sets, "of": "captions", "each": _each(pipe, "occasion", plain)})
+        rows.append({"step": "Caption the occasions", "by": plain, "sends": "the same sheet, with facts", "n": sets, "of": "captions", "each": each(pipe, "occasion", plain)})
         for kind, name, sends in (("photo", "Caption key pictures", "one small copy, 512 pixels, with facts"), ("album", "Write album texts", "text only")):
             if not w.get(kind):
                 continue
             count = lambda some: sum((n if kind == "photo" else parts) for n, parts in some)
             for some, model, which in ((great, w[kind][0], "special trips"), (small, plain, "other trips")):
                 if some:
-                    rows.append({"step": f"{name}, {which}", "by": model, "sends": sends, "n": count(some), "of": "pictures" if kind == "photo" else "texts", "each": _each(pipe, kind, model)})
+                    rows.append({"step": f"{name}, {which}", "by": model, "sends": sends, "n": count(some), "of": "pictures" if kind == "photo" else "texts", "each": each(pipe, kind, model)})
     for r in rows:
         r["usd"] = r["n"] * r["each"]
         r["per_million_sent"], r["per_million_images"] = r["each"] * 1e6, r["usd"] / images * 1e6 if images else 0.0

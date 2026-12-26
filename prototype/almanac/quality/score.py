@@ -115,7 +115,7 @@ def lay_out(pipe, user: UUID, photos: list[tuple[UUID, UUID]], told: list[str], 
     craft = ask.technical(pipe, said, {i: p.kind for i, p in known.items()})
     same = {i: s for o in set(owner.values()) for s in pipe.library(o).shots() for i in s}
     barred = _stopped(conn, None if standing else user)
-    folder, queue, n = settings.data_dir / "score", Queue(conn), 0
+    folder, queue, n = settings.data_dir / "score", Queue(conn, pipe.work), 0
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     def small(path):
@@ -168,29 +168,26 @@ def least(settings) -> int:
     return max(25, round(once / 0.1 / max(1e-12, m.cost(*TOKENS) - m.cost(fixed, 0) + m.cost(fixed, 0, cached=fixed))))
 
 
-def gather(pipe, owners) -> int:
-    """After every build: send the new photos of all these people together, once there are enough, or once they have waited long enough."""
+def enough(pipe, owners, trips: list[str] | None = None) -> bool:
+    """Whether the new photos of all these people together are worth a run by itself: there are enough, or they have waited long enough."""
     conn, them = pipe.conn, [o for o in owners if standing(pipe.settings, profile.load(pipe.conn, o))]
-    n = sum(len(waiting(pipe, o, owners={o})) for o in them)
+    n = sum(len(waiting(pipe, o, trips, owners={o})) for o in them)
     if not n:
         conn.execute("DELETE FROM almanac.gathering WHERE kind='score'")
-        return 0
+        return False
     since = conn.execute("INSERT INTO almanac.gathering (kind) VALUES ('score') ON CONFLICT (kind) DO UPDATE SET kind=excluded.kind RETURNING since < now() - %s * interval '1 day'", (pipe.settings.longest,)).fetchone()[0]
-    if n < least(pipe.settings) and not since:
-        return 0
-    conn.execute("DELETE FROM almanac.gathering WHERE kind='score'")
-    return sum(update(pipe, o) for o in them)
+    return n >= least(pipe.settings) or since
 
 
-def update(pipe, owner: UUID) -> int:
-    """This person's own new trip photos, if they, or an admin for everybody, said so once for all. As many as the budget still allows."""
+def update(pipe, owner: UUID, trips: list[str] | None = None) -> int:
+    """This person's own new trip photos (of these trips), if they, or an admin for everybody, said so once for all. As many as the budget still allows."""
     p = profile.load(pipe.conn, owner)
     if not standing(pipe.settings, p):
         return 0
     from almanac.ledger import Ledger
     queued = pipe.conn.execute("SELECT count(*) FROM almanac.photo_score WHERE draft IS NULL AND stopped_by IS NULL").fetchone()[0]
     room = int(max(0.0, pipe.settings.budget_usd - Ledger(pipe.conn).spent()) / max(1e-9, usd(pipe.settings))) - queued
-    return lay_out(pipe, owner, waiting(pipe, owner, owners={owner})[:max(0, room)], chosen(pipe.settings, p)["to"], chosen(pipe.settings, p)["what"], standing=True)
+    return lay_out(pipe, owner, waiting(pipe, owner, trips, owners={owner})[:max(0, room)], chosen(pipe.settings, p)["to"], chosen(pipe.settings, p)["what"], standing=True)
 
 
 def chosen(settings, p) -> dict | None:

@@ -28,6 +28,7 @@ Implemented in `contracts/migrations`:
 | `0026_instance` | defaults for everybody, set by an admin on the page; tokens the provider still knew |
 | `0027_batches` | since when new photos wait for enough others |
 | `0028_keys` | how many key pictures a person wants for a trip |
+| `0029_work` | runs an admin starts, with their limit and how far they are; which jobs and calls belong to one; signs of life of runner and worker |
 | `0017_stacks_first` | the frame that stands for a picture taken several times; the photos on each contact sheet, also with each answer |
 | `0018_graph` | a person's knowledge graph: `node`, `edge`, and `graph_moment` with the stamp of what each occasion's links were made from |
 | `0019_photo_mark` | what a person said about one photo: kind, sharpness, subject, light, whether to keep it, and which frame stands for a picture |

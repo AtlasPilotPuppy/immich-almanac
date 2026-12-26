@@ -3,6 +3,7 @@ themselves stands over them, and a person's no to the cloud always holds."""
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import date
 from uuid import UUID
 
 import psycopg
@@ -23,8 +24,10 @@ def over(settings: Settings, conn: psycopg.Connection) -> Settings:
     now = said(conn)
     if not now:
         return settings
-    return replace(settings, consent_mode=ConsentMode.OPT_OUT if now["cloud"] else ConsentMode.OPT_IN, every_hours=now["every_hours"],
-                   everybody=now["everybody"], score_all=now["score"],
+    since = date.fromisoformat(now["since"]) if now.get("since") else settings.date_floor
+    if "cloud" in now:
+        settings = replace(settings, consent_mode=ConsentMode.OPT_OUT if now["cloud"] else ConsentMode.OPT_IN, every_hours=now["every_hours"], everybody=now["everybody"], score_all=now["score"])
+    return replace(settings, date_floor=min(settings.date_floor, since), budget_usd=now.get("budget", settings.budget_usd), auto=now.get("auto"),
                    least=now.get("least"), longest=now.get("longest", settings.longest), keys=now.get("keys", settings.keys))
 
 
@@ -41,4 +44,22 @@ def save(conn: psycopg.Connection, settings: Settings, by: UUID, body: dict, may
     if score is not None and not (isinstance(score, dict) and set(score) == {"to", "what"} and may_score(score["to"], score["what"])):
         raise ValueError("who gets the pictures, or what is sent with them, has changed: please load the page again")
     data = {"cloud": body["cloud"], "every_hours": body["every_hours"], "everybody": body["everybody"], "score": score, "least": body.get("least"), "longest": body.get("longest", 14), "keys": body.get("keys", 1)}
-    conn.execute("INSERT INTO almanac.instance (said, by) VALUES (%s,%s) ON CONFLICT (one) DO UPDATE SET said=excluded.said, by=excluded.by, at=now()", (Jsonb(data), by))
+    put(conn, by, **data)
+
+
+def put(conn: psycopg.Connection, by: UUID | None, **some) -> None:
+    """Change only these."""
+    conn.execute("INSERT INTO almanac.instance AS i (said, by) VALUES (%s,%s) ON CONFLICT (one) DO UPDATE SET said = i.said || excluded.said, by=excluded.by, at=now()", (Jsonb(some), by))
+
+
+def spending(conn: psycopg.Connection, settings: Settings, by: UUID, body: dict, to: list[str]) -> None:
+    """The budget for everything together, and whether new photos are worked on without asking: {"budget", "auto": None or {"usd", "to", "unseen", "since"}}."""
+    fine = lambda x: type(x) in (int, float) and 0 <= x < 100000
+    auto = body.get("auto")
+    if not fine(body.get("budget")):
+        raise ValueError("the budget is an amount in USD")
+    if auto is not None:
+        if set(auto) != {"usd", "to", "unseen", "since"} or not fine(auto["usd"]) or type(auto["unseen"]) is not bool or sorted(auto["to"]) != sorted(to):
+            raise ValueError("who gets the pictures, or a choice, has changed: please load the page again")
+        date.fromisoformat(auto["since"])
+    put(conn, by, budget=float(body["budget"]), auto=auto)

@@ -83,18 +83,11 @@ meet only in the database, they can move one at a time.
 CPU inference only by default. Heavy runs take a CPU cap and low priority so Immich stays
 responsive.
 
-## By itself
+## Runs, and by itself
 
-`python -m almanac watch` keeps everything up to date, `python -m almanac work` holds the keys. Together they are the whole pipeline:
-
-1. **Look** (every 6, 12 or 24 hours, chosen on the page): did photos, faces, names or shares in Immich change for anybody who is set up, or for
-   everybody if an admin said so? If not, nothing runs.
-2. **Build** what changed, free: moments, stacks, trips, days, and the knowledge graph for whoever ticked it.
-3. **Score** new trip photos, one of each view, of people who said so in "About you", or of all who did not say no if an admin switched it on. It waits
-   until enough have come together. Each photo is asked about once, so a round costs only what is new, and never more than the budget: [costs](costs.md). For a trip that is there already: a button on the Trips page, with the number and the price.
-4. **Choose** albums and prints again once scores are in. A person's own choices stand.
-5. **Propose.** An album is made only after a person's yes.
-
-While photos wait, `watch` or the open page looks every minute whether they are still shared, not held back, and the yes still holds; the worker sends
-nothing without such a look in the last ten minutes. Contact sheets (labels, captions) still need a quick look by a person. Not built yet: memories and
-recaps, see [highlights](pipeline/highlights-and-recaps.md).
+`python -m almanac watch` is the runner and `python -m almanac work` the worker that holds the keys. They do what an admin starts on the page: a
+[run](console.md) with a period, people, steps and a limit in USD. If an admin switches it on, the runner also looks for changes in Immich every 12
+hours (6 or 24 by choice), builds what changed, which is free, and starts a run of its own once enough new photos have come together, within a
+limit for a month. Between two steps it checks again that what waits is still shared and not held back, and chooses albums anew when scores are
+in. What an admin sets for everybody stands over the settings file, and what a person chose for themselves over that; a no to the cloud always
+holds. Albums stay proposals until a person makes them.

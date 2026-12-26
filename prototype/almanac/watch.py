@@ -1,15 +1,16 @@
-"""The pipeline by itself: look for changes in Immich, build what changed, pass new photos on to the worker, and choose again when their
-scores are in. Everything that costs money needs a yes given before, in "About you" or on the page, and stays within the budget.
-Albums are proposals until a person makes them."""
+"""The runner. It does what an admin asked for on the page (almanac.work), and, if they switched that on, looks for changes in Immich by
+itself and works on what is new. Nothing that costs money begins without one of the two. Albums are proposals until a person makes them."""
 from __future__ import annotations
 
+import signal
+import threading
 import time
 
-from almanac import instance, profile
+from almanac import instance, profile, work
 from almanac.pipeline import Pipeline
 from almanac.quality import score
 
-LOOK = 60  # seconds between looks at what waits for the worker, and at new scores
+LOOK, STEP = 60, 3  # seconds between looks at what waits for the worker and at new scores; and at what the page asks for
 
 
 def people(pipe) -> list:
@@ -17,23 +18,28 @@ def people(pipe) -> list:
     return [u for u in pipe.db.user_names() if pipe.settings.everybody or profile.load(pipe.conn, u).done]
 
 
-def build(pipe, report=print) -> int:
-    """Bring the trips of everybody up to date whose photos, or those they share, changed since. Free, apart from what somebody said yes to."""
+def build(pipe, report=print, who=None, since=None, step=lambda n, of, name: True) -> int | None:
+    """Bring the trips of these people up to date (default: of everybody) if photos of theirs, or of those they share with, changed since,
+    or if they were not sorted that far back yet. Free, and nothing leaves the server. step: told before each group; False ends it (None)."""
     due, state = {}, {}
-    for u in people(pipe):
-        state[u] = pipe.db.state(sorted({u, *(o for g in pipe.groups_of(u) for o in g.contributors)}), pipe.settings.date_floor)
-        row = pipe.conn.execute("SELECT state FROM almanac.watched WHERE user_id=%s", (u,)).fetchone()
-        if not row or row[0] != state[u]:
-            due |= {(g.source, g.members, g.pool): g for g in pipe.groups_of(u)}
-        else:
-            state.pop(u)
-    for g in due.values():
+    since = min(since or pipe.settings.date_floor, pipe.settings.date_floor)
+    for u in people(pipe) if who is None else who:
+        ours = pipe.groups_of(u)
+        now = pipe.db.state(sorted({u, *(o for g in ours for o in g.contributors)}), pipe.settings.date_floor)
+        row = pipe.conn.execute("SELECT state, since FROM almanac.watched WHERE user_id=%s", (u,)).fetchone()
+        if not row or row[0] != now or who is not None and (row[1] is None or row[1] > since):
+            state[u] = (now, [(g.source, g.members, g.pool) for g in ours])
+            due |= {(g.source, g.members, g.pool): g for g in ours}
+    names, left = pipe.db.user_names(), dict.fromkeys(due)
+    for n, (key, g) in enumerate(due.items()):
+        if not step(n, len(due), " and ".join(names.get(m, "?") for m in g.members) if g.source != "album" else "a shared album"):
+            return None
         report(g.source, len(g.members), pipe.build(g, 0))
-    if new := score.gather(pipe, people(pipe)):
-        report("photos to score:", new)
-    for u, now in state.items():
-        pipe.withdraw_unlisted(u)
-        pipe.conn.execute("INSERT INTO almanac.watched (user_id, state) VALUES (%s,%s) ON CONFLICT (user_id) DO UPDATE SET state=excluded.state, at=now()", (u, now))
+        left.pop(key)
+        for u in [u for u, (_, keys) in state.items() if not left.keys() & set(keys)]:  # a run that is broken off goes on from here
+            now, _ = state.pop(u)
+            pipe.withdraw_unlisted(u)
+            pipe.conn.execute("INSERT INTO almanac.watched (user_id, state, since) VALUES (%s,%s,%s) ON CONFLICT (user_id) DO UPDATE SET state=excluded.state, since=excluded.since, at=now()", (u, now, pipe.settings.date_floor))
     return len(due)
 
 
@@ -46,12 +52,23 @@ def look(pipe) -> None:
 
 def run(settings, db, conn, every: int | None = None, once: bool = False) -> None:
     """every: seconds between two looks for changes; None: as an admin chose on the page, 12 hours if nobody did."""
-    while True:
-        pipe, began = Pipeline(settings, db, conn), time.monotonic()  # a new one each time: it remembers libraries
-        build(pipe)
-        look(pipe)
-        while not once and time.monotonic() - began < (every or instance.over(settings, conn).every_hours * 3600):
-            time.sleep(LOOK)
+    stop, built, looked = threading.Event(), None, 0.0
+    if threading.current_thread() is threading.main_thread():
+        for s in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(s, lambda *_: stop.set())
+    pipe = Pipeline(settings, db, conn)
+    while not stop.is_set():
+        work.alive(conn, "runner")
+        pipe.settings = instance.over(settings, conn)
+        busy = work.tick(pipe, print)
+        if pipe.settings.auto and not work.current(conn) and (built is None or time.monotonic() - built > (every or pipe.settings.every_hours * 3600)):
+            pipe, built = Pipeline(settings, db, conn), time.monotonic()  # a new one each time: it remembers libraries
+            build(pipe)
+            busy = work.by_itself(pipe, people(pipe)) is not None
+        if time.monotonic() - looked > LOOK:
             look(pipe)
-        if once:
+            looked = time.monotonic()
+        if once and not busy:
             return
+        if not busy:
+            stop.wait(STEP)

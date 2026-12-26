@@ -209,9 +209,16 @@ class ImmichDB:
             """SELECT a.id, e.iso, e."fNumber", e."exposureTime", e.latitude, e.longitude, a."fileCreatedAt", a."originalPath", e.state
             FROM public.asset a JOIN public.asset_exif e ON e."assetId" = a.id WHERE a.id = ANY(%s::uuid[])""", (ids,))}
 
-    def count(self, owner: UUID, since: date) -> int:
-        """Pictures since then, whatever they show."""
-        return self.conn.execute("SELECT count(*) FROM public.asset WHERE \"ownerId\"=%s AND type='IMAGE' AND \"deletedAt\" IS NULL AND \"localDateTime\" >= %s", (owner, since)).fetchone()[0]
+    def count(self, owner: UUID, since: date, until: date | None = None) -> int:
+        """Pictures from then on, and before the other day, whatever they show."""
+        return self.conn.execute("SELECT count(*) FROM public.asset WHERE \"ownerId\"=%s AND type='IMAGE' AND \"deletedAt\" IS NULL AND \"localDateTime\" >= %s AND (%s::date IS NULL OR \"localDateTime\" < %s)", (owner, since, until, until)).fetchone()[0]
+
+    def years(self) -> dict[UUID, dict[int, int]]:
+        """Pictures of each person and year."""
+        out: dict[UUID, dict[int, int]] = {}
+        for owner, year, n in self.conn.execute("SELECT \"ownerId\", extract(year FROM \"localDateTime\")::int, count(*) FROM public.asset WHERE type='IMAGE' AND \"deletedAt\" IS NULL GROUP BY 1, 2 ORDER BY 2"):
+            out.setdefault(owner, {})[year] = n
+        return out
 
     def state(self, owners: list[UUID], since: date) -> str:
         """Changes whenever a photo, face, name or share of these people does."""

@@ -72,8 +72,8 @@ def cache_key(model: ModelSpec, r: Request) -> str:
 
 
 class Gateway:
-    def __init__(self, settings: Settings, conn: psycopg.Connection, providers: Mapping[str, Provider]):
-        self.settings, self.conn, self.providers = settings, conn, providers
+    def __init__(self, settings: Settings, conn: psycopg.Connection, providers: Mapping[str, Provider], work: int | None = None):
+        self.settings, self.conn, self.providers, self.work = settings, conn, providers, work
         self.ledger = Ledger(conn)
 
     def _require_consent(self, owner_ids: list[UUID]) -> None:
@@ -100,7 +100,7 @@ class Gateway:
         estimate_in = (len(request.prompt) + len(request.about) + 2 * len(json.dumps(request.schema)) + 2 * len(json.dumps(request.questions))) // 3 \
             + model.tokens_per_image * len(request.images)
         call = self.ledger.reserve(self.settings.budget_usd, model.cost(estimate_in, request.max_tokens),
-                                   cache_key=key, tier=request.tier, model=model.id, owner_ids=owner_ids)
+                                   cache_key=key, tier=request.tier, model=model.id, owner_ids=owner_ids, work=self.work)
         try:
             reply = self.providers[model.provider].complete(model, request)
         except RequestRejected:
