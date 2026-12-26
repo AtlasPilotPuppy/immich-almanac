@@ -1,9 +1,12 @@
 """Sample a real library for the bake-off, with a person approving every moment before any upload.
 
     python -m benchkit.family vectors   # BENCH_DSN: copy Immich's CLIP vectors out of a restored dump
+    python -m benchkit.family traits    # BENCH_DSN: which photos look received or are screenshots
     python -m benchkit.family pick      # BENCH_ML_URL, BENCH_PATHS: choose moments, render small copies
     python -m benchkit.family review    # local page: label, or refuse, each moment
     python -m benchkit.family baseline  # after review: CLIP's answers, for comparison
+    python -m benchkit.family odd       # BENCH_DSN: list the strays in the chosen moments
+BENCH_FAMILY=family-large makes `pick-large`, `odd` and `review` use a second sample in its own folder.
 Runs on the host, never in the container that holds provider keys.
 """
 from __future__ import annotations
@@ -11,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 import secrets
 import sys
 import threading
@@ -23,7 +27,7 @@ import numpy as np
 from benchkit import DATA
 from benchkit.data import SEED, _even
 from benchkit.local import _predict, _save, _unit
-from benchkit.tasks import FAMILY, best_photos, facets, fingerprint, jpeg, screened, sheet, taxonomy, tiles
+from benchkit.tasks import FAMILY, SAMPLE, best_photos, facets, fingerprint, jpeg, own_names, screened, sheet, taxonomy, tiles
 
 LOCAL = DATA.parents[1] / "local"  # ids and paths stay here, outside the folder the key container sees
 SENSITIVE = ["a nude or partly undressed person", "a baby or child in the bath", "a person in underwear",
@@ -80,7 +84,41 @@ def _share(vecs, wanted, neutral):
     return p[:, :len(wanted)].sum(1) / p.sum(1)
 
 
-def pick(activities=90, at_random=40, best=30):
+def stray(name, camera, own):
+    """Why a photo probably does not belong to the occasion, or None. own: most photos there have a camera."""
+    if re.match(r"(?i)screen", name):
+        return "screenshot"
+    if not camera and own:
+        return "from WhatsApp" if re.search(r"-WA\d", name) else "no camera details, probably received or saved"
+    return None
+
+
+def traits():
+    import psycopg
+    folder = LOCAL / "family-vectors"
+    with psycopg.connect(os.environ["BENCH_DSN"]) as conn:
+        rows = dict((r[0], r[1:]) for r in conn.execute("""
+            select a.id::text, a."originalFileName", coalesce(e.make, '') <> ''
+            from asset a left join asset_exif e on e."assetId" = a.id where a.type = 'IMAGE'"""))
+    _write(folder / "traits.json", [rows.get(m[0], ("", False)) for m in json.loads((folder / "meta.json").read_text())])
+
+
+def without_strays(ids, known):
+    own = sum(known[i][1] for i in ids) > len(ids) / 2
+    return [i for i in ids if not stray(*known[i], own)] or ids
+
+
+def split(ids, when, vecs, gap=600, alike=0.65):
+    """Cut where a pause of `gap` seconds also changes the scene; see docs/pipeline/moments-and-trips.md."""
+    cuts = [(float(_unit(vecs[ids[:c]].mean(0)) @ _unit(vecs[ids[c:]].mean(0))), c)
+            for c in range(2, len(ids) - 1) if when[ids[c]] - when[ids[c - 1]] >= gap]
+    if not cuts or min(cuts)[0] >= alike:
+        return [ids]
+    c = min(cuts)[1]
+    return split(ids[:c], when, vecs, gap, alike) + split(ids[c:], when, vecs, gap, alike)
+
+
+def pick(activities=90, at_random=40, best=30, rounds=1, letter="f"):
     import httpx
     if any((FAMILY / f).exists() for f in ("labels.json", "screened.json", "tiles.json")):
         raise SystemExit("answers for an earlier sample exist: move eval/data/family and its results away first")
@@ -102,10 +140,18 @@ def pick(activities=90, at_random=40, best=30):
 
     owner, when = np.array([m[1] for m in meta]), np.array([m[2] for m in meta])
     starts = np.flatnonzero(np.r_[True, (owner[1:] != owner[:-1]) | (np.diff(when) > 1800)])
-    moments, unreadable = [], 0
-    for a, b in zip(starts, np.r_[starts[1:], len(meta)]):
-        ok = [i for i in range(a, b) if not held[i]]
-        if len(ok) < 6:
+    known_as = json.loads((folder / "traits.json").read_text())
+    moments, unreadable, used = [], 0, set()
+    for path in LOCAL.glob("family*-map.json"):  # never the same day twice, in any sample
+        if path.name != f"{SAMPLE}-map.json":
+            used |= {i for ids in json.loads(path.read_text()).values() for i in ids}
+    taken = {(m[1], int(m[2] // 86400)) for m in meta if m[0] in used}
+    sessions = (without_strays(list(range(a, b)), known_as) for a, b in zip(starts, np.r_[starts[1:], len(meta)]))
+    parts = [part for ids in sessions for part in split(ids, when, vecs)]
+    print(f"{len(starts)} sessions, {len(parts)} moments after splitting at scene changes")
+    for ids in parts:
+        ok = [i for i in ids if not held[i]]
+        if len(ok) < 6 or (owner[ok[0]], int(when[ok[0]] // 86400)) in taken:
             continue
         if not os.access(host(meta[ok[0]][3]), os.R_OK):
             unreadable += 1
@@ -125,7 +171,7 @@ def pick(activities=90, at_random=40, best=30):
         chosen[i] = why
         days.add(day)
         return True
-    for j in np.argsort(-probs.max(0)):  # activities this library most likely contains come first
+    for j in list(np.argsort(-probs.max(0))) * rounds:  # activities most likely to be here come first
         if len(chosen) < activities:
             any(take(int(i), "activity") for i in np.argsort(-probs[:, j]))
     order = rng.sample(range(len(moments)), len(moments))
@@ -141,7 +187,7 @@ def pick(activities=90, at_random=40, best=30):
         (FAMILY / sub).mkdir(parents=True, exist_ok=True)
     jobs, rows, private = [], [], {}
     for n, i in enumerate(picked):
-        ids, mid = moments[i][0], f"f{n:03}"
+        ids, mid = moments[i][0], f"{letter}{n:03}"
         sixteen = _even(ids, 16) if i in large else []
         photos = [f"{mid}_{k:02}" for k in range(len(sixteen))]
         jobs.append((mid, [host(meta[k][3]) for k in _even(ids, 12)],
@@ -161,7 +207,7 @@ def pick(activities=90, at_random=40, best=30):
     with ProcessPoolExecutor(8) as pool:
         fine = set(pool.map(_render, jobs)) - {None}
     (FAMILY / "moments.json").write_text(json.dumps([r for r in rows if r["id"] in fine]))
-    (LOCAL / "family-map.json").write_text(json.dumps(private))
+    (LOCAL / f"{SAMPLE}-map.json").write_text(json.dumps(private))
     print(f"{len(fine)} moments ready ({len(jobs) - len(fine)} failed to render), "
           f"{sum(bool(r['photos']) for r in rows if r['id'] in fine)} with a best-of-16 question")
 
@@ -266,9 +312,7 @@ def _write(path, obj):
 
 
 def own_keys():
-    store = FAMILY / "own.json"
-    own = json.loads(store.read_text()) if store.exists() else {}
-    return [f"{g}/{k}" for g, v in own.items() for k in ["", *v["activities"]]
+    return [f"{g}/{k}" for g, v in own_names().items() for k in ["", *v["activities"]]
             if k or g.startswith("own_")]
 
 
@@ -339,10 +383,8 @@ def baseline():
 
 def odd():
     """Mark photos that were probably received, not taken there: no camera details among photos that have them."""
-    import re
-
     import psycopg
-    every = json.loads((LOCAL / "family-map.json").read_text())
+    every = json.loads((LOCAL / f"{SAMPLE}-map.json").read_text())
     with psycopg.connect(os.environ["BENCH_DSN"]) as conn:
         rows = conn.execute("""
             select a.id::text, a."originalFileName", coalesce(e.make, '') <> ''
@@ -351,12 +393,8 @@ def odd():
     known, out = {r[0]: r[1:] for r in rows}, {}
 
     def strays(photos, own):
-        found = {}
-        for i, (name, camera) in enumerate(known.get(p, ("", False)) for p in photos):
-            if re.match(r"(?i)screen", name):
-                found[i] = "screenshot"
-            elif not camera and own:
-                found[i] = "from WhatsApp" if re.search(r"-WA\d", name) else "no camera details, probably received or saved"
+        why = ((i, stray(*known.get(p, ("", False)), own)) for i, p in enumerate(photos))
+        found = {i: reason for i, reason in why if reason}
         return found if len(found) < len(photos) else {}  # a set of only screenshots is about the screenshots
     for m, ids in every.items():
         own = sum(known.get(i, ("", False))[1] for i in ids) > len(ids) / 2
@@ -432,4 +470,5 @@ def clean(body, known):
 
 
 if __name__ == "__main__":
-    {"vectors": vectors, "pick": pick, "review": review, "baseline": baseline, "odd": odd}[sys.argv[1]]()
+    {"vectors": vectors, "pick": pick, "review": review, "baseline": baseline, "odd": odd, "traits": traits,
+     "pick-large": lambda: pick(activities=300, at_random=700, best=0, rounds=4, letter="g")}[sys.argv[1]]()

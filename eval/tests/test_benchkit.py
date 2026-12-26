@@ -2,6 +2,7 @@ import io
 import json
 
 import httpx
+import numpy as np
 import pytest
 from PIL import Image
 
@@ -281,3 +282,30 @@ def test_screening_allows_only_what_the_page_showed(monkeypatch, tmp_path):
     assert refused == {"c"} and set(allowed) == {"a"}  # b changed, c was held back, d was never named
     with pytest.raises(KeyError):
         family.screen({"hold": []}, set("abcd"))
+
+
+def test_own_names_carry_over_to_a_later_sample_only_once_allowed(monkeypatch, tmp_path):
+    monkeypatch.setattr(tasks, "DATA", tmp_path)
+    monkeypatch.setattr(tasks, "SAMPLE", "family-large")
+    monkeypatch.setattr(tasks, "FAMILY", tmp_path / "family-large")
+    (tmp_path / "family").mkdir()
+    (tmp_path / "family" / "own.json").write_text(json.dumps(
+        {"trail": {"name": "x", "activities": {"foraging": "foraging", "secret": "secret"}}}))
+    (tmp_path / "family" / "labels.json").write_text(json.dumps({
+        "event:a": {"send": True, "labels": ["trail/foraging"]}, "event:b": {"send": False, "labels": ["trail/secret"]}}))
+    assert "secret" in tasks.taxonomy()["trail"]["activities"]
+    sent = tasks.sendable()["trail"]["activities"]
+    assert "foraging" in sent and "secret" not in sent
+
+
+def test_moments_split_where_a_pause_changes_the_scene():
+    beads, plane = np.array([1.0, 0.1]), np.array([0.1, 1.0])
+    vecs = np.stack([beads / np.linalg.norm(beads)] * 4 + [plane / np.linalg.norm(plane)] * 4)
+    ids = list(range(8))
+    at = lambda pause: np.array([0, 10, 20, 30, 30 + pause, 40 + pause, 50 + pause, 60 + pause])
+    assert family.split(ids, at(780), vecs) == [ids[:4], ids[4:]]
+    assert family.split(ids, at(60), vecs) == [ids]  # no pause
+    assert family.split(ids, at(780), np.stack([vecs[0]] * 8)) == [ids]  # same scene
+    known = [("IMG_1.jpg", True)] * 3 + [("IMG-20220101-WA0001.jpg", False), ("Screenshot_1.png", False)]
+    assert family.without_strays([0, 1, 2, 3, 4], known) == [0, 1, 2]
+    assert family.without_strays([3, 4], known) == [3]

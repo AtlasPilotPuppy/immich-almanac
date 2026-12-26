@@ -4,6 +4,8 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
+import re
 import random
 import tomllib
 from dataclasses import dataclass, field
@@ -145,7 +147,32 @@ def quality():
 
 
 # --- The family's own photos. Only moments a person approved on the review page are ever returned.
-FAMILY = DATA / "family"
+SAMPLE = os.environ.get("BENCH_FAMILY", "family")  # which sample of the library; each has its own folder
+if not re.fullmatch(r"family[a-z0-9-]*", SAMPLE):
+    raise SystemExit("BENCH_FAMILY must start with 'family' and hold only a-z, 0-9 and -")
+FAMILY = DATA / SAMPLE
+
+
+def _folders():
+    """Names people added, and their approval, carry over from the first sample to later ones."""
+    return [FAMILY] if SAMPLE == "family" else [DATA / "family", FAMILY]
+
+
+def own_names():
+    """{group or "@facet": {"name", "activities": {id: text}}} that people added."""
+    out = {}
+    for path in (f / "own.json" for f in _folders()):
+        for g, v in (json.loads(path.read_text()) if path.exists() else {}).items():
+            out.setdefault(g, {"name": v.get("name"), "activities": {}})["activities"].update(v["activities"])
+    return out
+
+
+def allowed_answers():
+    """Answers about moments a person allowed to be sent. A name used in one may be sent too."""
+    for path in (f / "labels.json" for f in _folders()):
+        for key, label in (json.loads(path.read_text()) if path.exists() else {}).items():
+            if key.startswith("event:") and label.get("send") is True:
+                yield label
 
 
 def approved(stage):
@@ -163,8 +190,7 @@ def _family_photo(key):
 def taxonomy():
     """{group: {"name", "activities": {id: text}}}: the defaults plus whatever the family added."""
     groups = tomllib.loads((Path(__file__).resolve().parents[1] / "activities.toml").read_text())
-    own = FAMILY / "own.json"
-    for g, added in (json.loads(own.read_text()) if own.exists() else {}).items():
+    for g, added in own_names().items():
         if g.startswith("@"):  # an own option of a facet, see facets()
             continue
         groups.setdefault(g, {"name": added["name"], "activities": {}})["activities"].update(added["activities"])
@@ -174,8 +200,8 @@ def taxonomy():
 def facets(for_provider=False):
     """{facet: {"name", "ask", "min", "options"}} with own options, which providers see only once approved."""
     out = tomllib.loads((Path(__file__).resolve().parents[1] / "facets.toml").read_text())
-    own = json.loads((FAMILY / "own.json").read_text()) if (FAMILY / "own.json").exists() else {}
-    used = {(f, x) for _, label in approved("event") for f, xs in label.get("facets", {}).items()
+    own = own_names()
+    used = {(f, x) for label in allowed_answers() for f, xs in label.get("facets", {}).items()
             for x in xs} if for_provider else set()
     for f, v in out.items():
         for k, text in own.get("@" + f, {"activities": {}})["activities"].items():
@@ -240,7 +266,7 @@ def refused_ids():
 def sendable():
     """What providers may see: the defaults, and own names only if an approved label uses them."""
     defaults = tomllib.loads((Path(__file__).resolve().parents[1] / "activities.toml").read_text())
-    used = {x for _, label in approved("event") for x in label["labels"]}
+    used = {x for label in allowed_answers() for x in label["labels"]}
     out = {}
     for g, v in taxonomy().items():
         known = defaults.get(g, {"activities": {}})["activities"]
