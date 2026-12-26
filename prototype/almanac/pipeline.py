@@ -703,6 +703,9 @@ class Pipeline:
         return self.conn.execute("UPDATE almanac.moment SET upload='waiting', allowed_sha=NULL WHERE id = ANY(%s) AND upload='allowed'",
                                  ([m for m, _ in rows if m not in good],)).rowcount
 
+    # A person looked at this very sheet and agreed to everybody who would get it now.
+    _SEEN = "(upload='allowed' AND allowed_sha=sheet_sha AND looked_by IS NOT NULL AND %s::text[] <@ allowed_to)"
+
     def look(self, owners: set[UUID], allow: dict[str, str], refuse: list[str], by: UUID | None = None, told: list[str] | None = None) -> int:
         """Record which sets may be sent, and by whose word (none: a run that needs no look; a person's own look is not forgotten by that). A go-ahead counts only for the exact sheet that was on the page."""
         sent, told = 0, sorted(told) if told is not None else self.recipients(owners)
@@ -716,9 +719,10 @@ class Pipeline:
                 if m in refuse:
                     continue
                 row = self.conn.execute("UPDATE almanac.moment SET upload='allowed', allowed_sha=%s, "
-                                        "looked_by=COALESCE(%s, CASE WHEN upload='allowed' AND allowed_sha=sheet_sha THEN looked_by END), "
-                                        "allowed_by=COALESCE(%s, owner_id), checked_at=now(), allowed_to=%s WHERE id=%s AND sheet_sha=%s "
-                                        "AND owner_id = ANY(%s) AND upload <> 'refused' RETURNING owner_id", (sha, by, by, told, m, sha, list(owners))).fetchone()
+                                        f"looked_by=COALESCE(%s, CASE WHEN {self._SEEN} THEN looked_by END), "
+                                        f"allowed_by=COALESCE(%s, CASE WHEN {self._SEEN} THEN looked_by END, owner_id), checked_at=now(), "
+                                        f"allowed_to=CASE WHEN %s::uuid IS NULL AND {self._SEEN} THEN allowed_to ELSE %s END WHERE id=%s AND sheet_sha=%s "
+                                        "AND owner_id = ANY(%s) AND upload <> 'refused' RETURNING owner_id", (sha, by, told, by, told, by, told, told, m, sha, list(owners))).fetchone()
                 if row:
                     route = self.route(row[0])
                     sent += Queue(self.conn, self.work).enqueue("detect", f"{m}:{sha[:16]}:{route}", {"moment": m, "sha": sha, "route": route}, again=True)

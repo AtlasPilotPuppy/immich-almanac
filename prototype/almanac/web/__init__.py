@@ -17,7 +17,7 @@ from dataclasses import replace
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from uuid import UUID
 
 import psycopg
@@ -453,36 +453,64 @@ class People:
 SHOWN = ("state", "progress", "trips", "captions", "quality", "stacks")
 SAID = ("profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "score",
         "everyone", "costs", "keys")
-COOKIE = "almanac"
+COOKIE, MARK = "almanac", "almanac_away"
+WEB = Path(os.environ.get("ALMANAC_WEB") or Path(__file__).parents[3] / "web" / "out")  # the built pages: cd web && npm ci && npm run build
+TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".txt": "text/plain; charset=utf-8", ".svg": "image/svg+xml",
+         ".woff2": "font/woff2", ".ico": "image/x-icon", ".png": "image/png", ".json": "application/json"}
+# Nothing is loaded from elsewhere, and nothing can be sent elsewhere. The built pages start with scripts of their own inside.
+RULES = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 
 
-def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str | None = None) -> ThreadingHTTPServer:
-    """token: a secret address that is as good as the first person's login. Only for a page that listens on this machine alone."""
-    access = people.access
+def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str | None = None, web: Path | None = None) -> ThreadingHTTPServer:
+    """token: a secret address that signs the first person in. Only for a page that listens on this machine alone.
+
+    /api/... answers in JSON, /classic/ is the older page with the parts that have not moved yet, everything else are the built pages."""
+    access, root = people.access, (web or WEB).resolve()
 
     class Handler(BaseHTTPRequestHandler):
-        def reply(self, code, kind="text/plain; charset=utf-8", data=b"", **more):
+        def reply(self, code, kind="text/plain; charset=utf-8", data=b"", keep=False, **more):
             self.send_response(code)
-            for k, v in (("Content-Type", kind), ("Content-Length", str(len(data))), ("Cache-Control", "no-store"),
+            for k, v in (("Content-Type", kind), ("Content-Length", str(len(data))), ("Cache-Control", "public, max-age=31536000, immutable" if keep else "no-store"),
                          ("Referrer-Policy", "no-referrer"), ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY"), *((k.replace("_", "-"), v) for k, v in more.items())):
                 self.send_header(k, v)
             self.end_headers()
             self.wfile.write(data)
 
-        def cookie(self) -> str | None:
+        def cookie(self, name: str = COOKIE) -> str | None:
             try:
-                got = SimpleCookie(self.headers.get("Cookie") or "").get(COOKIE)
+                got = SimpleCookie(self.headers.get("Cookie") or "").get(name)
             except CookieError:
                 return None
             return got.value if got else None
 
-        def inside(self) -> tuple[UUID | None, str]:
-            """Who asks, and for what. Nobody: not signed in, or no longer allowed."""
-            path = self.path.split("?")[0].removeprefix("/")
-            first, _, rest = path.partition("/")
-            if token and "/" in path and secrets.compare_digest(first.encode(), token.encode()):
-                return (access.first if access.may(access.first) else None), rest
-            return access.who(self.cookie()), path
+        def place(self) -> str:
+            """The address somebody comes from. A proxy on this machine adds it at the end; what stands before could be made up."""
+            peer, told = self.client_address[0], self.headers.get("X-Forwarded-For")
+            return told.rsplit(",", 1)[-1].strip()[:60] if told and peer in ("127.0.0.1", "::1") else peer
+
+        def safe(self) -> str:
+            return "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" or (self.headers.get("Origin") or "").startswith("https:") else ""
+
+        def session(self, fresh: str) -> str:
+            return f"{COOKIE}={fresh}; Path=/; HttpOnly; SameSite=Strict; Max-Age={DAYS * 86400}{self.safe()}"
+
+        def onward(self, to: str, *cookies: str):
+            """By a page, not a redirect: a strict cookie does not go along on a redirect that began at another site."""
+            data = f'<!doctype html><meta http-equiv="refresh" content="0;url={to}"><title>Almanac</title>'.encode()
+            self.send_response(200)
+            for k, v in (("Content-Type", TYPES[".html"]), ("Content-Length", str(len(data))), ("Cache-Control", "no-store"), ("Referrer-Policy", "no-referrer"), *(("Set-Cookie", c) for c in cookies)):
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def built(self, path: str):
+            """A file of the built pages. They hold no data of anybody, so scripts and pictures of the page need no login."""
+            for name in (path, f"{path}.html", f"{path}/index.html") if path else ("index.html",):
+                file = (root / name).resolve()
+                if file.is_relative_to(root) and file.is_file() and file.suffix in TYPES:
+                    more = {"Content_Security_Policy": RULES} if file.suffix == ".html" else {}
+                    return self.reply(200, TYPES[file.suffix], file.read_bytes(), keep=path.startswith("_next/static/"), **more)
+            self.reply(404, data=b"Not here. If the pages were never built: cd web, npm ci, npm run build.")
 
         def ours(self) -> bool:
             """Did our own page send this? Another site, also one on the same machine, cannot use somebody's login."""
@@ -500,23 +528,39 @@ def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str
                 self.reply(503, data=b"The database did not answer. Please try again.")
 
         def do_GET(self):
+            path, _, query = self.path.removeprefix("/").partition("?")
+            first, _, rest = path.partition("/")
             try:
-                user, path = self.inside()
+                if token and "/" in path and secrets.compare_digest(first.encode(), token.encode()):
+                    return self.onward("/", self.session(access.open(access.first)))
+                if path == "signin/back":
+                    try:
+                        fresh = access.back(self.cookie(MARK), query)
+                    except NoAccess as e:
+                        return self.onward("/signin?why=" + quote(str(e)))
+                    return self.onward("/", self.session(fresh), f"{MARK}=; Path=/signin; Max-Age=0")
+                if path == "api/ways":
+                    return self.reply(200, "application/json", json.dumps(access.ways()).encode())
+                user = access.who(self.cookie())
+            except NoAccess as e:
+                return self.reply(403, data=str(e).encode())
             except psycopg.Error:
                 return self.reply(503, data=b"The database did not answer. Please try again.")
+            if first not in ("api", "classic"):
+                if user is None and "." not in path:
+                    path = "signin"
+                return self.built(path)
             if user is None:
-                return self.reply(200, "text/html; charset=utf-8", PAGE.with_name("signin.html").read_bytes()) if path == "" else self.reply(401, data=b"Please sign in.")
-            if path == "":
-                self.reply(200, "text/html; charset=utf-8", PAGE.read_bytes())
-            elif path in SHOWN:
-                self.answer(lambda: getattr(people.site(user), path)(), people.lock)
-            elif path == "admin.js":
-                self.reply(200, "text/javascript; charset=utf-8", PAGE.with_name("admin.js").read_bytes())
-            elif path in ("home", "people"):
-                self.answer(getattr(people.admin(user), path), people.office_lock)
-            elif path.endswith(".jpg"):
+                return self.reply(401, data=b"Please sign in.")
+            if first == "classic" and rest in ("", "admin.js"):
+                self.reply(200, *((TYPES[".html"], PAGE.read_bytes()) if not rest else (TYPES[".js"], PAGE.with_name("admin.js").read_bytes())))
+            elif rest in SHOWN:
+                self.answer(lambda: getattr(people.site(user), rest)(), people.lock)
+            elif rest in ("home", "people", "usage"):
+                self.answer(lambda: getattr(people.admin(user), rest)(), people.office_lock)
+            elif rest.endswith(".jpg"):
                 with people.lock:
-                    data = people.site(user).picture(path)
+                    data = people.site(user).picture(rest)
                 self.reply(200, "image/webp" if data[8:12] == b"WEBP" else "image/jpeg", data) if data else self.reply(404)
             else:
                 self.reply(404)
@@ -527,13 +571,17 @@ def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str
                 self.close_connection = True
                 return self.reply(403 if size.isdecimal() else 400, data=b"This did not come from the page itself.")
             body = self.rfile.read(int(size))
+            first, _, path = self.path.removeprefix("/").partition("/")
+            if first not in ("api", "classic"):
+                return self.reply(404)
             try:
-                if self.path == "/signin":
+                if path == "signin":
                     said = json.loads(body)
-                    fresh = access.sign_in(str(said["email"]), str(said["password"]))
-                    safe = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" else ""
-                    return self.reply(200, Set_Cookie=f"{COOKIE}={fresh}; Path=/; HttpOnly; SameSite=Strict; Max-Age={DAYS * 86400}{safe}")
-                user, path = self.inside()
+                    return self.reply(200, "application/json", b"{}", Set_Cookie=self.session(access.sign_in(str(said["email"]), str(said["password"]), self.place())))
+                if path == "signin/away":
+                    url, mark = access.leave(self.headers["Origin"] + "/signin/back")
+                    return self.reply(200, "application/json", json.dumps({"url": url}).encode(), Set_Cookie=f"{MARK}={mark}; Path=/signin; HttpOnly; SameSite=Lax; Max-Age=600{self.safe()}")
+                user = access.who(self.cookie())
                 if user is None:
                     return self.reply(401, data=b"Please sign in.")
                 if path == "signout":

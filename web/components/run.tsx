@@ -1,0 +1,88 @@
+"use client";
+import Link from "next/link";
+import { useState } from "react";
+import { CheckCircle2, CircleDashed, Loader2, Pause, Play, RotateCcw, ScanEye, Square, TriangleAlert } from "lucide-react";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Progress } from "@/components/ui/progress";
+import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { STEPS } from "@/components/charts";
+import { tell, useHome, type Home, type Price, type Run } from "@/lib/api";
+import { count, list, model, nice, num, span, STEP, usd } from "@/lib/format";
+
+export const STATES: Record<Run["state"], string> = { sorting: "Sorting", ready: "Waiting for your yes", sending: "Running", paused: "Paused", done: "Finished", stopped: "Stopped" };
+export const Warn = ({ children }: { children: React.ReactNode }) => <p className="flex gap-2 text-sm text-warn"><TriangleAlert className="mt-0.5 size-4 shrink-0" /><span>{children}</span></p>;
+
+export function PriceTable({ price }: { price: Price }) {
+  const later = price.rows.some((r) => r.later < r.usd);
+  return (
+    <Table>
+      <TableHeader><TableRow><TableHead>What</TableHead><TableHead className="text-right">How many</TableHead><TableHead className="text-right">Now</TableHead>{later && <TableHead className="text-right">By tomorrow</TableHead>}</TableRow></TableHeader>
+      <TableBody>{price.rows.map((r) => (
+        <TableRow key={r.what}><TableCell className="whitespace-normal"><span className="flex items-start gap-2"><i className="mt-1.5 size-2.5 shrink-0 rounded-[2px]" style={{ background: STEPS[r.step].color }} /><span>{r.what}<small className="block text-muted-foreground">{model(r.by)}, {r.of}</small></span></span></TableCell>
+          <TableCell className="text-right tabular-nums">{num(r.n)}</TableCell><TableCell className="text-right tabular-nums">{usd(r.usd)}</TableCell>{later && <TableCell className="text-right text-muted-foreground tabular-nums">{usd(r.later)}</TableCell>}</TableRow>))}</TableBody>
+      <TableFooter><TableRow><TableCell>Together</TableCell><TableCell /><TableCell className="text-right tabular-nums">{usd(price.usd)}</TableCell>{later && <TableCell className="text-right tabular-nums">{usd(price.later)}</TableCell>}</TableRow></TableFooter>
+    </Table>
+  );
+}
+
+function Limit({ start, action, go, icon }: { start: number; action: string; go: (limit: number) => Promise<unknown>; icon?: React.ReactNode }) {
+  const [limit, setLimit] = useState(start.toFixed(2)), [busy, setBusy] = useState(false);
+  return (
+    <form className="flex flex-wrap items-center gap-2" onSubmit={async (e) => { e.preventDefault(); setBusy(true); await go(+limit); setBusy(false); }}>
+      <Label htmlFor="limit" className="text-sm font-normal">Never spend more than</Label>
+      <div className="relative"><span className="absolute top-1/2 left-3 -translate-y-1/2 text-sm text-muted-foreground">$</span><Input id="limit" type="number" min={0.1} step={0.01} value={limit} onChange={(e) => setLimit(e.target.value)} className="w-28 pl-6 tabular-nums" /></div>
+      <Button type="submit" disabled={busy || !(+limit > 0)}>{busy ? <Loader2 className="animate-spin" /> : icon}{action}</Button>
+    </form>
+  );
+}
+
+export function RunCard({ run: r, home }: { run: Run; home: Home }) {
+  const { mutate } = useHome(), left = Math.max(0, home.budget - home.spent), early = r.state === "sorting" || r.state === "ready";
+  const act = async (body: object) => { const h = await tell<Home>("run", { id: r.id, ...body }); if (h) await mutate(h, false); };
+  const down = !home.services.runner.ok || !home.services.worker.ok;
+  const stop = early ? <Button variant="outline" onClick={() => act({ do: "stop" })}>Cancel</Button> : (
+    <AlertDialog><AlertDialogTrigger asChild><Button variant="outline"><Square />Stop</Button></AlertDialogTrigger>
+      <AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Stop this run?</AlertDialogTitle><AlertDialogDescription>What is done stays. The rest is not sent, and you can start a new run for it later.</AlertDialogDescription></AlertDialogHeader>
+        <AlertDialogFooter><AlertDialogCancel>Keep it going</AlertDialogCancel><AlertDialogAction onClick={() => act({ do: "stop" })}>Stop</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>);
+  const q = r.price, tally = (step: string, of: string) => q?.rows.filter((x) => x.step === step && x.of === of).reduce((a, x) => a + x.n, 0) ?? 0;
+  const photos = tally("score", "photos"), sheets = tally("label", "contact sheets"), what = [photos && `${num(photos)} single photos`, sheets && `${num(sheets)} contact sheets`].filter(Boolean) as string[];
+  return (
+    <Card>
+      <CardHeader><CardTitle className="flex items-center gap-2 text-lg">{(r.state === "sending" || r.state === "sorting") && <Loader2 className="size-4 animate-spin text-primary" />}{STATES[r.state]}</CardTitle>
+        <CardDescription>{span(r.since, r.until)} · {count(r.people.length, "person", "people")}{r.by ? "" : " · started by itself"}</CardDescription>
+        {r.limit !== null && <CardAction className="text-right"><div className="text-2xl font-semibold tabular-nums">{usd(r.spent)}</div><div className="text-xs text-muted-foreground">of at most {usd(r.limit)}</div></CardAction>}</CardHeader>
+      <CardContent className="grid gap-4">
+        {r.state === "sorting" && <><Progress value={(100 * (r.sorted ?? 0)) / (r.to_sort || 1)} aria-label="Libraries sorted" />
+          <p>{r.to_sort ? `${r.sorted ?? 0} of ${count(r.to_sort, "library", "libraries")} done${r.sorting ? `. Now: ${r.sorting}` : ""}. A large library takes some minutes.` : "Looking for what has changed…"}</p>
+          <p className="text-sm text-muted-foreground">Free. Nothing leaves the server. Afterwards you see the exact price, and nothing is sent before you say so.</p></>}
+        {r.state === "ready" && q && (q.rows.length ? <><PriceTable price={q} />
+          <p className="max-w-prose text-sm">{count(q.trips, "trip")}. {what.length ? `${list(what)} go, as small copies, to ${list(q.to.map(nice))}` : `Texts and small copies go to ${list(q.to.map(nice))}`}, with date, place and what was measured.{home.names && r.steps.some((s) => s.step === "write") && " The writers also get the first names of people Immich recognised, unless somebody chose otherwise."} Photos held back as private, screenshots and documents are never sent.</p>
+          {r.look ? <p className="text-sm text-muted-foreground">Each contact sheet waits until a person has looked at it under Quick look.</p> : <Warn>Contact sheets go without anybody looking at them first.</Warn>}
+          {q.usd > left && <Warn>This costs more than the {usd(left)} left in the budget. The run would pause there. You can raise the budget in the settings.</Warn>}</> : <p>There is nothing left to do for these people and this period.</p>)}
+        {!early && <div className="grid gap-4">{r.steps.map((s) => { const n = s.done + s.failed, full = s.laid && n >= s.of; return (
+          <div key={s.step}><div className="mb-1.5 flex items-center gap-2 text-sm">{full ? <CheckCircle2 className="size-4 text-good" /> : s.laid ? <Loader2 className={`size-4 text-primary ${r.state === "sending" ? "animate-spin" : ""}`} /> : <CircleDashed className="size-4 text-muted-foreground" />}<b className="font-medium">{STEP[s.step]}</b>
+            <span className="text-muted-foreground">{!s.laid ? "Not started yet" : s.of ? `${num(n)} of ${num(s.of)}${s.minutes ? `, about ${count(Math.max(1, s.minutes), "minute")} left` : ""}` : "Nothing to do"}</span><span className="ml-auto tabular-nums">{s.usd ? usd(s.usd) : ""}</span></div>
+            <Progress value={s.laid ? (s.of ? (100 * n) / s.of : 100) : 0} aria-label={STEP[s.step]} />
+            {s.failed > 0 && <div className="mt-2 flex items-center gap-2"><Warn>{num(s.failed)} failed.</Warn><Button size="sm" variant="outline" onClick={() => act({ do: "retry" })}><RotateCcw />Try them again</Button></div>}</div>); })}</div>}
+        {r.to_look > 0 && <div className="flex flex-wrap items-center gap-2 rounded-lg border p-3"><Warn>{count(r.to_look, "contact sheet")} wait until somebody has looked.</Warn><Button size="sm" asChild className="ml-auto"><a href="/classic/#look"><ScanEye />Quick look</a></Button><Button size="sm" variant="outline" onClick={() => act({ do: "go on" })}>Go on without them</Button></div>}
+        {r.state === "paused" && (r.problem ? <Warn>Paused because {r.problem}.{r.error && !r.problem.includes("limit") ? ` Last problem: ${r.error}.` : ""}</Warn> : <p className="text-sm text-muted-foreground">Paused by a person. Nothing is sent.</p>)}
+        {r.state === "sending" && r.error && <p className="text-sm text-muted-foreground">Waiting: {r.error}.</p>}
+        {down && <Warn>The runner or the worker is not running, so nothing moves until they are started. See the overview.</Warn>}
+      </CardContent>
+      <CardFooter className="flex flex-wrap gap-2">
+        {r.state === "ready" && q && q.rows.length > 0 && <Limit start={Math.min(Math.ceil(q.usd * 12) / 10, Math.floor(left * 100) / 100)} action="Start sending" icon={<Play />} go={(limit) => act({ do: "go", limit, to: q.to })} />}
+        {r.state === "paused" && <Limit start={(r.limit ?? 1) * (r.problem?.includes("limit") ? 1.5 : 1)} action="Go on" icon={<Play />} go={(limit) => act({ do: "resume", limit })} />}
+        {r.state === "sending" && <Button variant="outline" onClick={() => act({ do: "pause" })}><Pause />Pause</Button>}
+        {stop}
+      </CardFooter>
+    </Card>
+  );
+}
+
+export const StateBadge = ({ run }: { run: Run }) => <Badge variant={run.state === "done" ? "secondary" : "outline"}>{STATES[run.state]}</Badge>;
+export const PlanOne = () => <Button asChild><Link href="/runs"><Play />Plan a run</Link></Button>;

@@ -42,7 +42,7 @@ article input,article textarea{width:100%}article input{font-weight:600}article 
 .shot.open{grid-column:1/-1;border:1px solid var(--line);border-radius:8px;padding:10px}.shot.open>button{max-width:260px}.edit{margin-top:8px}.edit .row{margin-top:6px}@media(max-width:800px){.tagrow{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:800px){.pair{grid-template-columns:minmax(0,1fr)}.stay{position:static}.pair .stay .judge img{max-height:52vh}}
 </style>
-<header><nav aria-label="Pages"><b>Almanac</b><button data-to="home">Overview</button><button data-to="runs">Runs</button><button data-to="trips">Trips</button><button data-to="captions">Captions</button><button data-to="look">Review</button><button data-to="people">People</button><button data-to="everyone">Settings</button><span class="muted" id="who"></span><button id="out" hidden>Sign out</button></nav><nav id="sub" aria-label="Pages of this part" hidden></nav></header><p id="say" role="status" hidden></p>
+<header><nav aria-label="Pages"><b><a href="/" style="color:inherit;text-decoration:none" title="Back to the new page">‹ Almanac</a></b><button data-to="home">Overview</button><button data-to="runs">Runs</button><button data-to="trips">Trips</button><button data-to="captions">Captions</button><button data-to="look">Review</button><button data-to="people">People</button><button data-to="everyone">Settings</button><span class="muted" id="who"></span><button id="out" hidden>Sign out</button></nav><nav id="sub" aria-label="Pages of this part" hidden></nav></header><p id="say" role="status" hidden></p>
 <main id="main"><p>Loading…</p></main>
 <script src="admin.js"></script>
 <script>
@@ -372,7 +372,7 @@ function everyone(){E??=structuredClone(S.everyone);const out=[el('h1',{},'Setti
   return out}
 function show(){const on=part(tab),sub=PARTS[on],n=S?unasked(S.profile).length:0;for(const b of document.querySelectorAll('header nav:first-child button'))b.dataset.to===on?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current');
   $('#sub').hidden=!sub;$('#sub').replaceChildren(...Object.entries(sub||{}).map(([k,name])=>{const b=el('button',{onclick:()=>go(k)},name+(k==='you'&&n?` (${n} to answer)`:''));if(k===tab)b.setAttribute('aria-current','page');return b}));
-  $('#who').textContent=H0?.name||'';$('#out').hidden=location.pathname!=='/';if(!S&&!light.has(tab)||!H0){$('#main').replaceChildren(p('Loading…'));return}const was=document.activeElement?.closest('#main button'),name=was&&(was.ariaLabel||was.textContent);$('#main').replaceChildren(...pages[tab]().filter(Boolean));if(name)[...document.querySelectorAll('#main button')].find(b=>(b.ariaLabel||b.textContent)===name)?.focus({preventScroll:true})}
+  $('#who').textContent=H0?.name||'';$('#out').hidden=false;if(!S&&!light.has(tab)||!H0){$('#main').replaceChildren(p('Loading…'));return}const was=document.activeElement?.closest('#main button'),name=was&&(was.ariaLabel||was.textContent);$('#main').replaceChildren(...pages[tab]().filter(Boolean));if(name)[...document.querySelectorAll('#main button')].find(b=>(b.ariaLabel||b.textContent)===name)?.focus({preventScroll:true})}
 $('#out').onclick=async()=>{if(await post('signout'))location.reload()};
 function go(t){tab=t;location.hash=t;show();scrollTo(0,0)}
 const busy=()=>{const a=document.activeElement;return!!(a&&['INPUT','TEXTAREA','SELECT'].includes(a.tagName)&&a.closest('#main'))};

@@ -1,8 +1,10 @@
-"""Who may use the page. The first person (`serve --user`) always may, and lets others in by name. They sign in with their Immich
-login, which Immich itself checks: the password goes to Immich and nowhere else, and is not kept. There is one kind of access.
+"""Who may use the page. The first person (`serve --user`) always may, and lets others in by name. They sign in the
+way they sign in to Immich, and Immich itself checks it: a password goes to Immich and nowhere else, and is not kept; the button of a provider
+(OAuth) leads there and back. There is one kind of access.
 Everybody still sees only the photos they can open in Immich."""
 from __future__ import annotations
 
+import base64
 import hashlib
 import secrets
 import threading
@@ -11,7 +13,7 @@ from uuid import UUID
 
 import httpx
 
-DAYS, TRIES, ALL_TRIES, WAIT = 30, 5, 40, 300  # a session; wrong passwords for one login and in all, within so many seconds
+DAYS, TRIES, ALL_TRIES, WAIT, ASKING = 30, 5, 20, 300, 4  # a session; wrong passwords from one place for one login and in all, within so many seconds; questions to Immich at once
 
 
 class NoAccess(ValueError):
@@ -23,6 +25,9 @@ class Access:
         """db and conn belong to this object alone, so that nobody waits at the door for a long question of somebody else."""
         self.db, self.conn, self.first, self.lock = db, conn, first, threading.Lock()
         self.url, self.transport, self._wrong = (immich_url or "").rstrip("/"), transport, []
+        self._away: dict[str, tuple[float, str, str, str]] = {}  # people who are at the provider Immich uses
+        self._asking = threading.BoundedSemaphore(ASKING)
+        self._ways: tuple[float, dict] = (0.0, {})
 
     def may(self, user: UUID) -> bool:
         """Asked again at every request: access and accounts can end at any moment."""
@@ -45,20 +50,26 @@ class Access:
     def allowed(self) -> list[str]:
         return [str(self.first), *(str(u) for u, in self.conn.execute("SELECT user_id FROM almanac.access WHERE user_id <> %s ORDER BY allowed_at", (self.first,)))]
 
-    def sign_in(self, email: str, password: str) -> str:
-        """A new session, as the token for the browser."""
+    def sign_in(self, email: str, password: str, place: str = "") -> str:
+        """A new session, as the token for the browser. place: where it comes from, so that a stranger's wrong guesses lock out nobody else."""
         email = email.strip().casefold()
         if not email or not password:
             raise NoAccess("Please enter your email and password.")
         with self.lock:
             now = time.monotonic()
-            self._wrong = [(t, e) for t, e in self._wrong if now - t < WAIT]
-            if len(self._wrong) >= ALL_TRIES or sum(e == email for _, e in self._wrong) >= TRIES:
+            self._wrong = [w for w in self._wrong if now - w[0] < WAIT]
+            here = [e for _, e, p in self._wrong if p == place]
+            if len(here) >= ALL_TRIES or here.count(email) >= TRIES:
                 raise NoAccess("Too many tries. Please wait five minutes.")
-            self._wrong.append((now, email))  # counted before Immich answers, so that many at once do not slip through
-        user = self._ask_immich(email, password)
+            self._wrong.append((now, email, place))  # counted before Immich answers, so that many at once do not slip through
+        with self._asking:
+            user = self._ask_immich(email, password)
         with self.lock:
-            self._wrong = [(t, e) for t, e in self._wrong if e != email]
+            self._wrong = [w for w in self._wrong if w[1:] != (email, place)]
+        return self.open(user)
+
+    def open(self, user: UUID) -> str:
+        """A session for somebody Immich, or the secret address, has vouched for."""
         if not self.may(user):
             raise NoAccess(f"Your Immich login is right, but you have no access to this page yet. Ask {self.db.user_names().get(self.first, 'the person who runs it')}.")
         token = secrets.token_urlsafe(32)
@@ -66,28 +77,84 @@ class Access:
         self.conn.execute("INSERT INTO almanac.session (token_sha, user_id) VALUES (%s,%s)", (_sha(token), user))
         return token
 
-    def _ask_immich(self, email: str, password: str) -> UUID:
+    def _immich(self) -> httpx.Client:
         if not self.url:
             raise NoAccess("The settings file does not say where Immich is (immich_url).")
+        return httpx.Client(base_url=self.url + "/api", timeout=15, transport=self.transport)
+
+    def _vouched(self, immich: httpx.Client, r: httpx.Response) -> UUID:
+        r.raise_for_status()
+        said = r.json()
+        user = UUID(said["userId"])
+        try:  # it was only a question: leave no open session behind in Immich
+            immich.post("/auth/logout", headers={"Authorization": f"Bearer {said['accessToken']}"})
+        except httpx.HTTPError:
+            pass
+        return user
+
+    def _ask_immich(self, email: str, password: str) -> UUID:
         try:
-            with httpx.Client(base_url=self.url + "/api", timeout=15, transport=self.transport) as immich:
+            with self._immich() as immich:
                 r = immich.post("/auth/login", json={"email": email, "password": password})
                 if r.status_code in (400, 401, 403):
-                    if "disabled" in r.text:
-                        raise NoAccess("Your Immich does not let people sign in with a password.")
-                    raise NoAccess("Immich does not know this email and password. If you use another button to sign in to Immich, set a password there first.")
-                r.raise_for_status()
-                said = r.json()
-                user = UUID(said["userId"])
-                try:  # it was only a question: leave no open session behind in Immich
-                    immich.post("/auth/logout", headers={"Authorization": f"Bearer {said['accessToken']}"})
-                except httpx.HTTPError:
-                    pass
-                return user
+                    raise NoAccess("Immich does not know this email and password.")
+                return self._vouched(immich, r)
         except NoAccess:
             raise
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
             raise NoAccess("Immich did not answer. Please try again.") from None
+
+    def ways(self) -> dict:
+        """How one signs in to this Immich: with a password, with the button of its provider, or both. Asked once a minute."""
+        at, known = self._ways
+        if known and time.monotonic() - at < 60:
+            return known
+        try:
+            with self._immich() as immich:
+                can, how = (immich.get(p).raise_for_status().json() for p in ("/server/features", "/server/config"))
+                known = {"password": bool(can.get("passwordLogin")), "button": str(how.get("oauthButtonText") or "Sign in")[:60] if can.get("oauth") else None}
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return {"password": True, "button": None, "silent": True}
+        self._ways = (time.monotonic(), known)
+        return known
+
+    def leave(self, back: str) -> tuple[str, str]:
+        """Off to the provider Immich uses. back: our address the provider sends people to, which it has to know. Returns where to go, and the
+        browser's own mark, without which an answer from there is worth nothing."""
+        mark, state, proof = (secrets.token_urlsafe(32) for _ in range(3))
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(proof.encode()).digest()).rstrip(b"=").decode()
+        try:
+            with self._immich() as immich:
+                url = immich.post("/oauth/authorize", json={"redirectUri": back, "state": state, "codeChallenge": challenge}).raise_for_status().json()["url"]
+        except NoAccess:
+            raise
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            raise NoAccess("Immich did not answer. Please try again.") from None
+        if not str(url).startswith(("https://", "http://")):
+            raise NoAccess("Immich gave no address to sign in at.")
+        with self.lock:
+            now = time.monotonic()
+            self._away = {k: v for k, v in list(self._away.items())[-200:] if now - v[0] < 2 * WAIT}
+            self._away[mark] = (now, state, proof, back)
+        return url, mark
+
+    def back(self, mark: str | None, query: str) -> str:
+        """Somebody comes back with an answer. Immich checks it, and tells who it is."""
+        with self.lock:
+            at, state, proof, back = self._away.pop(mark or "", (0.0, "", "", ""))
+        if not state or time.monotonic() - at > 2 * WAIT:
+            raise NoAccess("This sign-in took too long, or began in another browser. Please try again.")
+        try:
+            with self._immich() as immich:
+                r = immich.post("/oauth/callback", json={"url": f"{back}?{query}", "state": state, "codeVerifier": proof})
+                if r.status_code in (400, 401, 403):
+                    raise NoAccess("Immich did not accept this sign-in.")
+                user = self._vouched(immich, r)
+        except NoAccess:
+            raise
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            raise NoAccess("Immich did not answer. Please try again.") from None
+        return self.open(user)
 
     def who(self, token: str | None) -> UUID | None:
         if not token:

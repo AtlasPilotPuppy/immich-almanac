@@ -73,7 +73,7 @@ keeps its cost reservation. A spent budget or a missing key leaves the job waiti
 
 ## Prototype to production
 
-Python now; Rust workers and a Node web UI later. Shared and language-neutral: SQL migrations,
+Python now, with the web pages in `web/` (Next.js, plain files); Rust workers later. Shared and language-neutral: SQL migrations,
 JSON schemas, the activity lists, prompts and golden fixtures under `contracts/`, and the JSON the page
 exchanges with the server. A Rust stage replaces a Python one when it reproduces the fixtures. Because stages
 meet only in the database, they can move one at a time.

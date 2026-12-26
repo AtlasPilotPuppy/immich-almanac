@@ -7,11 +7,13 @@ server: it starts work, shows what it costs and how far it is. Of other people i
 
 - The first person is named when the page is started (`almanac serve --user`). They need not be an admin of Immich.
 - They let others in by name, on the People page. There is one kind of access: everybody may do the same, except letting others in.
-- Everybody signs in with their Immich email and password (`almanac/web/access.py`). The password goes to Immich, which checks it, and is not kept. The
-  session opened there is closed again at once. Our own lasts 30 days without use; the database keeps only a hash of it.
+- Everybody signs in the way they sign in to Immich (`almanac/web/access.py`): the page asks Immich which ways it offers, and shows the same. A password
+  goes to Immich, which checks it, and is not kept. The button of a provider (OAuth) leads there and back through Immich, so Almanac needs no client of its
+  own; the provider only has to know one more address to send people back to: `<address of this page>/signin/back`, added to Immich's client.
+- The session opened in Immich is closed again at once. Our own lasts 30 days without use; the database keeps only a hash of it.
 - Access is looked up at each request, so taking it away, or deleting the account in Immich, ends it at once.
 - Each person looks with their own eyes: photos they cannot open in Immich do not show here either.
-- Five wrong passwords for one login mean five minutes of waiting. What changes anything must come from the page itself (`Origin`).
+- Five wrong passwords for one login from one place mean five minutes of waiting there. What changes anything must come from the page itself (`Origin`).
 
 ## A run
 
@@ -53,14 +55,25 @@ connection of their own, so they answer while the rest is loading.
 
 ## Pages
 
-Overview (the open run, what waits for a person, money, processes) · Runs · Trips · Captions · Review (quick look, held back, tags, photo quality) ·
-People · Settings (everybody, about you, library check).
+The new pages are in `web/`: Next.js, exported as plain files, with shadcn/ui, Recharts and Tailwind. `almanac serve` hands them out and answers under
+`/api/`. So there is no second server that could hold a key, and one address and one login for all. A browser may load and send nothing elsewhere
+(`Content-Security-Policy`); the fonts are part of the files.
+
+| Moved | Still on the older page, `/classic/` |
+|---|---|
+| Overview, Runs, Costs, People, Rate photos, signing in | Trips, Captions, Quick look, Held back, Tags, Settings, About you, Library check |
+
+- **Costs**: spending by day and step, by model, how the photos scored, and what a whole library would cost.
+- **Rate photos**: a slider for the quality, one for what it expresses, and one for each detail. A small mark shows what the server said, so that one
+  corrects only where one disagrees. Keys 0 to 9, T for ten, N for next.
+- A colour belongs to a step (scoring, labels, texts) wherever it appears, and is never the only sign.
+
+To build: `cd web && npm ci && npm run build`. Without Node on the server, copy `web/out` there, or say where it is with `ALMANAC_WEB`.
 
 ## Before others can reach it
 
 1. **An address with HTTPS**, since people type their Immich password. By itself the page listens on this machine only, where a secret address works as the
-   first person's login (`ALMANAC_PAGE_SECRET` keeps it the same). With `--host` it listens elsewhere, and then there is no such address. Once the address
-   is fixed: signing in through the provider Immich uses (OAuth), for people who have no password in Immich.
+   first person's login (`ALMANAC_PAGE_SECRET` keeps it the same). With `--host` it listens elsewhere, and then there is no such address.
 2. **One compose file** for the three processes, with health checks from `alive`.
 3. **Answers by tomorrow** at half the price where a provider offers it: see [costs](costs.md). The page already shows what it would save.
 4. **Proposals in each person's own Immich**, and best-of sets: these need one key per person.

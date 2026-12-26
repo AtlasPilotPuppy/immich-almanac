@@ -250,3 +250,32 @@ def test_what_a_run_let_go_ends_with_it_and_a_persons_yes_does_not(world, admin)
     assert model.asked and world.conn.execute("SELECT DISTINCT moment_id FROM almanac.answer").fetchall() == [(seen,)]
     assert len({r.images[0] for _, r in model.asked}) == 1  # one sheet, whichever models read it
     assert dict((m, by) for m, _, by in _sheets(world))[seen] == world.a
+
+
+def test_a_yes_for_somebody_else_holds_with_the_eyes_that_saw_it_and_for_whom_it_was_said(world, admin):  # noqa: F811
+    pipe = world.pipe
+    for g in pipe.groups_of(world.a):
+        pipe.build(g, 10)
+    theirs = {m: sha for m, sha in world.conn.execute("SELECT id, sheet_sha FROM almanac.moment WHERE sheet_sha IS NOT NULL AND owner_id=%s", (world.b,))}
+    assert len(theirs) >= 1
+    one = next(iter(theirs))
+    row = lambda: world.conn.execute("SELECT upload, looked_by, allowed_by, allowed_to FROM almanac.moment WHERE id=%s", (one,)).fetchone()
+    drop = lambda: world.conn.execute("DELETE FROM almanac.job")
+    pipe.look({world.b}, {one: theirs[one]}, [], by=world.a, told=["p"])
+    drop()
+    pipe.look({world.b}, {one: theirs[one]}, [], told=["p"])  # as a run does it
+    drop()
+    assert row() == ("allowed", world.a, world.a, ["p"])
+    world.conn.execute("UPDATE almanac.moment SET allowed_to='{q}' WHERE id=%s", (one,))  # it was said for somebody else
+    begun(world, admin, look=True, steps=["label"], people=[str(world.b)])
+    model = All()
+    turn(world, model)
+    assert not model.asked and row()[:2] == ("waiting", None)
+    admin.post("run", {"do": "stop", "id": admin.home()["runs"][0]["id"]})
+    pipe.look({world.b}, {one: theirs[one]}, [], by=world.a, told=["p"])
+    drop()
+    real = pipe.viewable
+    pipe.viewable = lambda user, moments: set() if user == world.a else real(user, moments)  # b shares no longer
+    begun(world, admin, look=True, steps=["label"], people=[str(world.b)])
+    turn(world, model)
+    assert not model.asked

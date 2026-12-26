@@ -12,4 +12,5 @@ CREATE TABLE almanac.session (
 );
 -- The person who looked at a contact sheet and said yes. NULL: a run let it go without a look.
 ALTER TABLE almanac.moment ADD COLUMN looked_by uuid;
-UPDATE almanac.moment SET looked_by = allowed_by WHERE upload = 'allowed';
+-- Only where it is certain that a person looked: the owner's name was also written when nobody had. The others are looked at once more.
+UPDATE almanac.moment SET looked_by = allowed_by WHERE upload = 'allowed' AND allowed_by <> owner_id;

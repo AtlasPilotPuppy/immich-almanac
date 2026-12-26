@@ -1,4 +1,6 @@
 """The door: the first person lets others in, Immich checks their password, and everybody keeps their own eyes."""
+import base64
+import hashlib
 import http.client
 import json
 import threading
@@ -26,7 +28,17 @@ class Immich:
         if request.url.path.endswith("logout"):
             assert request.headers["authorization"] == "Bearer immich-token"
             return httpx.Response(200, json={"successful": True})
+        if request.method == "GET":
+            return httpx.Response(200, json={"passwordLogin": True, "oauth": True} if request.url.path.endswith("features") else {"oauthButtonText": "Login with Us"})
         said = json.loads(request.content)
+        if request.url.path.endswith("authorize"):
+            self.away = said
+            return httpx.Response(201, json={"url": "https://provider/?state=" + said["state"]})
+        if request.url.path.endswith("callback"):
+            proof = base64.urlsafe_b64encode(hashlib.sha256(said["codeVerifier"].encode()).digest()).rstrip(b"=").decode()
+            if proof != self.away["codeChallenge"] or said["state"] != self.away["state"] or not said["url"].startswith(self.away["redirectUri"] + "?code="):
+                return httpx.Response(400, json={"message": "no"})
+            return httpx.Response(201, json={"accessToken": "immich-token", "userId": said["url"].split("?code=")[1].split("&")[0]})
         if said["password"] != "right":
             return httpx.Response(401, json={"message": "Incorrect email or password"})
         return httpx.Response(201, json={"accessToken": "immich-token", "userId": said["email"], "isAdmin": False})
@@ -43,8 +55,11 @@ def door(world, immich):  # noqa: F811
 
 
 @pytest.fixture
-def ask(world, door):  # noqa: F811
-    page = server(People(world.pipe, door), port=0, token="secret")
+def ask(world, door, tmp_path):  # noqa: F811
+    for name, text in (("web/index.html", "the console"), ("web/runs.html", "runs"), ("web/signin.html", "sign in here"), ("web/_next/static/a.js", "1"), ("private.js", "not yours")):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    page = server(People(world.pipe, door), port=0, token="secret", web=tmp_path / "web")
     threading.Thread(target=page.serve_forever, daemon=True).start()
     host = f"127.0.0.1:{page.server_address[1]}"
 
@@ -90,6 +105,7 @@ def test_guessing_passwords_is_slow_and_a_silent_immich_lets_nobody_in(world, do
     with pytest.raises(NoAccess, match="Too many"):
         door.sign_in(str(world.a), "right")
     assert len(immich.asked) == n
+    assert door.sign_in(str(world.a), "right", "elsewhere")  # a stranger's guesses lock out nobody but the stranger
     monkeypatch.setattr(access, "WAIT", 0)
     assert door.sign_in(str(world.a), "right")
     immich.down = True
@@ -98,22 +114,46 @@ def test_guessing_passwords_is_slow_and_a_silent_immich_lets_nobody_in(world, do
 
 
 def test_the_page_over_http(world, door, ask):  # noqa: F811
-    assert b"Sign in with your Immich account" in ask("/")[1] and ask("/home")[0] == ask("/state")[0] == ask("/x.jpg")[0] == ask("/wrong/home")[0] == 401
-    assert ask("/run", {"do": "stop", "id": 1})[0] == 401
-    mine = json.loads(ask("/secret/home")[1])
+    assert ask("/")[1] == ask("/runs")[1] == b"sign in here" and ask("/_next/static/a.js")[1] == b"1"
+    for path in ("/api/home", "/api/state", "/api/x.jpg", "/classic/", "/classic/home", "/api/usage"):
+        assert ask(path)[0] == 401
+    assert ask("/../private.js")[0] == ask("/_next/../../private.js")[0] == ask("/wrong/x.js")[0] == 404
+    assert ask("/api/run", {"do": "stop", "id": 1})[0] == 401
+    status, page, cookie = ask("/secret/")
+    me = cookie.split(";")[0]
+    assert status == 200 and b"url=/" in page and ask("/", cookie=me)[1] == b"the console" and ask("/runs", cookie=me)[1] == b"runs"
+    mine = json.loads(ask("/api/home", cookie=me)[1])
     assert mine["user"] == str(world.a) and mine["access"] == {"first": str(world.a), "allowed": [str(world.a)]}
     login = {"email": str(world.b), "password": "right"}
-    assert ask("/signin", login)[0] == 403
-    assert ask("/secret/access", {"user": str(world.b), "yes": True}, origin="http://elsewhere")[0] == 403
-    assert json.loads(ask("/secret/access", {"user": str(world.b), "yes": True})[1])["access"]["allowed"] == [str(world.a), str(world.b)]
-    assert ask("/signin", login, origin="http://elsewhere")[0] == ask("/signin", login, origin=None)[0] == 403
-    status, _, cookie = ask("/signin", login)
+    assert ask("/api/signin", login)[0] == 403
+    assert ask("/api/access", {"user": str(world.b), "yes": True}, me, origin="http://elsewhere")[0] == 403
+    assert json.loads(ask("/api/access", {"user": str(world.b), "yes": True}, me)[1])["access"]["allowed"] == [str(world.a), str(world.b)]
+    assert ask("/api/signin", login, origin="http://elsewhere")[0] == ask("/api/signin", login, origin=None)[0] == 403
+    status, _, cookie = ask("/api/signin", login)
     assert status == 200 and "HttpOnly" in cookie and "SameSite=Strict" in cookie
     cookie = cookie.split(";")[0]
-    theirs = json.loads(ask("/home", cookie=cookie)[1])
+    theirs = json.loads(ask("/api/home", cookie=cookie)[1])
     assert theirs["user"] == str(world.b)  # their own eyes, not the first person's
-    assert json.loads(ask("/state", cookie=cookie)[1])["user"] == str(world.b) and json.loads(ask("/secret/state")[1])["user"] == str(world.a)
-    assert ask("/access", {"user": str(world.c), "yes": True}, cookie)[0] == 403
-    assert ask("/spending", {"budget": 7, "auto": None}, cookie, origin="http://127.0.0.1:1")[0] == 403
-    assert ask("/spending", {"budget": 7, "auto": None}, cookie)[0] == 200 and instance.over(world.settings, world.conn).budget_usd == 7
-    assert ask("/signout", {}, cookie)[0] == 200 and ask("/home", cookie=cookie)[0] == 401
+    assert json.loads(ask("/api/state", cookie=cookie)[1])["user"] == str(world.b) and json.loads(ask("/classic/state", cookie=me)[1])["user"] == str(world.a)
+    assert ask("/api/access", {"user": str(world.c), "yes": True}, cookie)[0] == 403
+    assert ask("/api/spending", {"budget": 7, "auto": None}, cookie, origin="http://127.0.0.1:1")[0] == 403
+    assert ask("/api/spending", {"budget": 7, "auto": None}, cookie)[0] == 200 and instance.over(world.settings, world.conn).budget_usd == 7
+    assert json.loads(ask("/api/usage", cookie=cookie)[1])["budget"] == 7
+    assert ask("/api/signout", {}, cookie)[0] == 200 and ask("/api/home", cookie=cookie)[0] == 401
+
+
+def test_the_button_immich_shows_works_here_too(world, door, immich, ask):  # noqa: F811
+    assert json.loads(ask("/api/ways")[1]) == {"password": True, "button": "Login with Us"}
+    status, said, mark = ask("/api/signin/away", {})
+    assert status == 200 and json.loads(said)["url"].startswith("https://provider/") and "SameSite=Lax" in mark
+    assert immich.away["redirectUri"].endswith("/signin/back")
+    state, mark = immich.away["state"], mark.split(";")[0]
+    answer = f"/signin/back?code={world.b}&state={state}"
+    assert b"/signin?why=" in ask(answer)[1]  # somebody else's browser
+    assert b"no%20access" in ask(answer, cookie=mark)[1]  # it is them, but nobody let them in
+    assert b"/signin?why=" in ask(answer, cookie=mark)[1]  # an answer counts once
+    door.allow(world.a, world.b, True)
+    mark = ask("/api/signin/away", {})[2].split(";")[0]
+    status, page, cookie = ask(f"/signin/back?code={world.b}&state={immich.away['state']}", cookie=mark)
+    assert b"url=/\"" in page and json.loads(ask("/api/home", cookie=cookie.split(";")[0])[1])["user"] == str(world.b)
+    assert ask("/api/signin/away", {}, origin="http://elsewhere")[0] == 403

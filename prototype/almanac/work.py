@@ -302,20 +302,24 @@ def _sheets(pipe, run, trips) -> list[tuple[str, UUID, str | None, str]]:
 
 def _label(pipe, run, trips) -> int:
     pipe.prepare([m for m, _, sha, _ in _sheets(pipe, run, trips) if sha is None])
-    if run["look"]:  # only a person's yes counts here, not what an earlier run let go
-        _unlook(pipe.conn, [m for m, *_ in _sheets(pipe, run, trips)])
-    n, rows = 0, _sheets(pipe, run, trips)
-    for u in {o for _, o, *_ in rows}:
-        # A sheet somebody allowed goes in any case; the others only if this run needs no look.
-        allow = {m: sha for m, o, sha, upload in rows if o == u and sha and (upload == "allowed" or not run["look"])}
-        n += pipe.look({u}, {m: sha for m, sha in allow.items() if m in pipe.viewable(u, list(allow))}, [], told=run["told"])
+    n, owners = 0, {o for _, o, *_ in _sheets(pipe, run, trips)}
+    for u in owners:
+        told = sorted(set(run["told"]) & set(pipe.recipients({u})))  # who gets a sheet of this person
+        if run["look"]:  # only a person's yes counts here, and only for whom they said it; not what an earlier run let go
+            _unlook(pipe.conn, [m for m, o, *_ in _sheets(pipe, run, trips) if o == u], told)
+        rows = [(m, sha, upload) for m, o, sha, upload in _sheets(pipe, run, trips) if o == u and sha and (upload == "allowed" or not run["look"])]
+        looked = dict(pipe.conn.execute("SELECT id, looked_by FROM almanac.moment WHERE id = ANY(%s) AND upload='allowed' AND looked_by IS NOT NULL", ([m for m, *_ in rows],)).fetchall())
+        for eyes in {looked.get(m, u) for m, *_ in rows}:  # whoever said yes must still be able to open the photos
+            some = {m: sha for m, sha, _ in rows if looked.get(m, u) == eyes}
+            can = pipe.viewable(eyes, list(some))
+            n += pipe.look({u}, {m: sha for m, sha in some.items() if m in can}, [], told=told)
     return n
 
 
-def _unlook(conn, moments: list[str]) -> None:
-    """Take back what no person has looked at and nobody has answered yet."""
-    conn.execute("UPDATE almanac.moment m SET upload='waiting', allowed_sha=NULL, allowed_to=NULL WHERE id = ANY(%s) AND upload='allowed' AND looked_by IS NULL "
-                 "AND NOT EXISTS (SELECT 1 FROM almanac.answer a WHERE a.moment_id = m.id)", (moments,))
+def _unlook(conn, moments: list[str], told: list[str] = ()) -> None:
+    """Take back what no person has looked at, or looked at for others than who would get it now, and nobody has answered yet."""
+    conn.execute("UPDATE almanac.moment m SET upload='waiting', allowed_sha=NULL, allowed_to=NULL, looked_by=NULL WHERE id = ANY(%s) AND upload='allowed' "
+                 "AND (looked_by IS NULL OR (%s::text[] <@ allowed_to) IS NOT TRUE) AND NOT EXISTS (SELECT 1 FROM almanac.answer a WHERE a.moment_id = m.id)", (moments, list(told)))
 
 
 def _unlooked(pipe, run) -> int:

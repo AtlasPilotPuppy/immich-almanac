@@ -62,6 +62,19 @@ class Admin:
         self._people, self._counted = sorted(out, key=lambda p: -p["images"]), time.monotonic()
         return self._people
 
+    def usage(self) -> dict:
+        """What was spent, by day, step and model, and by run."""
+        self._now()
+        c, s = self.pipe.conn, self.pipe.settings
+        known = {m.id: (k, m.provider) for k, m in s.models.items()}
+        step = {"score": "score", "critic": "score", "detect": "label"}
+        rows = c.execute("SELECT date(created_at), tier, model, count(*), sum(cost_usd), sum(input_tokens), sum(cached_tokens), sum(output_tokens), count(*) FILTER (WHERE status = 'failed') "
+                         "FROM almanac.model_call WHERE created_at > now() - interval '400 days' GROUP BY 1, 2, 3 ORDER BY 1, 2, 3").fetchall()
+        scores = {str(n): k for n, k in c.execute("SELECT round((draft->>'score')::numeric)::int, count(*) FROM almanac.photo_score WHERE draft ? 'score' GROUP BY 1")}
+        return {"budget": s.budget_usd, "spent": Ledger(c).spent(), "scores": scores, "rows": [
+            {"day": d.isoformat(), "step": step.get(t, "write"), "tier": t, "model": known.get(m, (m.rsplit("/", 1)[-1], ""))[0], "provider": known.get(m, ("", "other"))[1], "calls": n, "usd": float(u or 0),
+             "read": int(i or 0), "cached": int(k or 0), "wrote": int(o or 0), "failed": f} for d, t, m, n, u, i, k, o, f in rows]}
+
     def post(self, path: str, body: dict) -> dict:
         self._now()
         c = self.pipe.conn
