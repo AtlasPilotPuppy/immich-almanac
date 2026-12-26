@@ -378,3 +378,35 @@ def test_a_photo_locked_in_immich_takes_its_set_out_of_reach(world, dsn):
     site._recalled = -1000.0
     site.progress()
     assert len(work(world, dsn).images) == 2 * len(rest)
+
+
+def test_a_go_ahead_ends_with_sharing_and_waits_for_a_fresh_check(world, dsn):
+    world.consent(world.a, world.b)
+    pipe = world.pipe
+    pipe.build(world.group(), 10)
+    site = Site(pipe, world.a)
+    sets = site.sets()
+    mine = [s for s in sets if s["owner"] == str(world.a)]
+    assert site.post("look", {"allow": {s["id"]: s["sha"] for s in sets}, "refuse": []})["queued"] == len(sets) > len(mine) > 1
+    world.conn.execute("UPDATE almanac.moment SET checked_at = now() - interval '1 hour'")
+    assert not work(world, dsn).images  # nobody has checked lately
+    world.conn.execute('DELETE FROM public.partner WHERE "sharedById"=%s', (world.b,))
+    fresh = Site(pipe, world.a)
+    fresh._recalled = -1000.0
+    fresh.progress()
+    world.conn.execute("UPDATE almanac.job SET run_after=now()")
+    assert len(work(world, dsn).images) == 2 * len(mine)  # the partner's sets were withdrawn
+
+
+def test_withdrawing_never_undoes_a_refusal(world):
+    world.consent(world.a)
+    pipe = world.pipe
+    pipe.build(world.group(), 10)
+    site = Site(pipe, world.a)
+    one = site.sets()[0]
+    site.post("look", {"allow": {one["id"]: one["sha"]}, "refuse": []})
+    real = pipe.viewable
+    pipe.viewable = lambda *a: (site.pipe.look({world.a}, {}, [one["id"]]), set())[1]  # refused while the check runs
+    pipe.recall(world.a, {world.a})
+    pipe.viewable = real
+    assert world.conn.execute("SELECT upload FROM almanac.moment WHERE id=%s", (one["id"],)).fetchone()[0] == "refused"

@@ -76,8 +76,8 @@ class Site:
     def progress(self) -> dict:
         self.pipe.recheck(self.user)
         if time.monotonic() - self._recalled > 60:
-            self._recalled = time.monotonic()
             self.pipe.recall(self.user, self.may_send())
+            self._recalled = time.monotonic()
         s, queue = self.pipe.settings, Queue(self.pipe.conn)
         problem = self.pipe.conn.execute("SELECT last_error FROM almanac.job WHERE state IN ('queued','dead') AND last_error IS NOT NULL "
                                          "ORDER BY id DESC LIMIT 1").fetchone()
@@ -144,7 +144,7 @@ class Site:
                 raise ValueError("ids are text")
             can = self.pipe.viewable(self.user, list(allow))  # what could not be looked at cannot be allowed
             allow = {m: sha for m, sha in allow.items() if m in can}
-            return {"queued": self.pipe.look(self.may_send(), allow, refuse), **self.progress()}
+            return {"queued": self.pipe.look(self.may_send(), allow, refuse, by=self.user), **self.progress()}
         if path == "held":
             return self.pipe.held(self.user, self.may_send(), body.get("pile"), max(0, int(body.get("skip") or 0)))
         if path == "review":

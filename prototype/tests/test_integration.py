@@ -14,9 +14,9 @@ from almanac.source.db import ImmichDB, UnsupportedImmichVersion
 
 def test_migrations_apply_once_and_roll_back(conn):
     assert store.migrate(conn) == []
-    assert store.rollback(conn) == "0003_held_back" and store.rollback(conn) == "0002_pipeline" and store.rollback(conn) == "0001_init"
+    assert store.rollback(conn) == "0004_go_ahead" and store.rollback(conn) == "0003_held_back" and store.rollback(conn) == "0002_pipeline" and store.rollback(conn) == "0001_init"
     assert conn.execute("select to_regclass('almanac.job')").fetchone()[0] is None
-    assert store.migrate(conn) == ["0001_init", "0002_pipeline", "0003_held_back"]
+    assert store.migrate(conn) == ["0001_init", "0002_pipeline", "0003_held_back", "0004_go_ahead"]
 
 
 def test_source_reads_in_pages_and_is_read_only(dsn, conn, make):

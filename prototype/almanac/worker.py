@@ -24,7 +24,7 @@ from almanac.source.api import ImmichAPI
 
 
 LEASE = 900       # seconds; longer than one model can take with all its retries
-CHECKED = "10 minutes"  # how fresh the last look at Immich's sharing must be before an album is made
+CHECKED = "10 minutes"  # how fresh the last look at Immich's sharing must be before a set is sent or an album is made
 
 
 def own_names(conn, settings, owner) -> dict:
@@ -37,9 +37,12 @@ def own_names(conn, settings, owner) -> dict:
 
 def do_detect(conn: psycopg.Connection, settings: Settings, providers, queue: Queue, job: Job) -> None:
     payload = job.payload
-    row = conn.execute("SELECT owner_id, context, allowed_sha, upload FROM almanac.moment WHERE id=%s", (payload["moment"],)).fetchone()
+    row = conn.execute("SELECT owner_id, context, allowed_sha, upload, checked_at > now() - %s::interval FROM almanac.moment WHERE id=%s",
+                       (CHECKED, payload["moment"])).fetchone()
     if not row or row[3] != "allowed" or row[2] != payload["sha"]:
         return  # refused, rebuilt or redrawn since: the go-ahead no longer holds
+    if not row[4]:
+        raise NotReady("sharing is checked once more before a set is sent: open the page")
     if not re.fullmatch(r"[0-9a-f]{16}", payload["moment"]):
         raise ValueError("unexpected moment id")
     image = (settings.data_dir / "sheets" / f"{payload['moment']}.jpg").read_bytes()

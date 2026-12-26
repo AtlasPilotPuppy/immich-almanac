@@ -124,7 +124,7 @@ description. Nudity and children bathing deserve a stricter limit than chats and
 14. **The page serves one person per process**, with a secret address instead of a login. Job counts, spending and the
     last error on it cover everybody.
 15. **No clean-up.** Withdrawing consent stops sending but keeps answers, stored replies and contact sheets.
-16. **Album making depends on an open page**, because only the host process can see who shares with whom.
+16. **Sending and album making depend on an open page**, because only the host process can see who shares with whom.
 17. **No measure of success over time:** share of proposals approved, titles edited, sets held back, cost per approved album.
 
 ## Suggested order

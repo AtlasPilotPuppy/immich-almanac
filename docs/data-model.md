@@ -5,6 +5,7 @@ Implemented in `contracts/migrations`:
 | Migration | Tables |
 |---|---|
 | `0001_init` | `user_setting`, `job`, `run`, `change`, `model_call` |
+| `0004_go_ahead` | who allowed a set, and when that was last checked |
 | `0003_held_back` | `reviewed_asset`; why a photo is held back; what a trip preview shows |
 | `0002_pipeline` | `user_setting.profile`, `moment`, `moment_asset`, `refused_asset`, `answer`, `trip`, `trip_asset`, `trip_moment` |
 

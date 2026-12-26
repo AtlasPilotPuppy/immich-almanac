@@ -381,16 +381,21 @@ class Pipeline:
         return {m for m, ids in photos.items() if ids <= seen}
 
     def recall(self, user: UUID, owners: set[UUID]) -> int:
-        """Withdraw the go-ahead for queued sets with a photo that has since been hidden, locked or deleted in Immich."""
-        waiting = [r[0] for r in self.conn.execute(
-            "SELECT id FROM almanac.moment WHERE upload='allowed' AND owner_id = ANY(%s) AND id IN "
-            "(SELECT payload->>'moment' FROM almanac.job WHERE kind='detect' AND state='queued')", (sorted(owners),))]
-        gone = sorted(set(waiting) - self.viewable(user, waiting)) if waiting else []
-        self.conn.execute("UPDATE almanac.moment SET upload='waiting', allowed_sha=NULL WHERE id = ANY(%s)", (gone,))
-        return len(gone)
+        """Check this person's go-aheads that are still waiting or being worked on. Withdraw those whose owner no longer
+        shares or agrees (is not in owners), or with a photo hidden, locked or deleted since. Renew the others: the worker
+        sends a set only soon after this, because it cannot look at Immich's sharing itself."""
+        rows = self.conn.execute(
+            "SELECT id, owner_id FROM almanac.moment WHERE upload='allowed' AND allowed_by=%s AND id IN "
+            "(SELECT payload->>'moment' FROM almanac.job WHERE kind='detect' AND state IN ('queued','running'))", (user,)).fetchall()
+        if not rows:
+            return 0
+        good = self.viewable(user, [m for m, owner in rows if owner in owners])
+        self.conn.execute("UPDATE almanac.moment SET checked_at=now() WHERE id = ANY(%s) AND upload='allowed'", (sorted(good),))
+        return self.conn.execute("UPDATE almanac.moment SET upload='waiting', allowed_sha=NULL WHERE id = ANY(%s) AND upload='allowed'",
+                                 ([m for m, _ in rows if m not in good],)).rowcount
 
-    def look(self, owners: set[UUID], allow: dict[str, str], refuse: list[str]) -> int:
-        """Record which sets may be sent. A go-ahead counts only for the exact sheet that was on the page."""
+    def look(self, owners: set[UUID], allow: dict[str, str], refuse: list[str], by: UUID | None = None) -> int:
+        """Record which sets may be sent, and by whose word (default: the owner's own setting). A go-ahead counts only for the exact sheet that was on the page."""
         sent = 0
         with self.conn.transaction():
             self.conn.execute("UPDATE almanac.moment SET upload='refused', allowed_sha=NULL WHERE id = ANY(%s) AND owner_id = ANY(%s)",
@@ -401,8 +406,9 @@ class Pipeline:
             for m, sha in allow.items():
                 if m in refuse:
                     continue
-                row = self.conn.execute("UPDATE almanac.moment SET upload='allowed', allowed_sha=%s WHERE id=%s AND sheet_sha=%s "
-                                        "AND owner_id = ANY(%s) AND upload <> 'refused' RETURNING owner_id", (sha, m, sha, list(owners))).fetchone()
+                row = self.conn.execute("UPDATE almanac.moment SET upload='allowed', allowed_sha=%s, "
+                                        "allowed_by=COALESCE(%s, owner_id), checked_at=now() WHERE id=%s AND sheet_sha=%s "
+                                        "AND owner_id = ANY(%s) AND upload <> 'refused' RETURNING owner_id", (sha, by, m, sha, list(owners))).fetchone()
                 if row:
                     route = self.route(row[0])
                     sent += Queue(self.conn).enqueue("detect", f"{m}:{sha[:16]}:{route}", {"moment": m, "sha": sha, "route": route}, again=True)

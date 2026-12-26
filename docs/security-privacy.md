@@ -12,6 +12,8 @@ of activities they added. Never originals, emails, people's names, or face embed
 By default a person first looks at each contact sheet. Their go-ahead is tied to the hash of that exact file, and the
 worker checks the hash, the consent and the budget again just before sending. A set held back stays back: the refusal is
 kept per photo, so it survives a rebuild. If a moment's photos change, it needs a new look.
+The worker sends a set only within ten minutes of the last check that whoever allowed it may still see every photo in it. The
+open page renews that check, so closing it for longer pauses sending.
 
 ## Local sensitivity gate
 Before any upload, a local check holds back likely nude, bathing, or medical images and documents
