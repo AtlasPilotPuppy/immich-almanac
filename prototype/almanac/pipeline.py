@@ -627,6 +627,8 @@ class Pipeline:
         """Draw new sheets also for sets somebody allowed. Their go-ahead was for the old sheet, so it ends, and what was written from
         it waits until the new one was looked at."""
         self.conn.execute("UPDATE almanac.moment SET upload='waiting', allowed_sha=NULL WHERE id = ANY(%s) AND upload='allowed'", (moments,))
+        # Without any picture on the disk there is nothing to draw, and nothing to look at either.
+        self.conn.execute("UPDATE almanac.moment SET sheet_sha=NULL, tiles=NULL WHERE id = ANY(%s) AND upload='waiting'", (moments,))
         return self.prepare(moments)
 
     def prepare(self, chosen: list[str]) -> int:

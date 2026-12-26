@@ -62,8 +62,8 @@ means among the softest eighth of its kind, not that the photo is bad.
 
 ## Weak spots
 
-1. Sheets that were allowed before stacking came first still show the same picture more than once. `Pipeline.redraw` draws new ones, but each
-   needs a new look, and the models are asked again.
+1. Sheets allowed before stacking came first can show a picture more than once. `Pipeline.redraw` draws new ones, but each needs a new look,
+   and the models are asked again.
 2. The choice of the sharper frame has not been compared with people's own choices yet: see [quality gate](pipeline/quality-gate.md).
 3. Moments of fewer than four different pictures get no labels and no caption, though they are in the album.
 4. The local tag hint can be wrong and is still shown to the models.

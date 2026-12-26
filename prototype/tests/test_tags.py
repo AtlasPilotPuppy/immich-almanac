@@ -123,6 +123,8 @@ def test_a_new_sheet_ends_the_go_ahead_and_the_models_are_asked_again(world, dsn
     assert pipe.prepare([mid]) == 0 and pipe.redraw([mid]) == 1
     assert conn.execute("SELECT upload, allowed_sha, sheet_sha IS NOT NULL FROM almanac.moment WHERE id=%s", (mid,)).fetchone() == ("waiting", None, True)
     assert mid in {s["id"] for s in Site(pipe, world.a).sets()}
+    pipe.db.thumbnails = lambda ids: [None] * len(ids)  # the files are gone: no old sheet stays to be allowed
+    assert pipe.redraw([mid]) == 0 and mid not in {s["id"] for s in Site(pipe, world.a).sets()}
 
 
 def shared_album(world, *people):  # noqa: F811

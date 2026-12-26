@@ -144,7 +144,8 @@ function look(){let left=S.sets.filter(s=>!s.allowed);const out=[el('h1',{},'A q
   out.push(p(`Each picture below is exactly what would be sent, to ${S.providers.join(' and ')}, with the date, place and your own tag names. Trips you allow may later get captions: for those the same pictures, and a few single ones a little larger, are sent with the time, light, weather, ${S.signs_level==='all'?'words on signs':'harmless words on signs'} and ${S.names_level==='names'?'first names of the people recognised':'people as P1, P2, without names'}. Received pictures, screenshots and photos that look private (see Held back) are already left out, but please check. Tap any set that should stay here.`));
   // one whole trip at a time, chapters together, so that a go-ahead covers only what is on the screen
   const root=id=>{const t=S.trips.find(t=>t.id===id);return t?.parent&&S.trips.some(x=>x.id===t.parent)?root(t.parent):t?id:''},count=new Map;for(const s of left)count.set(root(s.trip),(count.get(root(s.trip))||0)+1);
-  const order=[...count].sort((a,b)=>b[1]-a[1]);if(lookTrip!=='all'&&!count.has(lookTrip))lookTrip=order[0][0];
+  const order=[...count];  // newest first, as the sets come
+  if(lookTrip!=='all'&&!count.has(lookTrip))lookTrip=order[0][0];
   if(order.length>1){const pick=el('select',{ariaLabel:'Trip',onchange:()=>{lookTrip=pick.value;hold.clear();show()}},...order.map(([k,n])=>el('option',{value:k,selected:k===lookTrip},`${S.trips.find(t=>t.id===k)?.title||'Other moments'} (${n})`)),el('option',{value:'all',selected:lookTrip==='all'},`All of them (${left.length})`));
     out.push(el('div',{className:'row'},el('b',{},'Waiting:'),pick,el('span',{className:'muted'},'The button at the bottom allows only what is shown.')))}
   if(lookTrip!=='all')left=left.filter(s=>root(s.trip)===lookTrip);
