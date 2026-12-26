@@ -164,7 +164,7 @@ def test_bursts_are_frames_close_in_time_that_look_alike():
 
 
 def said_by(score, mark, kind="animal"):
-    return {"feeling": 7 if score > 6 else 4, "expresses": ["funny", "calm"] if score > 6 else ["funny"], "why": "Fence in front, good light.", "kind": kind, "score": score, **{k: {"score": score, "marks": ["golden", *mark] if k == "light" else []} for k in quality.DIMENSIONS}}
+    return {"feeling": 7 if score > 6 else 4, "expresses": ["nothing", "funny", "cute"] if score > 6 else ["funny"], "why": "Fence in front, good light.", "kind": kind, "score": score, **{k: {"score": score, "marks": ["golden", *mark] if k == "light" else []} for k in quality.DIMENSIONS}}
 
 
 def test_critics_draft_and_a_person_corrects(world):  # noqa: F811
@@ -260,7 +260,7 @@ def test_critics_who_disagree_leave_the_kind_to_the_server():
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate(said_by(11, []), r.schema)
     both = critic.together([critic.draft(said_by(4, [])), critic.draft(said_by(7, []))], "animal")
-    assert both["feeling"] == 5.5 and both["expresses"] == ["funny"]  # what they agree on
+    assert both["feeling"] == 5.5 and both["expresses"] == ["funny"] and critic.draft(said_by(7, []))["expresses"] == ["funny", "cute"]  # what they agree on; nothing stands alone
     assert "Light: Faces are very dark" in r.prompt and "5.5 of 10" in r.prompt
 
 

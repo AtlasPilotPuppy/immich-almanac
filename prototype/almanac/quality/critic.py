@@ -43,8 +43,9 @@ def request(image: bytes, measured: dict[str, list[str]], technical: float | Non
             "score": {"type": "integer", "enum": list(range(11))}, "marks": {"type": "array", "items": {"type": "string", "enum": list(marks)}}}}
     f = quality.FEELING
     lines.append(f"\nfeeling: a question of its own, not about quality. {f['ask']} A dark, crooked or blurred photo may have an 8, a flawless one a 2: do not let the craft pull it down, "
-                 f"nor the feeling lift the craft. Funny counts as much as moving, animals as much as people. 0 = {f['low']}. 5 = {f['middle']}. 10 = {f['high']}.\n"
-                 "expresses: what plainly shows, none to three: " + "; ".join(f"{k} = {v}" for k, v in f["options"].items()))
+                 "nor the feeling lift the craft. Funny counts as much as moving, animals as much as people. " + " ".join(f"{n} = {x}." for n, x in f["scale"].items())
+                 + "\nexpresses: one to three, only what plainly shows, the strongest first. nothing stands alone: "
+                 + "; ".join(f"{k} = {v['name']}" for k, v in f["options"].items()))
     props["expresses"] = {"type": "array", "items": {"type": "string", "enum": list(f["options"])}}
     props["feeling"] = {"type": "integer", "enum": list(range(11))}
     props["score"] = {"type": "integer", "enum": list(range(11))}
@@ -64,7 +65,7 @@ def together(drafts: list[dict], kind: str) -> dict:
     said = {d["kind"] for d in drafts}
     return {"kind": said.pop() if len(said) == 1 else kind, "score": mean([d["score"] for d in drafts]), "scores": {k: mean([d["scores"][k] for d in drafts]) for k in quality.DIMENSIONS},
             "marks": {k: v for k, v in marks.items() if v}, "why": drafts[0]["why"],
-            "feeling": mean([d["feeling"] for d in drafts]), "expresses": [x for x in drafts[0]["expresses"] if all(x in d["expresses"] for d in drafts)]}
+            "feeling": mean([d["feeling"] for d in drafts]), "expresses": [x for x in drafts[0]["expresses"] if all(x in d["expresses"] for d in drafts)] or drafts[0]["expresses"][:1]}
 
 
 def draft(said: dict) -> dict:
@@ -72,4 +73,4 @@ def draft(said: dict) -> dict:
     scores = {k: said[k]["score"] for k in quality.DIMENSIONS}
     marks = {k: list(dict.fromkeys(said[k]["marks"])) for k in quality.DIMENSIONS if said[k]["marks"]}
     return {"kind": said["kind"], "score": said["score"], "scores": scores, "marks": marks, "why": " ".join(said["why"].split())[:240],
-            "feeling": said["feeling"], "expresses": list(dict.fromkeys(said["expresses"]))[:3]}
+            "feeling": said["feeling"], "expresses": ([x for x in dict.fromkeys(said["expresses"]) if x != "nothing"] or list(dict.fromkeys(said["expresses"])))[:3]}

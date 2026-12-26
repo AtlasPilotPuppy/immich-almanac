@@ -72,13 +72,18 @@ def _kin(pipe, me, named: dict[str, str]) -> set[str]:
 def points(why=(), feeling: float | None = None) -> int:
     """feeling: what the photo expresses, 0 to 10, if somebody said."""
     felt = next((n for least, n in RULES["feeling"] if feeling is not None and feeling >= least), 0)
-    return min(RULES["most"], felt + sum(RULES["reasons"][k]["points"] for k in why))
+    return min(len(RULES["lift"]) - 1, felt + sum(RULES["reasons"][k]["points"] for k in why))
+
+
+def album_score(quality: float, why=(), feeling: float | None = None) -> float:
+    """The two steps together: how good it is, and what it means."""
+    return quality if quality < RULES["from"] else min(10, quality + RULES["lift"][points(why, feeling)])
 
 
 def good_for(score: float, why=(), feeling: float | None = None) -> str:
     """"best", "album", "keep" or "out", as in contracts/quality.toml."""
     if score >= 8:
         return "best"
-    if score >= RULES["alone"] or score >= RULES["from"] and score + points(why, feeling) >= RULES["album"]:
+    if album_score(score, why, feeling) >= RULES["album"]:
         return "album"
     return "keep" if score >= 3 else "out"

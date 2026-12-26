@@ -15,7 +15,9 @@ def test_reasons_lift_an_ordinary_photo_but_never_a_failed_one_or_into_a_frame()
     assert g(5, [], 7) == "album" and g(5, [], 6) == "keep" and g(5, ["trip"], 6) == "album"  # two tired dogs, badly lit
     assert g(4, ["family", "day"], 9) == "album" and g(3, list(worth.RULES["reasons"]), 10) == "keep" and g(1, ["family"], 10) == "out"
     assert g(7, list(worth.RULES["reasons"]), 10) == "album"  # a print goes by quality
-    assert worth.points(worth.RULES["reasons"], 10) == worth.RULES["most"]
+    assert worth.points(worth.RULES["reasons"], 10) == 3
+    s = worth.album_score
+    assert (s(5), s(5, ["trip"]), s(5, ["family"]), s(4, ["family"], 7), s(3, ["family"], 9), s(9.5, ["family"], 9)) == (5, 5.5, 6, 6, 3, 10)
 
 
 def test_who_is_on_it_counts_for_the_one_who_named_them(world):  # noqa: F811

@@ -228,15 +228,37 @@ high = "A way of seeing this that nobody else had"
 measured = []
 strengths = { angle = "Unusual angle", idea = "A real idea", technique = "Special technique" }
 
-# What a photo expresses, apart from how good it is. It never changes the score: a dark, crooked photo can be the one everybody laughs at.
-# Together with contracts/worth.toml it decides whether an ordinary photo belongs in an album.
+# What a photo expresses, apart from how good it is. It never changes the quality: a dark, crooked photo can be the one everybody laughs at.
+# Together with contracts/worth.toml it makes the album score. options: only what anybody can see in the picture, never what only the family knows.
+# looks: phrases for Immich's own CLIP model.
 [feeling]
 name = "What it expresses"
-ask = "Would somebody who loves these people, animals or places smile, laugh or be moved when it turns up in ten years?"
-low = "Says nothing: a thing, a view or a face without any expression"
-middle = "Pleasant, but like many others"
-high = "Nobody who knows them can look at it without feeling something"
-options = { joy = "Smiles and laughter", funny = "Funny", tender = "Affection", proud = "Pride", excited = "Excitement", wonder = "Wonder", calm = "Peace and quiet", solemn = "Solemn", character = "So typical of them" }
+ask = "How much would it mean to somebody who loves these people, animals or places, when it turns up in ten years?"
+[feeling.scale]
+0 = "Nothing: a slip, a receipt, a thing"
+1 = "Hardly anything"
+2 = "Little: a view or a face like any other"
+3 = "A little: one remembers where it was"
+4 = "Some: an ordinary hour"
+5 = "Pleasant, but like many others"
+6 = "Warm: one stops for a moment"
+7 = "One smiles, laughs or is touched"
+8 = "Strong: one shows it to the others"
+9 = "Unforgettable: it stands for that whole time"
+10 = "The one photo of a life"
+[feeling.options]
+joy = { name = "Smiles and laughter", looks = ["people smiling happily at the camera", "people laughing out loud"] }
+funny = { name = "Funny or silly", looks = ["a funny photo of someone making a silly face", "an animal in a funny pose"] }
+tender = { name = "Hug or closeness", looks = ["two people hugging", "a person cuddling a pet or a child"] }
+cute = { name = "Cute", looks = ["a cute puppy or kitten", "an adorable small child", "a sleepy pet at home"] }
+gathering = { name = "Everybody together", looks = ["a big family posing together", "friends sitting around a table together"] }
+celebration = { name = "Celebration", looks = ["a birthday party with a cake", "fireworks and a crowd celebrating", "people dancing at a wedding"] }
+ceremony = { name = "Ceremony or tradition", looks = ["a religious ceremony", "people in traditional festive clothes"] }
+achievement = { name = "Made it", looks = ["a hiker standing on a mountain summit", "a graduate in a gown", "a runner at the finish line"] }
+excited = { name = "Adventure or excitement", looks = ["someone paragliding or climbing", "a person skiing down a slope", "people on an adventure outdoors"] }
+wonder = { name = "Breathtaking place", looks = ["a breathtaking mountain landscape", "the northern lights in the night sky", "a spectacular sunset"] }
+home = { name = "Everyday life", looks = ["an ordinary day at home", "someone cooking in the kitchen", "people relaxing on a sofa"] }
+nothing = { name = "Nothing in particular", looks = ["a photo of an object for reference", "a parking lot", "a plain wall or floor", "a screenshot or a document"] }
 
 # What to do with it. Asked last.
 [questions.keep]

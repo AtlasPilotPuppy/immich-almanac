@@ -50,7 +50,9 @@ dimensions, faults and strengths. The person corrects what they see differently,
   place setting of everybody concerned is read again before each photo.
 - Only a change of the number that was shown moves later drafts (`shown`). Agreeing never does, or rounding alone would push the drafts further with every answer.
 - What a photo expresses (`feeling`, 0 to 10, and words such as funny, affection, smiles) is asked apart from its quality, and never changes the score.
-  On 36 public photos the two critics agreed on it (0.65), and it hardly followed the light (0.21, the score 0.66). Asking it left the scores where they were (+0.14).
+  The words are only what anybody can see in a picture. A first list with moods ("peace and quiet", "so typical of them") was a catch-all: on 36 public photos the two
+  critics agreed on the number at 0.65; with the present list and a sentence for every number at 0.80, with a word in common on 94%. It hardly follows the light (0.19). A free guess
+  from Immich's own vectors named a word that either critic used on 44% only, so it is not shown.
 - A draft pulls towards itself. Agreement on corrected drafts therefore looks better than it is; whether the server may pick on its own has to be shown on photos scored without a draft.
 
 How the critics compare with people, on 120 public photos (rank correlation; technical on 40 of KonIQ-10k, the rest on 80 of AADB):
@@ -112,6 +114,7 @@ A weak photo can matter: everybody on one sofa, two dogs asleep in bad light. Th
 | On a trip | 1 | trips; alone it lifts nothing |
 | What it expresses | 1 from 6, 2 from 7 | a person, or the critics' draft |
 
-At most 3 points count. An album takes a photo from score 6, or from score 4 if score and points reach 7. Below 4 nothing helps, and prints go by quality alone.
+At most 3 points count. They make the **album score**, a second score: quality plus 0.5, 1 or 2 for one, two or three points. An album takes photos from an album score
+of 6. A quality below 4 is never lifted, and prints go by quality alone.
 Who somebody is counts only in a person's own photos and only for that person. All of it is worked out on the server; no reason is sent to a model.
 So far it fills in "What is it good for?" for a person to correct. Albums will use it once enough answers show that it agrees with people.
