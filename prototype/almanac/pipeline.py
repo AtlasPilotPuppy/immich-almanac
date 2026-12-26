@@ -83,8 +83,13 @@ class Pipeline:
                 people)
 
     def pool_members(self, owner: UUID) -> tuple[UUID, ...]:
-        """The person and the partners they form one library with."""
-        return next((g.members for g in self.groups() if g.source == "partners" and owner in g.members), (owner,))
+        """The person and everyone they form one library with. Two of these partners need not share with each other, so this
+        only tells which trips the person took alone. What a group sees comes from its own members."""
+        return tuple(sorted({owner}.union(*(g.members for g in self.groups() if g.source == "partners" and owner in g.members))))
+
+    def deciders(self, group: groups.Group) -> tuple[UUID, ...]:
+        """Whose photos decide which trips this group had."""
+        return self.pool_members(group.members[0]) if group.source == "own" else group.contributors
 
     # --- photos and moments ---------------------------------------------------------------------------------
 
@@ -190,7 +195,7 @@ class Pipeline:
     # --- trips ----------------------------------------------------------------------------------------------
 
     def _others(self, group: groups.Group) -> Photos | None:
-        people = {*group.contributors, *(() if group.pool else self.pool_members(group.members[0]))}
+        people = {*group.contributors, *self.deciders(group)}
         rows = [r for r in self.db.album_photos(list(group.shared_albums), self.settings.date_floor)
                 if UUID(r[1]) not in people] if group.shared_albums else []
         if not rows:
@@ -206,7 +211,7 @@ class Pipeline:
     def pool(self, group: groups.Group):
         """(libraries, others): everyone whose photos decide which trips there were."""
         # An album's photos were chosen by people and are already shared, so nothing needs comparing or filtering.
-        people = group.contributors if group.pool else self.pool_members(group.members[0])
+        people = self.deciders(group)
         libraries = {o: self.library(o, vectors=not group.pool) for o in people}
         others = self._others(group)
         if group.pool:  # days, places and people come from the shared photos alone, not from what else somebody took
@@ -238,9 +243,7 @@ class Pipeline:
         found = trips.together(libraries, others)
         if not group.pool:  # a trip belongs to those who were on it
             found = [t for t in trips.there(found, libraries, self.met(libraries), others)
-                     if len(t.travellers) > 1 or len(group.members) == 1 and set(t.travellers) <= set(group.members)]
-            if len(group.members) == 1:
-                found = [t for t in found if len(t.travellers) == 1]
+                     if set(t.travellers) <= set(group.members) and (len(t.travellers) == 1) == (len(group.members) == 1)]
             libraries = {o: p for o, p in libraries.items() if o in group.contributors}
         lib = lambda o: libraries.get(o, others)
         moment_of = {}

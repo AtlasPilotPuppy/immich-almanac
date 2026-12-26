@@ -592,3 +592,22 @@ def test_who_lived_here_depends_on_the_date():
     for bad in (["2024-13", None], ["2024-07", "2024-01"], ["soon", None]):
         with pytest.raises(ValueError):
             profile._months(bad)
+
+
+def test_two_partners_who_do_not_share_with_each_other_stay_apart(world):
+    world.conn.execute('INSERT INTO public.partner ("sharedById","sharedWithId","inTimeline") VALUES (%s,%s,true)', (world.c, world.a))
+    for d in range(30):
+        world.photo(world.c, d, HOME, "Hometown", "Home")
+    for d in (50, 51, 52):  # a and c, without b
+        for who in (world.a, world.c):
+            for n in range(5):
+                world.photo(who, d, (50.0, -100.0), "Lonely", "North", minutes=n * 3 + (who == world.c))
+    pairs = [g for g in world.pipe.groups_of(world.a) if g.source == "partners"]
+    assert {frozenset(g.members) for g in pairs} == {frozenset((world.a, world.b)), frozenset((world.a, world.c))}
+    for who in (world.a, world.b, world.c):
+        for g in world.pipe.groups_of(who):
+            world.pipe.build(g, 10)
+    seen = {who: {(t["title"].split(",")[0], frozenset(t["by"])) for t in Site(world.pipe, who).trips()} for who in (world.a, world.b, world.c)}
+    a, b, c = map(str, (world.a, world.b, world.c))
+    assert seen[world.b] == {("Faraway", frozenset((a, b)))} and seen[world.c] == {("Lonely", frozenset((a, c)))}
+    assert seen[world.a] == seen[world.b] | seen[world.c]
