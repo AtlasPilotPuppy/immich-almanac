@@ -12,6 +12,7 @@ from almanac.models import Reply
 from test_pipeline import START, world  # noqa: F401  (a fixture)
 
 UTC = timezone.utc
+TRAVEL = ("travel", captions.VOICES["travel"]["prompt"])
 
 
 def test_the_sun_is_where_it_should_be():
@@ -56,13 +57,45 @@ CARD = {"measured": ["Friday, 07:00"], "matched": ["place: Smallville, Norway", 
     ("Lunch in Oslo with P1.", "Oslo"),
     ("P1 after 12 kilometres.", "12"),
     ("P1 captured at sunrise.", "captured"),
+    ("An adventure for P1.", None),
     ("P1 lost her hat.", "her"),
-    ("word " * 60, "longer"),
+    ("word " * 95, "longer"),
     ("", "empty"),
 ])
 def test_a_caption_says_only_what_is_on_its_card(text, fault):
     found = captions.problems("occasion", CARD, {"caption": text})
     assert not found if fault is None else fault in " ".join(found)
+
+
+def test_a_name_the_writer_may_know_is_a_flag_and_not_worth_another_call():
+    found = captions.problems("occasion", CARD, {"caption": "P1 below the Jotunheimen, after 12 kilometres."})
+    assert found == ["numbers that are not in the facts: 12", "the name 'Jotunheimen'"] and captions.must_fix(found) == found[:1]
+
+
+def test_signs_and_names_are_told_only_when_approved():
+    texts = [("Ann, call 5551234", .99), ("12 Oak Street", .99), ("wifi password abcd", .99), ("PASSPORT Lee", .99), ("CAFE", .99)]
+    assert context.signs(texts, ["Ann Lee"]) == ["CAFE"]
+    assert context.signs(texts, ["Ann Lee"], every=True) == ["Ann, call 5551234", "12 Oak Street", "CAFE"]
+    card = captions.with_names(CARD, {"P1": "Ann", "P2": "Bo"})
+    assert "people recognised: Ann in 3, Bo in 1 of 4 pictures" in card["matched"] and card["plain"] == CARD["plain"]
+    assert not captions.problems("occasion", card, {"caption": "Ann and Bo on the ridge."})
+    from almanac.config import Settings
+    from almanac.profile import Profile, told
+    yes = Settings(names_level="names", signs_level="all")
+    assert told([Profile()], Settings()) == (False, False) and told([Profile(), Profile()], yes) == (True, True)
+    assert told([Profile(), Profile(names="codes", signs="some")], yes) == (False, False)  # the most careful one decides
+
+
+def test_own_writers_are_about_style_and_come_after_the_rules():
+    from almanac.profile import Profile, choose_voice
+    p = Profile()
+    assert choose_voice(p, "", "Grandmother", "Writes letters, always notices the food.\x00") == "own_grandmother" == p.voice
+    prompt = captions.request("photo", CARD, voice=p.voices["own_grandmother"]["prompt"]).prompt
+    assert prompt.index("they win over the voice") < prompt.index("always notices the food.") < prompt.index("FACTS") and "\x00" not in prompt
+    for bad in (("nobody",), ("", "X", "short"), ("", "", "a long enough description of it")):
+        with pytest.raises(ValueError):
+            choose_voice(p, *bad)
+    assert len({captions.version("photo", v["prompt"]) for v in captions.VOICES.values()}) == len(captions.VOICES)
 
 
 def test_names_are_put_in_here_and_never_sent():
@@ -124,7 +157,7 @@ class Writer:
         elif request.tier == "album":
             text = {"title": "Tents at the lake", "text": "Three days of tents by the lake."}
         else:
-            text = {"caption": "Tents by the lake." if "refused" in request.prompt else "Tents near Atlantis."}
+            text = {"caption": "Tents by the lake near Atlantis." if "refused" in request.prompt else "Tents he put up."}
         return Reply(json.dumps(text), 100, 20)
 
 
@@ -135,7 +168,7 @@ def written(world):
         world.pipe.build_moments(m)
     group = world.group()
     world.pipe.build_trips(group)
-    world.settings = world.pipe.settings = replace(world.settings, models=models, writers={"occasion": ["mid"], "photo": ["top", "mid"], "album": ["top"]})
+    world.settings = world.pipe.settings = replace(world.settings, models=models, writers={"occasion": ["mid"], "photo": ["top"], "album": ["top"]})
     world.consent(world.a, world.b)
     world.pipe.prepare(world.pipe.choose(group, 50))
     allow = dict(world.conn.execute("SELECT id, sheet_sha FROM almanac.moment WHERE sheet_sha IS NOT NULL").fetchall())
@@ -160,20 +193,21 @@ def test_from_allowed_sets_to_the_words_of_an_album(world):
     made = compose.Composer(world.pipe)
     count = made.compose(tid)
     assert count["occasion"] >= 3 and count["photo"] >= 3 and count["album"] >= 1
-    made.ask(tid, {"occasion": 2, "photo": 2})
+    made.ask(tid, *TRAVEL)
     run(world, writer)
     rows = world.conn.execute("SELECT c.kind, t.variant, t.answer, t.problems FROM almanac.caption c JOIN almanac.caption_text t ON t.caption_id=c.id").fetchall()
-    assert {(k, v) for k, v, *_ in rows} == {("occasion", "mid"), ("occasion", "mid-thin"), ("photo", "top"), ("photo", "mid"), ("album", "top")}
-    assert all(not bad for *_, bad in rows)                                   # the unknown name was refused, and written again without
+    assert {(k, v) for k, v, *_ in rows} == {("occasion", "mid:travel"), ("photo", "top:travel"), ("album", "top:travel")}
+    assert {tuple(bad) for k, *_, bad in rows if k != "album"} == {("the name 'Atlantis'",)}  # "he" was sent back; the name is kept, with a flag that later texts inherit
+    assert any("Tents by the lake near Atlantis." in q.prompt for _, q in writer.asked if q.tier == "album")
     trip = world.pipe.trip(tid)
     assert trip["title"].startswith("Tents at the lake, ") and trip["description"] == "Three days of tents by the lake."
     sent = " ".join(r.prompt for _, r in writer.asked if r.tier != "detect")
     assert "Test User" not in sent and str(world.a) not in sent and "Faraway" not in sent  # this family shares no places here
-    world.conn.execute("UPDATE almanac.caption_text SET verdict='wrong' WHERE variant='top'")
+    world.conn.execute("UPDATE almanac.caption_text SET verdict='wrong' WHERE variant='top:travel'")
     assert "Tents" not in world.pipe.trip(tid)["title"]
     before = len(writer.asked)
     made.compose(tid)
-    assert made.ask(tid) == 0 and len(writer.asked) == before                 # nothing changed: nothing is written again
+    assert made.ask(tid, *TRAVEL) == 0 and len(writer.asked) == before                 # nothing changed: nothing is written again
 
 
 def test_nothing_is_written_about_a_set_whose_go_ahead_was_taken_back(world):
@@ -181,7 +215,7 @@ def test_nothing_is_written_about_a_set_whose_go_ahead_was_taken_back(world):
     run(world, writer)
     made = compose.Composer(world.pipe)
     made.compose(tid)
-    made.ask(tid)
+    made.ask(tid, *TRAVEL)
     world.conn.execute("UPDATE almanac.moment SET upload='refused', allowed_sha=NULL")
     n = len(writer.asked)
     run(world, writer)
@@ -189,29 +223,66 @@ def test_nothing_is_written_about_a_set_whose_go_ahead_was_taken_back(world):
     assert made.compose(tid) == {}
 
 
-def test_texts_are_judged_without_telling_who_wrote_them(world):
+def test_voices_are_compared_chosen_and_written(world):
     from almanac.web import Site
     tid, writer = written(world), Writer()
     run(world, writer)
     made = compose.Composer(world.pipe)
     made.compose(tid)
-    made.ask(tid, {"occasion": 2, "photo": 2})
+    made.ask(tid, *TRAVEL)
+    run(world, writer)
+    assert made.ask(tid, "photographer", captions.VOICES["photographer"]["prompt"], {"occasion": 2, "photo": 1, "album": 1}) == 4
     run(world, writer)
     site = Site(world.pipe, world.a)
     got = site.captions()
-    assert got["open_pairs"] == 4 and got["score"] is None and not any(v in json.dumps(got) for v in ("mid", "top", "thin"))
-    pairs = [c for c in got["captions"] if len(c["texts"]) == 2]
-    for k, c in enumerate(pairs):
-        got = site.post("caption", {"id": c["id"], "which": 0 if k else -1, "better": True})
-    assert got["open_pairs"] == 0 and sum(s["better"] for s in got["score"].values()) == 3
-    assert site.post("caption", {"id": pairs[0]["id"], "which": 1, "verdict": "wrong"})
-    assert site.picture(f"caps/{pairs[0]['id']}.jpg")
+    several = sorted((c for c in got["captions"] if len(c["texts"]) == 2), key=lambda c: not c["picture"])
+    assert len(several) == 4 and [x["voice"] for x in several[0]["texts"]] == ["Travel writer", "Photographer"] and got["voice"] == "travel" and got["trips"][0]["missing"] == 0
+    assert any("Atlantis" in f for c in got["captions"] for x in c["texts"] for f in x["flags"])
+    got = site.post("caption", {"id": several[0]["id"], "which": 1, "better": True})
+    assert got["picked"] == {"Travel writer": 0, "Photographer": 1}
+    assert site.post("caption", {"id": several[0]["id"], "which": 1, "verdict": "wrong"}) and site.picture(f"caps/{several[0]['id']}.jpg")
+    got = site.post("voice", {"name": "Grandmother", "prompt": "Writes letters and always notices the food."})
+    assert got["voice"] == "own_grandmother" and got["trips"][0]["missing"] == len(got["captions"])
+    assert site.post("write", {"trip": tid, "voice": "own_grandmother"})["queued"] == len(got["captions"])
+    run(world, writer)
+    assert "always notices the food" in writer.asked[-1][1].prompt and site.captions()["trips"][0]["missing"] == 0
+    site.post("profile", {k: v for k, v in site.state()["profile"].items()})                # saving the other answers keeps the writers
+    assert site.captions()["voice"] == "own_grandmother"
     other = Site(world.pipe, world.c)
-    assert not other.captions()["captions"] and other.picture(f"caps/{pairs[0]['id']}.jpg") is None
-    with pytest.raises(ValueError):
-        other.post("caption", {"id": pairs[0]["id"], "which": 0, "better": True})
+    assert not other.captions()["captions"] and other.picture(f"caps/{several[0]['id']}.jpg") is None
+    for path, body in (("caption", {"id": several[0]["id"], "which": 0, "better": True}), ("write", {"trip": tid, "voice": "travel"}), ("voice", {"voice": "own_grandmother"})):
+        with pytest.raises(ValueError):
+            other.post(path, body)
     world.conn.execute("UPDATE public.asset SET visibility='locked'")
-    assert not site.captions()["captions"] and site.picture(f"caps/{pairs[0]['id']}.jpg") is None
+    assert not site.captions()["captions"] and site.picture(f"caps/{several[0]['id']}.jpg") is None
+
+
+def test_names_reach_the_writer_only_while_everybody_agrees(world, monkeypatch):
+    from dataclasses import replace
+    tid, writer = written(world), Writer()
+    run(world, writer)
+    photo = world.conn.execute("SELECT photos[1] FROM almanac.answer LIMIT 1").fetchone()[0]
+    monkeypatch.setattr(world.pipe.db, "face_boxes", lambda ids: [(a, "Zelda Moe", .5) for a in ids])
+    made = compose.Composer(world.pipe)
+    made.compose(tid)
+    made.ask(tid, *TRAVEL)
+    run(world, writer)
+    assert photo and "Zelda" not in " ".join(q.prompt for _, q in writer.asked)
+    world.settings = world.pipe.settings = replace(world.settings, names_level="names")
+    made = compose.Composer(world.pipe)
+    made.compose(tid)
+    world.conn.execute("DELETE FROM almanac.caption_text")
+    made.ask(tid, *TRAVEL)
+    n = len(writer.asked)
+    run(world, writer)
+    assert "people recognised: Zelda" in " ".join(q.prompt for _, q in writer.asked[n:]) and "Moe" not in " ".join(q.prompt for _, q in writer.asked[n:])
+    world.conn.execute("DELETE FROM almanac.caption_text")
+    made.ask(tid, *TRAVEL)
+    world.conn.execute("""UPDATE almanac.user_setting SET profile = profile || '{"names": "codes"}' WHERE owner_id=%s""", (world.b,))
+    n = len(writer.asked)
+    run(world, writer)
+    from almanac.web import Site
+    assert len(writer.asked) == n and Site(world.pipe, world.a).captions()["stopped"]["settings"] > 3  # and the page says why
 
 
 def test_medical_care_is_held_back_and_never_written_about(world):
@@ -243,7 +314,7 @@ def test_a_go_ahead_for_another_sheet_does_not_cover_a_caption(world):
     run(world, writer)
     made = compose.Composer(world.pipe)
     made.compose(tid)
-    made.ask(tid)
+    made.ask(tid, *TRAVEL)
     world.conn.execute("UPDATE almanac.moment SET sheet_sha='new', allowed_sha='new'")  # redrawn, and allowed again
     n = len(writer.asked)
     run(world, writer)
@@ -255,7 +326,7 @@ def test_words_of_an_album_go_when_a_photo_or_go_ahead_behind_them_does(world):
     run(world, writer)
     made = compose.Composer(world.pipe)
     made.compose(tid)
-    made.ask(tid)
+    made.ask(tid, *TRAVEL)
     run(world, writer)
     title = lambda: world.pipe.trip(tid)["title"]
     assert "Tents" in title()
@@ -288,7 +359,7 @@ def stops(world, change):
     run(world, writer)
     made = compose.Composer(world.pipe)
     made.compose(tid)
-    made.ask(tid)
+    made.ask(tid, *TRAVEL)
     n = len(writer.asked)
     change()
     run(world, writer)
@@ -350,7 +421,7 @@ def test_a_caption_with_an_incomplete_record_is_not_shown(world):
     run(world, writer)
     made = compose.Composer(world.pipe)
     made.compose(tid)
-    made.ask(tid)
+    made.ask(tid, *TRAVEL)
     run(world, writer)
     world.conn.execute("UPDATE almanac.caption SET sheets = sheets - moments[1]")
     assert "Tents" not in world.pipe.trip(tid)["title"] and not Site(world.pipe, world.a).captions()["captions"]

@@ -137,18 +137,20 @@ def positions(faces, who: dict[str, str]) -> str:
     return ", ".join(said + ([f"{others} other{'s' if others > 1 else ''}"] if others else []))
 
 
+SECRET = re.compile(r"(?i)\b(passwords?|pass ?code|passport|wi-?fi|account|pin|otp|licen[cs]e)\b")
 PRIVATE_TEXT = re.compile(r"(?i)@|www|http|\.(com|org|net|in|de)\b|\b(street|st|road|rd|avenue|ave|lane|ln|drive|dr|marg|nagar|colony|sector|block|flat|house no|plot|apt|"
                           r"apartment|floor|phone|tel|mob|mobile|passport|licen[cs]e|account|password|wifi|wi-fi)\b.*\d|\d.*\b(street|st|road|rd|avenue|ave|lane|ln|drive|dr|marg|"
                           r"nagar|colony|sector|block|floor)\b|\b(password|passport|wifi|wi-fi)\b")
 
 
-def signs(texts, names=()) -> list[str]:
+def signs(texts, names=(), every: bool = False) -> list[str]:
     """Readable words in the pictures, such as a sign or a summit board. Without anything that looks like a number, an address or a
-    name of somebody known. texts: (text, how sure from 0 to 1); names: full names."""
-    hidden, out = name_words(names), []
+    name of somebody known. texts: (text, how sure from 0 to 1); names: full names.
+    every: the family approved names, numbers and addresses too. Passwords and papers stay out in any case."""
+    hidden, out = set() if every else name_words(names), []
     for text, sure in texts:
         words = " ".join(str(text).split())
-        if sure < 0.9 or len(re.sub(r"[\W\d_]", "", words)) < 4 or len(re.sub(r"\D", "", words)) >= 4 or PRIVATE_TEXT.search(words):
+        if sure < 0.9 or len(re.sub(r"[\W\d_]", "", words)) < 4 or SECRET.search(words) or not every and (len(re.sub(r"\D", "", words)) >= 4 or PRIVATE_TEXT.search(words)):
             continue
         if any(w.casefold() in hidden for w in re.findall(r"\w+", words)):
             continue

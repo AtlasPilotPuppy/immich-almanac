@@ -7,7 +7,7 @@ withdrawing applies at once. One refusal blocks a shared contact sheet.
 
 ## What may leave the server
 Previews or smaller, and the context block: date, place at the level the user chose, local tags, and the names
-of activities they added. Never originals, emails, people's names, or face embeddings.
+of activities they added. Never originals, emails or face embeddings. People's first names only go to the writers of captions, and only when approved.
 
 By default a person first looks at each contact sheet. Their go-ahead is tied to the hash of that exact file, and the
 worker checks the hash, the consent and the budget again just before sending. A set held back stays back: the refusal is
@@ -50,9 +50,9 @@ free text from a model is length-limited and never interpreted as a command.
 ## Captions
 
 Writing a caption sends the contact sheet a person allowed, or one of its pictures at 512 px, and a card of facts: time, light, weather, place (as much
-as the person's place setting allows), labels, readable signs, and people as P1, P2 with their side of the picture. Names are replaced on this server,
+as the person's place setting allows), labels, readable signs, and people as P1, P2 with their side of the picture. Unless `names_level` was approved, names are replaced on this server,
 also in what other models wrote and in album names. A name written on something in a picture is of course visible in it. Weather files are fetched by
 hour for the whole world, so no place is asked for. Taking back a go-ahead stops everything that was not written yet. A caption
 records every sheet its card draws on, also those of the occasions before and after, and is neither written nor shown once one of them is withdrawn or
 redrawn, a photo can no longer be opened, the place setting got stricter, or its writer's provider was not named when the go-ahead was given. Signs are
-read only from the pictures that are sent, without names of anybody known, phone numbers or addresses.
+read only from the pictures that are sent, without names of anybody known, phone numbers or addresses unless `signs_level` was approved.

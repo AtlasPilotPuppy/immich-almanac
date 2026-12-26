@@ -65,23 +65,29 @@ def do_detect(conn: psycopg.Connection, settings: Settings, providers, queue: Qu
 
 
 def do_caption(conn: psycopg.Connection, settings: Settings, providers, queue: Queue, job: Job) -> None:
-    """Write one caption, check it, and ask once more when the check finds something."""
+    """Write one caption in one voice. The check asks once more for what is surely wrong; what is left is a flag for a person, not a reason
+    to hide the text. Whatever stops the writing is noted, and the page shows it."""
     p = job.payload
-    row = conn.execute("SELECT kind, moments, owners, builds_on, card, sha, sheets, photos, level, (SELECT members FROM almanac.trip WHERE id = trip_id) FROM almanac.caption WHERE id=%s", (p["caption"],)).fetchone()
-    if not row or not re.fullmatch(r"[0-9a-f]{16}", p["caption"]):
+    row = conn.execute("SELECT kind, moments, owners, builds_on, card, sha, sheets, photos, level, people, names, signs, "
+                       "(SELECT members FROM almanac.trip WHERE id = trip_id) FROM almanac.caption WHERE id=%s", (p["caption"],)).fetchone()
+    if not row or not re.fullmatch(r"[0-9a-f]{16}", p["caption"]) or "voice" not in p:
         return
-    kind, moments, owners, builds_on, card, sha, sheets, photos, told, members = row
-    order, rests_on = places.LEVELS.index, sorted(sheets)
+    kind, moments, owners, builds_on, card, sha, sheets, photos, level, people, names, signs, members = row
+    order, rests_on, them, model = places.LEVELS.index, sorted(sheets), [profile.load(conn, m) for m in members], settings.models[p["model"]]
+
+    def stop(why: str) -> None:
+        conn.execute("UPDATE almanac.caption SET stopped=%s WHERE id=%s", (why, p["caption"]))
+
     if not set(moments) <= set(sheets) or not captions.standing(conn, [sheets])[0]:
-        return  # somebody took back a go-ahead, or gave it for another sheet: nothing about it is written
+        return stop("withdrawn")
     counted = {r[0] for r in conn.execute("SELECT asset_id FROM almanac.moment_asset WHERE moment_id = ANY(%s) AND left_out IS NULL", (moments,))}
     if not set(photos) <= counted:
-        return  # a picture was held back since
-    if told is None or order(told) > min(order(profile.load(conn, m).places or settings.places_level) for m in members):
-        return  # they share less about places now than this card tells
-    model = settings.models[p["model"]]
+        return stop("held back")
+    now = profile.told(them, settings)
+    if level is None or order(level) > min(order(x.places or settings.places_level) for x in them) or names > now[0] or signs > now[1]:
+        return stop("settings")  # they tell less now than this card does
     if conn.execute("SELECT 1 FROM almanac.moment WHERE id = ANY(%s) AND (%s = ANY(allowed_to)) IS NOT TRUE", (rests_on, model.provider)).fetchone():
-        return  # the page did not name this provider when somebody said yes
+        return stop("provider")
     if conn.execute("SELECT 1 FROM almanac.moment WHERE id = ANY(%s) AND (checked_at > now() - %s::interval) IS NOT TRUE", (rests_on, CHECKED)).fetchone():
         raise NotReady("sharing is checked once more before anything is sent: open the page")
     image = None
@@ -89,25 +95,28 @@ def do_caption(conn: psycopg.Connection, settings: Settings, providers, queue: Q
         own = settings.data_dir / "sheets" / f"cap-{p['caption']}.jpg"
         image = (own if len(moments) > 1 or kind == "photo" else settings.data_dir / "sheets" / f"{moments[0]}.jpg").read_bytes()
         if hashlib.sha256(image).hexdigest() != sha:
-            return
+            return stop("redrawn")
     if builds_on:
-        first = settings.writers["occasion"][0]
-        done = {i: (a, bad, c) for i, a, bad, c in conn.execute("SELECT c.id, t.answer, t.problems, c.card FROM almanac.caption c JOIN almanac.caption_text t ON t.caption_id = c.id "
-                                                                "AND t.variant=%s WHERE c.id = ANY(%s)", (first, builds_on))}
-        if len(done) < len(builds_on):
+        done = {i: (a, bad, c) for i, a, bad, c in conn.execute(
+            "SELECT DISTINCT ON (c.id) c.id, t.answer, t.problems, c.card FROM almanac.caption c JOIN almanac.caption_text t ON t.caption_id = c.id WHERE c.id = ANY(%s) AND (%s OR t.voice=%s) "
+            "ORDER BY c.id, (t.voice=%s) DESC, t.better DESC NULLS LAST, t.created_at", (builds_on, p["sample"], p["voice"], p["voice"]))}
+        if len(done) < len(builds_on) and not p["sample"]:
             raise NotReady("the occasions are written first")
-        card = {**card, "written": [(f"{c['measured'][0]}: " if kind == "album" else "") + (captions.words(a) if not bad else captions.plain(c)) for a, bad, c in (done[i] for i in builds_on)]}
-    if p.get("thin"):
-        card = {"matched": card["thin"]}
-    gateway = Gateway(settings, conn, providers)
-    answer = gateway.run(model, captions.request(kind, card, image), owners)
+        card = {**card, "written": [(f"{c['measured'][0]}: " if kind == "album" else "") + (captions.plain(c) if "empty" in bad else captions.words(a))
+                                    for a, bad, c in (done[i] for i in builds_on if i in done)],
+                "doubtful": sorted({n for _, bad, _ in done.values() for n in captions.doubtful(bad)})}
+    if names:
+        card = captions.with_names(card, people)
+    gateway, ask = Gateway(settings, conn, providers), lambda fault=None: captions.request(kind, card, image, fault, p["prompt"], names)
+    answer = gateway.run(model, ask(), owners)
     bad = captions.problems(kind, card, answer)
-    if bad and queue.renew(job, LEASE):
-        answer = gateway.run(model, captions.request(kind, card, image, "; ".join(bad)), owners)
+    if (wrong := captions.must_fix(bad)) and queue.renew(job, LEASE):
+        answer = gateway.run(model, ask("; ".join(wrong)), owners)
         bad = captions.problems(kind, card, answer)
-    conn.execute("INSERT INTO almanac.caption_text (caption_id, variant, answer, problems) SELECT id, %s, %s, %s FROM almanac.caption WHERE id=%s "
-                 "ON CONFLICT (caption_id, variant) DO UPDATE SET answer=excluded.answer, problems=excluded.problems, verdict=NULL, better=NULL, created_at=now()",
-                 (p["model"] + ("-thin" if p.get("thin") else ""), Jsonb(answer), bad, p["caption"]))
+    conn.execute("INSERT INTO almanac.caption_text (caption_id, variant, voice, prompt, answer, problems) SELECT id, %s, %s, %s, %s, %s FROM almanac.caption WHERE id=%s "
+                 "ON CONFLICT (caption_id, variant) DO UPDATE SET answer=excluded.answer, prompt=excluded.prompt, problems=excluded.problems, verdict=NULL, better=NULL, created_at=now()",
+                 (f"{p['model']}:{p['voice']}", p["voice"], captions.version(kind, p["prompt"]), Jsonb(answer), bad, p["caption"]))
+    conn.execute("UPDATE almanac.caption SET stopped=NULL WHERE id=%s", (p["caption"],))
 
 
 def do_publish(conn: psycopg.Connection, settings: Settings, payload: dict) -> None:

@@ -45,6 +45,24 @@ From each person's photos of the trip:
 
 Strangers in the same town must not match: a busy place needs more days, or a face as well.
 
+## What Immich offers for asking
+Checked in v4.0.0. Immich has **no way to propose photos** or to ask somebody for them. What it has:
+
+| Part | What it does | Limits |
+|---|---|---|
+| Share an album with somebody as editor | They get a notification that opens the album, and can add their own photos | the album must exist first; no list of what is wanted |
+| Notification of type Custom (`POST /admin/notifications`) | Any title and text, to one person | needs an admin key; a click only marks it read, there is no link |
+| Comment in an album | Seen by everybody in it | not private |
+| Shared link with upload | Somebody without an account can add photos | uploads new files, does not use their library |
+
+So Almanac makes the proposal itself and lets Immich carry it:
+1. The album is made and shared with the others as editors. Immich tells them, and the notification opens it.
+2. A custom notification says it in words: "12 of your photos would fit this album", with the address of the Almanac page as text.
+3. On that page each person sees their own suggested photos, unticks any, and presses "Add these". Their own key adds them.
+4. Without a key of theirs, they can still add photos by hand in Immich, as an editor.
+
+Step 2 already tells somebody that they were matched, so it goes only to people who opted in.
+
 ## What it needs
 - **A login for each person.** Today's page serves one person per process. "Sign in with Immich" fits best: Immich checks the
   password, and Almanac learns only who it is. This comes first.

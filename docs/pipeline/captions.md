@@ -59,8 +59,22 @@ temperature is given in words only. Station records were tried first and had not
 by the city; a word from the family's own album names that is also a village on the map right there is what they call the place; else it is
 "countryside about 9 km from" the town. Every village of the world is in the local index (GeoNames, 5.2 million).
 
-**People** are sent as P1, P2, with their place in the tile. Names are put in afterwards on this server, so none is sent. Relationships
-stay with the person who set them and are not used in text that others see.
+**People** are P1, P2 on the card, with their place in the tile. Two settings decide what a writer gets, for the instance and for each person;
+in a trip of several people the most careful choice counts:
+
+| Setting | Careful (default) | Approved |
+|---|---|---|
+| `names_level` | P1, P2; names are put in on this server afterwards | first names |
+| `signs_level` | harmless words only | also names, numbers and addresses; never passwords or papers |
+
+Relationships stay with the person who set them and are never sent.
+
+## Voices
+
+Small models label, and are plain on purpose. The writers above them describe the moment, in a voice a person chooses: travel writer (default),
+photographer, family storyteller, plain, or one they write themselves. What is true, how to find the moment and what the task is stay the same
+for every voice and come first (`contracts/prompts/captions.toml`). An own voice is about style only, and is sent as typed.
+Each text keeps its voice and a hash of the wording it was asked with, so voices can be compared side by side and only what changed is written again.
 
 ## Rules for the writer
 
@@ -75,9 +89,13 @@ stay with the person who set them and are not used in text that others see.
 
 ## Check
 
-The server compares: every name, place, person and number must be on the card, and some words are never allowed. A wrong activity is not found
-this way, only by a person. One failure: asked once more with the fault named. A second
-failure: the plain fact caption ("Town, 18 November, afternoon").
+The server compares every name, person and number with the card, and looks for worn words and guessed pronouns. What is surely wrong is asked
+for once more, with the fault named. What remains is a **flag**, shown as "please check" beside the text, and never hides it: a writer may well
+know a mountain range that is not on the card. A flagged name stays flagged in every text that builds on it. A wrong activity is not found this
+way, only by a person.
+
+What stops a caption before it is written is noted too, and the page says why and where to change it: a go-ahead taken back, a picture held
+back, a stricter setting, a provider the page had not named, a sheet drawn again.
 
 Medical care is never described: one model that sees it is enough. Its photos are then held back, unless a person said they are fine.
 
@@ -104,13 +122,9 @@ Terra costs half with Flex. Sol's half price needs the Batch API, which stores f
 | Album, Sol | 4,000 / 600 | 0.014 |
 
 Measured on the first journey (74 sets, 68 occasions, 30 key images, 10 albums): labels 0.0021 a set, occasion 0.0018, key image 0.0023, album 0.0036.
-One clean pass costs about $0.40; the pilot cost $0.85 with 30 texts written twice for comparison and several rounds of corrections.
+In the travel voice, which is longer: occasion 0.0025, key image 0.003, album 0.006; one journey about $0.33.
 
 ## Pilot before the whole library
 
-One long journey, end to end, about $0.80. A person sees the captions side by side without being told which is which:
-
-1. Terra with today's context against Terra with the full card: does context pay?
-2. Terra against Sol on the same key images: does the larger model pay?
-3. Every caption is marked right, wrong or dull. **Go on** when at most 1 in 20 states something false and the full card wins at
-   least 2 of 3 comparisons. Otherwise fix the card first, not the prompt.
+The first round compared a short and a full card in a factual tone. The person found it clinical, so the second round writes one long journey in
+the travel voice, and some moments in the others, side by side. **Go on** when a person has picked a voice and at most 1 in 20 states something false.

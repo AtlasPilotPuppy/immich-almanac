@@ -161,7 +161,7 @@ ganesh_navratri = "Ganesh Chaturthi, Navratri or Durga Puja"
 eid = "Eid"
 easter = "Easter"
 fireworks = "Fourth of July or fireworks"
-puja = "puja or home worship"
+puja = "puja, havan or home worship"
 service = "religious service or baptism"
 [show]
 name = "Shows and nightlife"

@@ -607,8 +607,8 @@ class Pipeline:
                 for v in answers.values()]
         f = describe.facts(saved["stops"], seen, saved["people"], saved["home"], kind, saved.get("land"))
         dates = describe.when((first - EPOCH).days, (last - EPOCH).days)
-        wrote = compose.shown(self, tid, members) if source != "album" else None
-        return {"written": wrote is not None, "id": tid, "kind": kind, "parent": parent, "maybe": saved["maybe"], "titled": saved.get("titled", []), "first": str(first), "members": [str(m) for m in members], "source": source, "status": status, "dates": dates,
+        wrote = compose.shown(self, tid, members, profiles) if source != "album" else None
+        return {"written": wrote is not None, "flags": wrote["flags"] if wrote and title is None else [], "id": tid, "kind": kind, "parent": parent, "maybe": saved["maybe"], "titled": saved.get("titled", []), "first": str(first), "members": [str(m) for m in members], "source": source, "status": status, "dates": dates,
                 "title": title or f"{wrote['title'] if wrote else describe.title(f)}, {dates}", "typed": title is not None,
                 "description": text if text is not None else wrote["description"] if wrote else describe.description(f, own),
                 "ideas": describe.ideas(f), "looked_at": len(seen),

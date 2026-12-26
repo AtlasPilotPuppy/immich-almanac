@@ -14,19 +14,24 @@ from almanac.models import Request
 
 PROMPTS = tomllib.loads((Path(__file__).parents[2] / "contracts/prompts/captions.toml").read_text())
 GRADES = ("confirmed", "measured", "matched", "hints")
-LONGEST = {"occasion": 45, "photo": 30, "album": 140}   # words; a little more than asked for
-BANNED = re.compile(r"(?i)\b(captur\w+|memor(y|ies)|adventur\w+|breathtaking|stunning|nestled|vibrant|serene|picturesque|unforgettable|"
-                    r"embrac\w+|amidst|backdrop|testament)\b")
+LONGEST = {"occasion": 90, "photo": 60, "album": 230}   # words; a little more than asked for
+WORN = re.compile(r"(?i)\b(captur(ed|es|ing)|unforgettable|breathtaking|stunning|nestled|vibrant|serene|picturesque|amidst|backdrop|testament|memories)\b")
 PRONOUNS = re.compile(r"(?i)\b(he|she|him|his|her|hers|himself|herself)\b")
-VERSION = {k: hashlib.sha256((PROMPTS["rules"] + PROMPTS[k]).encode()).hexdigest()[:8] for k in ("occasion", "photo", "album")}  # another prompt: written again
+VOICES = PROMPTS["voices"]  # key -> {name, about, prompt}
 # Words that may begin with a capital without naming anything.
 PLAIN = set("""i a an the and or of on in at by to from with for after before during between near above below under over into onto up down
 monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september october november december
 spring summer autumn fall winter morning afternoon evening night christmas""".split())
 
 
-def request(kind: str, card: dict, image: bytes | None = None, fault: str | None = None) -> Request:
-    lines = [PROMPTS["rules"].strip(), PROMPTS[kind].strip(), "FACTS"]
+def version(kind: str, voice: str) -> str:
+    """Changes with every word a writer is told, apart from the facts. voice: its prompt."""
+    return hashlib.sha256("\0".join([PROMPTS["rules"], PROMPTS["people_named"], PROMPTS["people_coded"], PROMPTS[kind], voice]).encode()).hexdigest()[:8]
+
+
+def request(kind: str, card: dict, image: bytes | None = None, fault: str | None = None, voice: str = VOICES["plain"]["prompt"], names: bool = False) -> Request:
+    """voice: the prompt of a voice. names: the card has first names, not P1 and P2."""
+    lines = [PROMPTS["rules"].strip(), PROMPTS["people_named" if names else "people_coded"], "YOUR VOICE", voice.strip(), PROMPTS[kind].strip(), "FACTS"]
     for grade in GRADES:
         lines += [f"{grade.upper()}: {x}" for x in card.get(grade, ())]
     if card.get("written"):
@@ -36,7 +41,7 @@ def request(kind: str, card: dict, image: bytes | None = None, fault: str | None
     text = {"type": "string"}
     props = {"title": text, "text": text} if kind == "album" else {"caption": text}
     return Request(kind, "\n".join(lines), {"type": "object", "properties": props, "required": list(props), "additionalProperties": False},
-                   (image,) if image else (), max_tokens=3000)
+                   (image,) if image else (), max_tokens=1500)
 
 
 def words(answer: dict) -> str:
@@ -49,10 +54,10 @@ def _flat(text) -> str:
 
 
 def problems(kind: str, card: dict, answer: dict) -> list[str]:
-    """What in this text is not on the card. Empty: accepted."""
+    """What a person should look at in this text. None of it hides the text: see must_fix."""
     text, out = words(answer), []
     facts = " ".join(x for g in GRADES[:3] for x in card.get(g, ())) + " " + " ".join(card.get("written", ()))
-    known = set(re.findall(r"\w+", _flat(facts)))
+    known = set(re.findall(r"\w+", _flat(facts))) - {_flat(n) for n in card.get("doubtful", ())}  # a flag stays, whoever repeats the name
     if not text:
         return ["empty"]
     limit = LONGEST[kind]
@@ -61,10 +66,10 @@ def problems(kind: str, card: dict, answer: dict) -> list[str]:
     here = set(re.findall(r"\bP\d+\b", facts))
     if extra := set(re.findall(r"\bP\d+\b", text)) - here:
         out.append(f"people who are not in the facts: {', '.join(sorted(extra))}")
-    if bad := BANNED.search(text):
+    if bad := WORN.search(text):
         out.append(f"the word '{bad[0]}'")
     if bad := PRONOUNS.search(text):
-        out.append(f"the word '{bad[0]}': write P1 or P2, or turn the sentence")
+        out.append(f"the word '{bad[0]}': write the name, or turn the sentence")
     rest = re.sub(r"\bP\d+\b", " ", text)
     if odd := [n for n in re.findall(r"\d+(?:[.,:]\d+)*", rest) if n not in facts]:
         out.append(f"numbers that are not in the facts: {', '.join(odd[:3])}")
@@ -76,6 +81,21 @@ def problems(kind: str, card: dict, answer: dict) -> list[str]:
             if stem[0].isupper() and _flat(stem) not in PLAIN and not set(re.findall(r"\w+", _flat(stem))) <= known:
                 out.append(f"the name '{stem}'")
     return list(dict.fromkeys(out))[:4]
+
+
+def must_fix(found: list[str]) -> list[str]:
+    """What is worth asking for once more. A name that is not in the facts may be something the writer knows of the place: only flagged."""
+    return [x for x in found if not x.startswith("the name ")]
+
+
+def doubtful(found: list[str]) -> list[str]:
+    """The names among these flags, for the texts that build on this one."""
+    return [x.removeprefix("the name '")[:-1] for x in found if x.startswith("the name ")]
+
+
+def with_names(card: dict, people: dict[str, str]) -> dict:
+    """The card as a writer sees it when names may be told."""
+    return {k: [named(x, people) for x in v] if isinstance(v, list) else v for k, v in card.items()}
 
 
 def standing(conn, sheets: list[dict]) -> list[bool]:

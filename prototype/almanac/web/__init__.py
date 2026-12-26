@@ -18,7 +18,7 @@ from uuid import UUID
 
 import psycopg
 
-from almanac import captions, profile, taxonomy
+from almanac import captions, compose, profile, taxonomy
 from almanac.jobs import Queue
 from almanac.ledger import Ledger
 from almanac.pipeline import Pipeline
@@ -84,38 +84,52 @@ class Site:
         return [r for r, ok in zip(rows, holds) if ok and set(r[9]) <= set(r[12]) and tuple(sorted(r[10])) in ours and r[11] and set(r[12]) <= can]
 
     def captions(self) -> dict:
-        """What was written, to be judged without being told who wrote it. The outcome is told once every pair is judged."""
-        rows, texts = self._written(), {}
-        for cid, variant, answer, bad, verdict, better in self.pipe.conn.execute(
-                "SELECT caption_id, variant, answer, problems, verdict, better FROM almanac.caption_text WHERE caption_id = ANY(%s) ORDER BY 1, 2", ([r[0] for r in rows],)):
-            texts.setdefault(cid, []).append((variant, answer, bad, verdict, better))
-        out, score, open_pairs = [], {}, 0
+        """What was written, in every voice, with what the check would like a person to look at; and why anything was not written."""
+        me, rows, texts = profile.load(self.pipe.conn, self.user), self._written(), {}
+        known, chosen = profile.voices(me), me.voice or self.pipe.settings.voice
+        for cid, voice, answer, bad, verdict, better in self.pipe.conn.execute(
+                "SELECT caption_id, voice, answer, problems, verdict, better FROM almanac.caption_text WHERE caption_id = ANY(%s) ORDER BY caption_id, voice <> %s, variant", ([r[0] for r in rows], chosen)):
+            texts.setdefault(cid, []).append((voice, answer, bad, verdict, better))
+        out, picked = [], {}
         for cid, trip, part, kind, _, _, people, plain, sha, *_ in rows:
-            mine = sorted(texts.get(cid, []), key=lambda x: hashlib.sha256((cid + x[0]).encode()).hexdigest())
-            if not mine:
-                continue
-            open_pairs += len(mine) > 1 and not any(x[4] for x in mine) and not all(x[4] is False for x in mine)
-            for v, _, bad, verdict, better in mine:
-                s = score.setdefault(f"{kind}: {v}", {"right": 0, "wrong": 0, "dull": 0, "better": 0, "pairs": 0, "refused": 0})
-                s["refused"] += bool(bad)
-                s["pairs"] += len(mine) > 1 and better is not None
-                s["better"] += bool(better)
-                if verdict:
-                    s[verdict] += 1
-            out.append({"id": cid, "trip": trip, "part": part, "kind": kind, "picture": sha is not None, "texts": [
-                {"title": captions.named(a.get("title", ""), people), "text": captions.named(a.get("text") or a.get("caption") or "", people) if len(mine) > 1 or not bad else plain,
-                 "plain": bool(bad) and len(mine) == 1, "verdict": verdict, "better": better} for _, a, bad, verdict, better in mine]})
-        return {"captions": out, "open_pairs": open_pairs, "score": None if open_pairs else score}
+            mine = texts.get(cid, [])
+            for v, *_, better in mine:
+                picked[v] = picked.get(v, 0) + bool(better)
+            if mine:
+                out.append({"id": cid, "trip": trip, "part": part, "kind": kind, "picture": sha is not None, "texts": [
+                    {"voice": known.get(v, {"name": v})["name"], "title": captions.named(a.get("title", ""), people), "text": captions.named(a.get("text") or a.get("caption") or "", people) or plain,
+                     "flags": [captions.named(x, people) for x in bad], "verdict": verdict, "better": better} for v, a, bad, verdict, better in mine]})
+        stopped = dict(self.pipe.conn.execute("SELECT stopped, count(*) FROM almanac.caption c JOIN almanac.trip t ON t.id = c.trip_id WHERE stopped IS NOT NULL AND %s = ANY(t.members) GROUP BY 1", (self.user,)).fetchall())
+        return {"captions": out, "stopped": stopped, "voice": chosen, "picked": {known.get(v, {"name": v})["name"]: n for v, n in picked.items()},
+                "voices": {k: {**v, "own": k in me.voices} for k, v in known.items()}, "trips": self._to_write(rows, known[chosen]["prompt"] if chosen in known else "", chosen)}
+
+    def _to_write(self, rows, prompt: str, voice: str) -> list[dict]:
+        """Trips whose facts are laid out, with what is missing in this voice and about what it costs."""
+        composer, out = compose.Composer(self.pipe), []
+        paid = {(t, m): float(x) for t, m, x in self.pipe.conn.execute("SELECT tier, model, avg(cost_usd) FROM almanac.model_call WHERE status='ok' AND cost_usd > 0 GROUP BY 1, 2").fetchall()}
+        for tid in dict.fromkeys(r[1] for r in rows):
+            left = composer.missing(tid, voice, prompt)
+            cost = sum(paid.get((k, self.pipe.settings.models[m].id)) or self.pipe.settings.models[m].cost(2500, 200) for k, _, m in left)
+            out.append({"id": tid, "missing": len(left), "usd": round(cost, 3)})
+        return out
+
+    def write(self, trip: str, voice: str) -> dict:
+        """Ask for a whole trip in one voice. The worker does it, within the budget."""
+        known = profile.voices(profile.load(self.pipe.conn, self.user))
+        if trip not in {r[1] for r in self._written()} or voice not in known:
+            raise ValueError("not a trip or a writer of yours")
+        return {"queued": compose.Composer(self.pipe).ask(trip, voice, known[voice]["prompt"]), **self.captions()}
 
     def judge(self, cid: str, which: int, verdict=None, better=None) -> dict:
-        """which: the place of the text as shown. better: this one, or with -1 neither."""
-        if cid not in {r[0] for r in self._written()}:
+        """which: the place of the text as shown. better: use this one."""
+        now = next((c for c in self.captions()["captions"] if c["id"] == cid), None)
+        if not now or not 0 <= which < len(now["texts"]):
             raise ValueError("not a caption of yours")
-        c = self.pipe.conn
-        shown = sorted((r[0] for r in c.execute("SELECT variant FROM almanac.caption_text WHERE caption_id=%s", (cid,))), key=lambda v: hashlib.sha256((cid + v).encode()).hexdigest())
+        c, me = self.pipe.conn, profile.load(self.pipe.conn, self.user)
+        shown = [r[0] for r in c.execute("SELECT variant FROM almanac.caption_text WHERE caption_id=%s ORDER BY voice <> %s, variant", (cid, me.voice or self.pipe.settings.voice))]
         if better:
-            c.execute("UPDATE almanac.caption_text SET better = variant = %s WHERE caption_id=%s", (shown[which] if 0 <= which < len(shown) else "", cid))
-        elif verdict in ("right", "wrong", "dull", None) and 0 <= which < len(shown):
+            c.execute("UPDATE almanac.caption_text SET better = variant = %s WHERE caption_id=%s", (shown[which], cid))
+        elif verdict in ("right", "wrong", "dull", None):
             c.execute("UPDATE almanac.caption_text SET verdict=%s WHERE caption_id=%s AND variant=%s", (verdict, cid, shown[which]))
         else:
             raise ValueError("unknown mark")
@@ -139,12 +153,12 @@ class Site:
         route = self.pipe.route(self.user)
         return {"version": VERSION, "user": str(self.user), "names": self.names, "groups": [
                     {"source": g.source, "members": [str(m) for m in g.members]} for g in self.groups],
-                "profile": {k: getattr(p, k) for k in ("hobbies", "own", "household", "apart", "relations", "periods", "route", "places", "done", "consent")},
+                "profile": {k: getattr(p, k) for k in ("hobbies", "own", "household", "apart", "relations", "periods", "route", "places", "names", "signs", "done", "consent")},
                 "alerts": profile.alerts(p, s, self.pipe.cloud_allowed(self.user)), "consent_default": s.consent_mode.value,
                 "activities": taxonomy.activities(own), "facets": taxonomy.facets(own, for_provider=True),
                 "routes": {k: {"about": r.about, "models": r.models, "how": r.how, "usd": s.usd_per_set(k)} for k, r in s.routes.items()},
                 "providers": self.pipe.recipients(self.may_send()),
-                "route": route, "places": p.places or s.places_level, "health": self.health(), "sets": self.sets(),
+                "route": route, "places": p.places or s.places_level, "names_level": p.names or s.names_level, "signs_level": p.signs or s.signs_level, "health": self.health(), "sets": self.sets(),
                 "trips": self.trips(), "progress": self.progress()}
 
     def picture(self, name: str) -> bytes | None:
@@ -190,7 +204,7 @@ class Site:
     def post(self, path: str, body: dict) -> dict:
         if path == "profile":
             now = profile.load(self.pipe.conn, self.user)
-            p = profile.clean({"apart": now.apart, "relations": now.relations, "periods": now.periods} | body, self.pipe.settings)
+            p = profile.clean({"apart": now.apart, "relations": now.relations, "periods": now.periods, "names": now.names, "signs": now.signs} | body | {"voice": now.voice, "voices": now.voices}, self.pipe.settings)
             profile.save(self.pipe.conn, self.user, p)
             return self.state()
         if path == "look":
@@ -220,6 +234,13 @@ class Site:
                 if self.pipe.decide(str(body["id"]), g.members, body["action"], body.get("title"), body.get("description")):
                     return {"trip": self.pipe.trip(str(body["id"]))}
             raise ValueError("not an open proposal of yours")
+        if path == "voice":
+            p = profile.load(self.pipe.conn, self.user)
+            profile.choose_voice(p, str(body.get("voice") or ""), body.get("name"), body.get("prompt"))
+            profile.save(self.pipe.conn, self.user, p)
+            return self.captions()
+        if path == "write":
+            return self.write(str(body["trip"]), str(body["voice"]))
         if path == "caption":
             return self.judge(str(body["id"]), int(body["which"]), body.get("verdict"), body.get("better"))
         if path == "health":
@@ -270,7 +291,7 @@ def serve(pipe: Pipeline, user: UUID, port: int = 8766, ready=print, build: list
 
         def do_POST(self):
             size, path = int(self.headers.get("Content-Length") or 0), self.inside()
-            if path not in ("profile", "look", "trip", "health", "held", "review", "build", "caption") or not 0 < size < 400_000:
+            if path not in ("profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write") or not 0 < size < 400_000:
                 return self.reply(404)
             body = self.rfile.read(size)
             self.answer(lambda: site.post(path, json.loads(body)))

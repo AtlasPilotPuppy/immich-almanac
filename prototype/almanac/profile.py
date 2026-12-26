@@ -8,8 +8,8 @@ from uuid import UUID
 import psycopg
 from psycopg.types.json import Jsonb
 
-from almanac import taxonomy
-from almanac.config import PLACE_LEVELS, Settings
+from almanac import captions, taxonomy
+from almanac.config import NAME_LEVELS, PLACE_LEVELS, SIGN_LEVELS, Settings
 
 
 @dataclass
@@ -22,6 +22,10 @@ class Profile:
     periods: dict[str, list] = field(default_factory=dict)   # same ids -> ["2024-07", None]: from when, until when
     route: str | None = None                            # which models to use; None: the instance default
     places: str | None = None                           # what a model may be told about places
+    names: str | None = None                            # what writers of captions are told about people, and about signs
+    signs: str | None = None
+    voice: str | None = None                            # who writes the captions; None: the instance default
+    voices: dict = field(default_factory=dict)          # own ones: "own_x" -> {"name", "about", "prompt"}
     done: bool = False                                  # the person has been through the setup page
     consent: bool | None = None                         # stored in its own column, which the gateway checks
 
@@ -64,6 +68,9 @@ def clean(body: dict, settings: Settings) -> Profile:
         raise ValueError("unknown model choice")
     if places is not None and places not in PLACE_LEVELS:
         raise ValueError("unknown place level")
+    names, signs = body.get("names"), body.get("signs")
+    if names not in (None, *NAME_LEVELS) or signs not in (None, *SIGN_LEVELS):
+        raise ValueError("unknown choice for names or signs")
     if consent not in (True, False, None):
         raise ValueError("consent must be yes, no or unset")
     return Profile(hobbies=[h for h in dict.fromkeys(body.get("hobbies") or []) if h in known][:60], own=own,
@@ -71,8 +78,34 @@ def clean(body: dict, settings: Settings) -> Profile:
                    apart=[str(UUID(x)) for x in body.get("apart") or []][:100],
                    relations={str(UUID(k)): v for k, x in list(dict(body.get("relations") or {}).items())[:200]
                               if (v := taxonomy.tidy(str(x)).casefold()[:30])},
-                   periods={str(UUID(k)): months for k, x in list(dict(body.get("periods") or {}).items())[:200] if any(months := _months(x))}, route=route, places=places,
+                   periods={str(UUID(k)): months for k, x in list(dict(body.get("periods") or {}).items())[:200] if any(months := _months(x))}, route=route, places=places, names=names, signs=signs, voice=body.get("voice"), voices=body.get("voices") or {},
                    done=True, consent=consent)
+
+
+def voices(p: Profile) -> dict[str, dict]:
+    """The writers this person can choose from."""
+    return {**captions.VOICES, **p.voices}
+
+
+def told(profiles: list[Profile], settings: Settings) -> tuple[bool, bool]:
+    """(first names, all words on signs): only what everybody in the trip agreed to."""
+    return all((p.names or settings.names_level) == "names" for p in profiles), all((p.signs or settings.signs_level) == "all" for p in profiles)
+
+
+def choose_voice(p: Profile, key: str, name: str | None = None, prompt: str | None = None) -> str:
+    """Choose a writer, or add or change an own one. A voice is about style: the rules about truth are always sent before it."""
+    if prompt is not None:
+        name, prompt = taxonomy.tidy(name or "")[:40], "".join(c for c in prompt if c.isprintable() or c == "\n").strip()[:1500]
+        if not name or len(prompt) < 20:
+            raise ValueError("a writer needs a name and a few words on how they write")
+        key = "own_" + taxonomy.slug(name)
+        if key not in p.voices and len(p.voices) >= 12:
+            raise ValueError("too many own writers")
+        p.voices = {**p.voices, key: {"name": name, "about": "Your own.", "prompt": prompt}}
+    if key not in voices(p):
+        raise ValueError("unknown writer")
+    p.voice = key
+    return key
 
 
 def _months(x) -> list:

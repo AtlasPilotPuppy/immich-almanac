@@ -97,12 +97,14 @@ function you(){const P=draft,out=[el('h1',{},'About you')];
   if(folk.length){family();out.push(el('h2',{},'Who are they to you?'),p('Only you see this. It is stored on this server and never sent to a model.','muted'),kinds,kin)}
   // models
   const radio=(group,value,title,about)=>{const i=el('input',{type:'radio',name:group,checked:P[group]===value,onchange:()=>{P[group]=value}});return el('label',{className:'pick'},i,el('span',{},title,el('small',{},about)))};
-  P.route??=S.route;P.places??=S.places;
+  P.route??=S.route;P.places??=S.places;P.names??=S.names_level;P.signs??=S.signs_level;
   const how={vote:'all are asked, and two must agree',cascade:'the next is asked only when the last was unsure',first:'the next is asked only when the last failed'};
   out.push(el('h2',{},'Which models look at your photos?'),...Object.entries(S.routes).map(([k,r])=>radio('route',k,k[0].toUpperCase()+k.slice(1).replaceAll('_',' '),`${r.about} ${r.models.join(', ')}${r.models.length>1?': '+how[r.how]:''}. About ${usd(r.usd*1000)} per 1,000 sets.`)),
     el('h2',{},'What may they know about places?'),radio('places','off','Nothing','Only the photos and the date.'),radio('places','kind','The country and the kind of place','“Small airfield nearby”, without its name.'),radio('places','name','Names','Town, park or airfield by name.'),radio('places','coordinates','Names and rough coordinates','To about 1 km. Never for spots you are at often, such as home.'),
-    el('h2',{},'May photos leave this server?'),radio('consent',true,'Yes','Small contact sheets only, after your quick look. Never originals or names of people. For captions also the time, light, weather and signs of the place, and people as P1, P2.'),radio('consent',false,'No','Trips are still found, from dates and places.'));
-  out.push(el('div',{className:'bar'},el('button',{className:'go',onclick:async()=>{const r=await post('profile',P);if(r){S=r;draft=structuredClone(S.profile);go(S.sets.some(x=>!x.allowed)?'look':'trips')}}},'Save'),el('span',{className:'muted'},'Activities and tags you add are sent to the models as answer options. People and relationships are not.')));return out}
+    el('h2',{},'What may the caption writers know?'),p('A trip of several people uses the most careful choice among them.','muted'),radio('names','names','First names','Better captions. First names of people recognised in the pictures.'),radio('names','codes','No names','People are P1 and P2. Names are put in on this server afterwards.'),
+    radio('signs','all','All words on signs','Also names, phone numbers and addresses. Never passwords or papers.'),radio('signs','some','Only harmless words on signs','A café or a summit board, but no names, numbers or addresses.'),
+    el('h2',{},'May photos leave this server?'),radio('consent',true,'Yes','Small contact sheets only, after your quick look, never originals. For captions also the time, light and weather, and what you chose above.'),radio('consent',false,'No','Trips are still found, from dates and places.'));
+  out.push(el('div',{className:'bar'},el('button',{className:'go',onclick:async()=>{const r=await post('profile',P);if(r){S=r;draft=structuredClone(S.profile);go(S.sets.some(x=>!x.allowed)?'look':'trips')}}},'Save'),el('span',{className:'muted'},'Activities and tags you add are sent to the models as answer options. Relationships are never sent.')));return out}
 
 const OUT='Screenshots and documents';let H,pile,skip=0,keep=new Set(),told=0;
 async function more(){H=await post('held',{pile,skip});if(H&&!pile){pile=H.piles['Probably fine']?'Probably fine':Object.keys(H.piles).find(k=>k!==OUT)||Object.keys(H.piles)[0];if(pile)return more()}keep.clear();if(tab==='held')show()}
@@ -126,7 +128,7 @@ function look(){const left=S.sets.filter(s=>!s.allowed),out=[el('h1',{},'A quick
   if(S.progress.problem&&running)out.push(p('Last problem: '+S.progress.problem,'muted'));
   if(!left.length)return[...out,p('There is nothing waiting for you here.'),el('button',{className:'go',onclick:()=>go('trips')},'Go to trips')];
   if(S.alerts.length&&!S.profile.done)out.push(el('p',{className:'warn'},'You have not told Almanac about yourself yet. Doing that first gives better answers for the same money. ',el('button',{onclick:()=>go('you')},'About you')));
-  out.push(p(`Each picture below is exactly what would be sent, to ${S.providers.join(' and ')}, with the date, place and your own tag names. Trips you allow may later get captions: for those the same pictures, and a few single ones a little larger, are sent with the time, light, weather, readable signs and people as P1, P2. Names are never added. Received pictures, screenshots and photos that look private (see Held back) are already left out, but please check. Tap any set that should stay here.`));
+  out.push(p(`Each picture below is exactly what would be sent, to ${S.providers.join(' and ')}, with the date, place and your own tag names. Trips you allow may later get captions: for those the same pictures, and a few single ones a little larger, are sent with the time, light, weather, ${S.signs_level==='all'?'words on signs':'harmless words on signs'} and ${S.names_level==='names'?'first names of the people recognised':'people as P1, P2, without names'}. Received pictures, screenshots and photos that look private (see Held back) are already left out, but please check. Tap any set that should stay here.`));
   const title=Object.fromEntries(S.trips.map(t=>[t.id,t.title])),by=new Map;for(const s of left){const k=s.trip||'';by.has(k)?by.get(k).push(s):by.set(k,[s])}
   const allow=el('button',{className:'go'}),cost=el('span',{className:'muted'});
   const label=()=>{const n=left.filter(s=>!hold.has(s.id)).length;allow.textContent=`Allow ${plural(n,'set')}`+(hold.size?`, keep ${num(hold.size)} here`:'');cost.textContent=`About ${usd(n*S.routes[S.route].usd)}, never more than ${usd(Math.max(0,S.progress.budget-S.progress.spent))}.`};
@@ -137,6 +139,7 @@ function look(){const left=S.sets.filter(s=>!s.allowed),out=[el('h1',{},'A quick
   allow.onclick=async()=>{allow.disabled=true;const r=await post('look',{to:S.providers,allow:Object.fromEntries(left.filter(s=>!hold.has(s.id)).map(s=>[s.id,s.sha])),refuse:left.filter(s=>hold.has(s.id)).map(s=>s.id)});allow.disabled=false;if(r){hold.clear();await load();go('look')}};
   label();out.push(el('div',{className:'bar'},allow,cost));return out}
 
+const flags=t=>t.flags?.length?p('Please check: '+t.flags.join('; ')+(t.flags.some(x=>x.startsWith('the name '))?'. Not in the facts, so it is what the writer knows, or a mistake.':'.'),'warn'):null;
 const PART={chapter:'Part of the journey',day:'A big day'};
 function card(t){const name=el('input',{value:t.title,ariaLabel:'Album name',maxLength:200}),text=el('textarea',{value:t.description,ariaLabel:'Description',maxLength:2000}),A=el('article'),open=t.status==='proposed';name.disabled=text.disabled=!open;
   const act=async action=>{const r=await post('trip',{id:t.id,action,...(open?{title:name.value,description:text.value}:{})});if(r){Object.assign(t,r.trip);A.replaceWith(card(t))}};
@@ -144,7 +147,7 @@ function card(t){const name=el('input',{value:t.title,ariaLabel:'Album name',max
   const status={approved:'Album is being made…',published:'Album made. Everyone on this trip can see it in Immich.',refused:'Not an album.'}[t.status];
   const parts=S.trips.filter(x=>x.parent===t.id&&x.kind!=='trip').sort((a,b)=>a.first<b.first?-1:a.first>b.first?1:0),chapters=parts.filter(x=>x.kind==='chapter'),days=parts.filter(x=>x.kind==='day');
   const tap=(label,why,act)=>el('button',{type:'button',title:why,style:'padding:1px 9px;font-size:13px;margin:2px',onclick:e=>{act();e.target.remove()}},label),also=x=>{text.value=(text.value.trim()+' '+x).trim()};
-  const side=el('div',{},t.kind in PART?p(PART[t.kind]+', '+t.dates,'muted'):null,name,text,
+  const side=el('div',{},t.kind in PART?p(PART[t.kind]+', '+t.dates,'muted'):null,name,text,flags(t),
     t.titled.length&&open?el('p',{className:'muted'},'Your own albums from these days: ',...t.titled.flatMap(n=>[tap(n,'Use as the name',()=>{name.value=n}),' '])):null,
     t.people.length?p('With '+t.people.join(', ')+'.','muted'):null,
     t.maybe.length&&open?el('p',{className:'muted'},'In a photo or two. Were they there? ',...t.maybe.flatMap(n=>[tap('+ '+n,'Add to the description',()=>also(`With ${n}.`)),' '])):null,
@@ -166,20 +169,26 @@ function trips(){const ids=new Set(S.trips.map(t=>t.id)),T=S.trips.filter(t=>!id
   out.push(el('div',{className:'chips'},...Object.entries(views).map(([k,[n,l]])=>{const b=el('button',{onclick:()=>{only=k;show()}},`${n} (${l.length})`);b.setAttribute('aria-pressed',only===k);return b})));
   const list=views[only][1];return[...out,...(list.length?list.map(card):[p('Nothing here.')])]}
 
-let C;
-function captions(){const out=[el('h1',{},'Captions to review')];if(!C){fetch('captions').then(r=>r.json()).then(r=>{C=r;if(tab==='captions')show()});return[...out,p('Loading…')]}
+let C,writer;
+const STOPS={withdrawn:['A go-ahead was taken back, or the contact sheet is a new one.','look','Quick look'],'held back':['A picture in it is held back now.','held','Held back'],settings:['Your settings tell the writers less than when these were laid out.','you','About you'],provider:['The page had not named this provider when you said yes.','look','Quick look'],redrawn:['The picture changed. Update trips and sheets.','held','Held back']};
+function captions(){const out=[el('h1',{},'Captions')];if(!C){fetch('captions').then(r=>r.json()).then(r=>{C=r;if(tab==='captions')show()});return[...out,p('Loading…')]}
+  const again=r=>{if(r){C=r;const y=scrollY;show();scrollTo(0,y)}},press=(label,on,act)=>{const b=el('button',{type:'button',onclick:act},label);b.setAttribute('aria-pressed',!!on);return b};
+  // who writes
+  const name=el('input',{maxLength:40,placeholder:'Name',ariaLabel:'Name of your writer'}),words=el('textarea',{maxLength:1500,rows:7,ariaLabel:'How they write',placeholder:'How do they write? For example: a grandmother writing letters, short sentences, dry humour, always notices the food.'});
+  const own=el('details',{open:writer!==undefined},el('summary',{},'Write your own, or start from one of these'),el('div',{className:'chips',style:'margin:8px 0'},...Object.entries(C.voices).map(([k,v])=>el('button',{type:'button',onclick:()=>{name.value=v.own?v.name:'My '+v.name.toLowerCase();words.value=v.prompt.trim()}},v.name))),name,words,
+    el('div',{className:'chips'},el('button',{type:'button',onclick:async()=>again(await post('voice',{name:name.value,prompt:words.value}))},'Save and use')),p('This is about style only. The rules about what is true always come first.','muted'));
+  out.push(el('h2',{},'Who should write?'),...Object.entries(C.voices).map(([k,v])=>el('label',{className:'pick'},el('input',{type:'radio',name:'voice',checked:C.voice===k,onchange:async()=>again(await post('voice',{voice:k}))}),el('span',{},v.name,el('small',{},v.about)))),own);
+  for(const t of C.trips)if(t.missing){const about=S.trips.find(x=>x.id===t.id);out.push(el('div',{className:'bar'},el('button',{className:'go',onclick:async()=>again(await post('write',{trip:t.id,voice:C.voice}))},`Write ${plural(t.missing,'text')} as ${C.voices[C.voice]?.name.toLowerCase()}`),el('span',{className:'muted'},`${about?about.title+'. ':''}About ${usd(t.usd)}; ${usd(Math.max(0,S.progress.budget-S.progress.spent))} left in the budget.`)))}
+  for(const[k,n]of Object.entries(C.stopped)){const[why,to,label]=STOPS[k]||[k,'look','Quick look'];out.push(el('p',{className:'warn'},`${plural(n,'caption')} not written. ${why} `,el('button',{onclick:()=>go(to)},label)))}
   const L=C.captions;if(!L.length)return[...out,p('Nothing has been written yet.')];
-  const mark=async(c,which,x)=>{const r=await post('caption',{id:c.id,which,...x});if(r){C=r;const y=scrollY;show();scrollTo(0,y)}};
-  const one=c=>{const two=c.texts.length>1,said=c.texts.map((t,i)=>el('div',{className:'say'+(t.better?' on':'')},t.title?el('b',{},t.title):null,p(t.text),t.plain?p('Plain facts: what was written did not pass the check.','muted'):null,
-      el('div',{className:'chips'},...(two?[(()=>{const b=el('button',{onclick:()=>mark(c,i,{better:true})},'This one is better');b.setAttribute('aria-pressed',!!t.better);return b})()]:[]),...[['right','Right'],['wrong','Something is wrong'],['dull','Dull']].map(([k,n])=>{const b=el('button',{onclick:()=>mark(c,i,{verdict:t.verdict===k?null:k})},n);b.setAttribute('aria-pressed',t.verdict===k);return b}))));
-    const none=two?(()=>{const b=el('button',{onclick:()=>mark(c,-1,{better:true})},'No difference');b.setAttribute('aria-pressed',c.texts.every(t=>t.better===false));return el('div',{className:'chips'},b)})():null;
-    return el('div',{className:'pair'},c.picture?el('img',{src:`caps/${c.id}.jpg`,loading:'lazy',alt:c.kind==='photo'?'The picture this caption is for':'Contact sheet of the occasion'}):el('div',{},p((S.trips.find(t=>t.id===c.part)||{}).dates||'','muted')),el('div',{},...said,none))};
-  const pairs=L.filter(c=>c.texts.length>1),albums=L.filter(c=>c.kind==='album'),rest=L.filter(c=>c.texts.length===1&&c.kind!=='album');
-  if(pairs.length)out.push(el('h2',{},'1. Which is better?'),p('Two texts for the same pictures, in random order. You will see who wrote which once all are compared.'),p(C.open_pairs?`${plural(C.open_pairs,'pair')} to go.`:'All compared.',C.open_pairs?'warn':'good'));
-  if(C.score&&pairs.length)out.push(el('div',{className:'scroll'},el('table',{},el('thead',{},el('tr',{},...['Writer','Better','Right','Wrong','Dull','Refused by the check'].map(t=>el('th',{scope:'col'},t)))),el('tbody',{},...Object.entries(C.score).map(([k,s])=>el('tr',{},el('td',{},k),el('td',{},s.pairs?`${s.better} of ${s.pairs}`:'–'),...['right','wrong','dull','refused'].map(x=>el('td',{},num(s[x])))))))));
-  out.push(...pairs.map(one));
-  if(albums.length)out.push(el('h2',{},(pairs.length?'2. ':'')+'Album titles and texts'),p('These are already filled in under Trips, where you can change them and make the album. Marked wrong, they are not used.'),...albums.map(one));
-  if(rest.length)out.push(el('details',{},el('summary',{},el('b',{},`${plural(rest.length,'more caption')}: mark any that say something false`)),...rest.map(one)));
+  const mark=async(c,which,x)=>again(await post('caption',{id:c.id,which,...x}));
+  const one=c=>{const many=c.texts.length>1,said=c.texts.map((t,i)=>el('div',{className:'say'+(t.better?' on':'')},p(t.voice,'muted'),t.title?el('b',{},t.title):null,...t.text.split(/\n+/).map(x=>p(x)),flags(t),
+      el('div',{className:'chips'},many?press('Use this one',t.better,()=>mark(c,i,{better:true})):null,...[['right','Right'],['wrong','Something is wrong'],['dull','Dull']].map(([k,n])=>press(n,t.verdict===k,()=>mark(c,i,{verdict:t.verdict===k?null:k}))))));
+    return el('div',{className:'pair'},c.picture?el('img',{src:`caps/${c.id}.jpg`,loading:'lazy',alt:c.kind==='photo'?'The picture this caption is for':'Contact sheet of the occasion'}):el('div',{},p((S.trips.find(t=>t.id===c.part)||{}).dates||'','muted')),el('div',{},...said))};
+  const several=L.filter(c=>c.texts.length>1),albums=L.filter(c=>c.kind==='album'&&c.texts.length===1),keys=L.filter(c=>c.kind==='photo'&&c.texts.length===1),rest=L.filter(c=>c.kind==='occasion'&&c.texts.length===1);
+  if(several.length){const sum=Object.entries(C.picked).filter(x=>x[1]).map(([v,n])=>`${v} ${n}`).join(', ');out.push(el('h2',{},'The same moment, by different writers'),p('Pick the one you like best for each. '+(sum?`Picked so far: ${sum}.`:'')),...several.map(one))}
+  if(albums.length)out.push(el('h2',{},'Album titles and texts'),p('These are already filled in under Trips, where you can change them and make the album. Marked wrong, they are not used.'),...albums.map(one));
+  for(const[list,label]of[[keys,'key picture'],[rest,'more occasion']])if(list.length)out.push(el('details',{},el('summary',{},el('b',{},plural(list.length,label))),...list.map(one)));
   return out}
 
 const unasked=P=>(S.health?.lives||[]).filter(q=>!q.ids.some(i=>P.household.includes(i)||(P.apart||[]).includes(i)));
