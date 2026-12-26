@@ -495,3 +495,25 @@ def test_relationships_are_kept_per_person_and_survive_an_older_page(world):
     assert Site(world.pipe, world.b).state()["profile"]["relations"] == {}  # what one person says is not shown to another
     with pytest.raises(ValueError):
         site.post("profile", {"relations": {"not an id": "aunt"}})
+
+
+def test_undoing_an_approval_lets_the_trip_be_corrected_or_dropped(world):
+    pipe = world.pipe
+    pipe.build(world.group(), 0)
+    site = Site(pipe, world.a)
+    trip, = site.trips()
+    words = {"id": trip["id"], "title": trip["title"], "description": trip["description"]}
+    assert site.post("trip", {**words, "action": "approve"})["trip"]["typed"]  # frozen while the album is made
+    assert not site.post("trip", {"id": trip["id"], "action": "reopen"})["trip"]["typed"]
+    world.conn.execute("UPDATE public.asset_exif SET latitude=%s, longitude=%s", HOME)  # it was no trip after all
+    rebuilt(world)
+    assert site.trips() == []
+
+
+def test_undoing_an_approval_keeps_words_a_person_wrote(world):
+    pipe = world.pipe
+    pipe.build(world.group(), 0)
+    site = Site(pipe, world.a)
+    tid = site.trips()[0]["id"]
+    site.post("trip", {"id": tid, "action": "approve", "title": "Our lake", "description": ""})
+    assert site.post("trip", {"id": tid, "action": "reopen"})["trip"]["title"] == "Our lake"

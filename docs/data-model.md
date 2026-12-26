@@ -5,6 +5,7 @@ Implemented in `contracts/migrations`:
 | Migration | Tables |
 |---|---|
 | `0001_init` | `user_setting`, `job`, `run`, `change`, `model_call` |
+| `0006_typed_words` | whether a person wrote a trip's words; accepted words are let go when an approval is undone |
 | `0005_answer_photos` | which photos an answer was made from; checked before an answer is used in a shared album |
 | `0004_go_ahead` | who allowed a set, and when that was last checked |
 | `0003_held_back` | `reviewed_asset`; why a photo is held back; what a trip preview shows |

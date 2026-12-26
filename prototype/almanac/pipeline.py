@@ -472,10 +472,12 @@ class Pipeline:
                               "ELSE 'waiting' END WHERE id = ANY(%s)", ([m for m, ok in done if ok],))
         return len(done)
 
-    def trip(self, tid: str) -> dict | None:
+    def trip(self, tid: str, as_typed=True) -> dict | None:
         """One proposal as a person sees it: their own words if they typed any, else made from the facts so far."""
         row = self.conn.execute("SELECT id, members, source, first_day, last_day, facts, title, description, status "
                                 "FROM almanac.trip WHERE id=%s", (tid,)).fetchone()
+        if row and not as_typed:
+            row = (*row[:6], None, None, row[8])
         return self._view(row, *self.own(row[1])) if row else None
 
     def trips(self, members, source="own") -> list[dict]:
@@ -521,7 +523,12 @@ class Pipeline:
                 text = "".join(c for c in (text or "") if c.isprintable() or c == "\n").strip()[:2000]
                 if not title:
                     raise ValueError("an album needs a name")
-                self.conn.execute("UPDATE almanac.trip SET title=%s, description=%s, updated_at=now() WHERE id=%s", (title, text, tid))
+                auto = self.trip(tid, as_typed=False)
+                typed = (title, text) != (auto["title"], auto["description"])
+                if typed or action == "approve":
+                    self.conn.execute("UPDATE almanac.trip SET title=%s, description=%s, typed=%s, updated_at=now() WHERE id=%s", (title, text, typed, tid))
+                elif action == "save":
+                    self.conn.execute("UPDATE almanac.trip SET title=NULL, description=NULL, typed=false, updated_at=now() WHERE id=%s", (tid,))
             if action == "approve":
                 if title is None:
                     raise ValueError("approve the words that were shown")
@@ -534,6 +541,8 @@ class Pipeline:
             if status:
                 self.conn.execute("UPDATE almanac.trip SET status=%s, checked_at=CASE WHEN %s THEN now() END, updated_at=now() "
                                   "WHERE id=%s", (status, status == "approved", tid))
+            if action == "reopen":  # an open proposal again, which the next update may correct or drop
+                self.conn.execute("UPDATE almanac.trip SET title=NULL, description=NULL WHERE id=%s AND NOT typed", (tid,))
         return True
 
     def recheck(self, user: UUID) -> None:
