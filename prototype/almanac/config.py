@@ -16,7 +16,7 @@ class ConsentMode(StrEnum):
 
 
 PLACE_LEVELS = ("off", "kind", "name", "coordinates")  # what a model may be told about a place
-NAME_LEVELS, SIGN_LEVELS = ("codes", "names"), ("some", "all")   # the careful one first
+NAME_LEVELS, SIGN_LEVELS, JUDGE_LEVELS = ("codes", "names"), ("some", "all"), ("none", "names")   # the careful one first
 
 
 @dataclass(frozen=True)
@@ -64,6 +64,7 @@ class Settings:
     data_dir: Path = Path("data")      # contact sheets, as a person sees them and a model gets them
     places_dir: Path | None = None     # open map data, see almanac.places
     places_level: str = "kind"         # default for users who chose nothing
+    judge_names_level: str = "none"    # the models that judge single photos are told nobody (none) or first names (names). Users can change theirs
     names_level: str = "codes"         # writers of captions are told P1, P2 (codes) or first names (names). Users can change theirs
     signs_level: str = "some"          # words on signs for them: harmless ones (some), or also names, numbers and addresses (all)
     voice: str = "travel"              # who writes, for users who chose nobody
@@ -103,6 +104,8 @@ class Settings:
     def check(self) -> None:
         if self.places_level not in PLACE_LEVELS:
             raise ValueError(f"places_level must be one of {PLACE_LEVELS}")
+        if self.judge_names_level not in JUDGE_LEVELS:
+            raise ValueError(f"judge_names_level must be one of {JUDGE_LEVELS}")
         if self.names_level not in NAME_LEVELS or self.signs_level not in SIGN_LEVELS:
             raise ValueError(f"names_level must be one of {NAME_LEVELS} and signs_level one of {SIGN_LEVELS}")
         for name, m in self.models.items():

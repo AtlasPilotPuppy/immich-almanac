@@ -2,6 +2,7 @@ import io
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import UUID
 
 import jsonschema
@@ -289,3 +290,63 @@ def test_what_a_photo_expresses_is_said_apart_from_its_score():
     assert ask.judged(said) and ask.judged(said | {"feeling": 8, "expresses": ["funny"]})
     for bad in ({"feeling": 11}, {"feeling": 7.5}, {"feeling": None}, {"expresses": ["sad"]}, {"expresses": "funny"}, {"expresses": ["funny", "funny"]}, {"expresses": [["funny"]]}):
         assert not ask.judged(said | bad)
+
+
+def test_judges_know_first_names_only_if_everybody_concerned_agreed(world):  # noqa: F811
+    for g in world.pipe.groups_of(world.a):
+        world.pipe.build(g, 0)
+    photo, owner = world.conn.execute("SELECT a.asset_id, m.owner_id FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.left_out IS NULL AND NOT a.print LIMIT 1").fetchone()
+    other = world.b if owner == world.a else world.a
+    world.pipe.db = SimpleNamespace(face_boxes=lambda ids: [(ids[0], "Zoe Miller", 0.2), (ids[0], None, 0.4), (ids[0], "Zoe Miller", 0.6), (ids[0], "Ben", 0.8)])
+    who = lambda user=owner: ask.who(world.conn, world.pipe, user, photo, [owner])
+    def level(person, x):
+        p = profile.load(world.conn, person)
+        p.judge_names = x
+        profile.save(world.conn, person, p)
+    assert who() == []  # off unless somebody turns it on
+    level(owner, "names")
+    assert who() == ["Zoe", "Ben"] and who(other) == []
+    level(other, "names")
+    assert who(other) == ["Zoe", "Ben"]
+    world.conn.execute("UPDATE almanac.moment_asset SET print=true WHERE asset_id=%s", (photo,))
+    assert who() == []
+    told = critic.request(b"x", {}, None, "", ["Zoe", "Ben"]).prompt
+    assert "Zoe, Ben" in told and "PEOPLE" not in critic.request(b"x", {}, None).prompt
+    assert critic.nameless("Zoe laughs, ben's hat is Benign.", ["Zoe", "Ben"]) == "somebody laughs, somebody's hat is Benign."
+
+
+def test_names_go_only_with_a_go_ahead_that_said_so(world, monkeypatch):  # noqa: F811
+    noise((400, 300)).save(world.folder / "small.jpg")
+    world.pipe.tagger.text = lambda phrases: np.eye(512, dtype=np.float32)[: len(phrases)] * 0.5
+    for g in world.pipe.groups_of(world.a):
+        world.pipe.build(g, 0)
+    for owner in (world.a, world.b):
+        world.pipe.library(owner).vecs[:] = np.eye(512, dtype=np.float32)[0]
+    ask.prepare(world.pipe, world.a, each=8, bursts=0)
+    sent = []
+
+    class One:
+        conn = world.conn
+
+        def run(self, model, request, owners):
+            sent.append(request.prompt)
+            return said_by(6, [])
+    world.pipe.settings = replace(world.pipe.settings, critics=["one"], models=world.pipe.settings.models | {"one": ModelSpec(provider="x", id="one", usd_per_mtok_in=1, usd_per_mtok_out=1, tokens_per_image=1)})
+    monkeypatch.setattr(ask, "who", lambda *_: ["Zoe"])
+    site = Site(world.pipe, world.a)
+    assert site.quality()["what"] == ask.WHAT and not site.quality()["names"]
+    tasks = [t["id"] for t in site.quality()["tasks"]]
+    site.post("drafts", {"tasks": tasks[::2], "to": ["x"], "what": ask.WHAT})
+    done = ask.draft(world.pipe, world.a, One, workers=1)
+    assert done.get("drafted"), done
+    n = len(sent)
+    assert n and not any("Zoe" in x for x in sent)
+    site.post("drafts", {"tasks": tasks[1::2], "to": ["x"], "what": ask.NAMED})
+    ask.draft(world.pipe, world.a, One, workers=1)
+    assert len(sent) > n and all("Zoe" in x for x in sent[n:])
+    site.post("profile", {"judge_names": "names"})
+    assert site.quality()["what"] == ask.NAMED and profile.load(world.conn, world.a).judge_names == "names"
+    site.post("profile", {"hobbies": []})
+    assert profile.load(world.conn, world.a).judge_names == "names"  # an older page does not reset it
+    with pytest.raises(ValueError):
+        site.post("profile", {"judge_names": "everything"})

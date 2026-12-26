@@ -9,7 +9,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from almanac import captions, taxonomy
-from almanac.config import NAME_LEVELS, PLACE_LEVELS, SIGN_LEVELS, Settings
+from almanac.config import JUDGE_LEVELS, NAME_LEVELS, PLACE_LEVELS, SIGN_LEVELS, Settings
 
 
 @dataclass
@@ -24,6 +24,7 @@ class Profile:
     places: str | None = None                           # what a model may be told about places
     names: str | None = None                            # what writers of captions are told about people, and about signs
     signs: str | None = None
+    judge_names: str | None = None                      # what the models that judge single photos are told about people
     voice: str | None = None                            # who writes the captions; None: the instance default
     voices: dict = field(default_factory=dict)          # own ones: "own_x" -> {"name", "about", "prompt"}
     stacks: bool = False                                # stack RAW and JPEG of one shot in Immich
@@ -74,6 +75,8 @@ def clean(body: dict, settings: Settings) -> Profile:
     names, signs = body.get("names"), body.get("signs")
     if names not in (None, *NAME_LEVELS) or signs not in (None, *SIGN_LEVELS):
         raise ValueError("unknown choice for names or signs")
+    if body.get("judge_names") not in (None, *JUDGE_LEVELS):
+        raise ValueError("unknown choice for the photo judges")
     if consent not in (True, False, None):
         raise ValueError("consent must be yes, no or unset")
     return Profile(hobbies=[h for h in dict.fromkeys(body.get("hobbies") or []) if h in known][:60], own=own,
@@ -81,7 +84,7 @@ def clean(body: dict, settings: Settings) -> Profile:
                    apart=[str(UUID(x)) for x in body.get("apart") or []][:100],
                    relations={str(UUID(k)): v for k, x in list(dict(body.get("relations") or {}).items())[:200]
                               if (v := taxonomy.tidy(str(x)).casefold()[:30])},
-                   periods={str(UUID(k)): months for k, x in list(dict(body.get("periods") or {}).items())[:200] if any(months := _months(x))}, route=route, places=places, names=names, signs=signs, voice=body.get("voice"), voices=body.get("voices") or {},
+                   periods={str(UUID(k)): months for k, x in list(dict(body.get("periods") or {}).items())[:200] if any(months := _months(x))}, route=route, places=places, names=names, signs=signs, judge_names=body.get("judge_names"), voice=body.get("voice"), voices=body.get("voices") or {},
                    graph=body.get("graph") is True, done=True, consent=consent)
 
 
@@ -93,6 +96,11 @@ def voices(p: Profile) -> dict[str, dict]:
 def told(profiles: list[Profile], settings: Settings) -> tuple[bool, bool]:
     """(first names, all words on signs): only what everybody in the trip agreed to."""
     return all((p.names or settings.names_level) == "names" for p in profiles), all((p.signs or settings.signs_level) == "all" for p in profiles)
+
+
+def judges_told(profiles: list[Profile], settings: Settings) -> bool:
+    """Whether the models that judge a photo may know first names: only if everybody concerned agreed."""
+    return bool(profiles) and all((p.judge_names or settings.judge_names_level) == "names" for p in profiles)
 
 
 def choose_voice(p: Profile, key: str, name: str | None = None, prompt: str | None = None) -> str:

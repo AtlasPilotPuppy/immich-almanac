@@ -175,18 +175,19 @@ class Site:
         route = self.pipe.route(self.user)
         return {"version": VERSION, "user": str(self.user), "names": self.names, "groups": [
                     {"source": g.source, "members": [str(m) for m in g.members]} for g in self.groups],
-                "profile": {k: getattr(p, k) for k in ("hobbies", "own", "household", "apart", "relations", "periods", "route", "places", "names", "signs", "graph", "done", "consent")}, "graph": graph.summary(self.pipe.conn, self.user),
+                "profile": {k: getattr(p, k) for k in ("hobbies", "own", "household", "apart", "relations", "periods", "route", "places", "names", "signs", "judge_names", "graph", "done", "consent")}, "graph": graph.summary(self.pipe.conn, self.user),
                 "alerts": profile.alerts(p, s, self.pipe.cloud_allowed(self.user)), "consent_default": s.consent_mode.value,
                 "activities": taxonomy.activities(own), "facets": taxonomy.facets(own, for_provider=True),
                 "routes": {k: {"about": r.about, "models": r.models, "how": r.how, "usd": s.usd_per_set(k)} for k, r in s.routes.items()},
                 "providers": self.pipe.recipients(self.may_send()),
-                "route": route, "places": p.places or s.places_level, "names_level": p.names or s.names_level, "signs_level": p.signs or s.signs_level, "health": self.health(), "sets": self.sets(),
+                "route": route, "places": p.places or s.places_level, "names_level": p.names or s.names_level, "signs_level": p.signs or s.signs_level, "judge_names": p.judge_names or s.judge_names_level, "health": self.health(), "sets": self.sets(),
                 "trips": self.trips(), "progress": self.progress()}
 
     def quality(self) -> dict:
         """Photos to judge, with the questions. Free, and stays on this server."""
         return {"kinds": {k: {"name": v["name"], "good": v["good"], "weigh": v["weigh"]} for k, v in KINDS.items()}, "questions": QUESTIONS, "scale": SCALE, "feeling": FEELING, "worth": worth.RULES,
-                "dimensions": {k: {x: v.get(x, {}) for x in ("name", "part", "low", "high", "faults", "strengths")} for k, v in DIMENSIONS.items()}, "tasks": ask.tasks(self.pipe, self.user), "shift": ask.shift(self.pipe.conn, self.user), "critics": ask.critics(self.pipe.settings)}
+                "dimensions": {k: {x: v.get(x, {}) for x in ("name", "part", "low", "high", "faults", "strengths")} for k, v in DIMENSIONS.items()}, "tasks": ask.tasks(self.pipe, self.user), "shift": ask.shift(self.pipe.conn, self.user), "critics": ask.critics(self.pipe.settings),
+                "names": (names := profile.judges_told([profile.load(self.pipe.conn, self.user)], self.pipe.settings)), "what": ask.NAMED if names else ask.WHAT}
 
     def stacks(self) -> dict:
         return self.pipe.stacks(self.user)
@@ -300,7 +301,7 @@ class Site:
             return {"ok": True}
         if path == "profile":
             now = profile.load(self.pipe.conn, self.user)
-            p = profile.clean({"apart": now.apart, "relations": now.relations, "periods": now.periods, "names": now.names, "signs": now.signs, "graph": now.graph} | body | {"voice": now.voice, "voices": now.voices}, self.pipe.settings)
+            p = profile.clean({"apart": now.apart, "relations": now.relations, "periods": now.periods, "names": now.names, "signs": now.signs, "judge_names": now.judge_names, "graph": now.graph} | body | {"voice": now.voice, "voices": now.voices}, self.pipe.settings)
             p.stacks, p.bursts = now.stacks, now.bursts
             profile.save(self.pipe.conn, self.user, p)
             if p.graph and not now.graph:  # from now on with every run

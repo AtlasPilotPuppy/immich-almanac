@@ -54,6 +54,9 @@ free text from a model is length-limited and never interpreted as a command.
 
 ## Captions
 
+The models that judge single photos get a small copy, what was measured and the occasion. First names of recognised people go with it only if `judge_names_level` (off by
+default, each user can change theirs) allows it for everybody whose photo it is, and the go-ahead for that photo said so. Relations are never sent.
+
 Writing a caption sends the contact sheet a person allowed, or one of its pictures at 512 px, and a card of facts: time, light, weather, place (as much
 as the person's place setting allows), labels, readable signs, and people as P1, P2 with their side of the picture. Unless `names_level` was approved, names are replaced on this server,
 also in what other models wrote and in album names. A name written on something in a picture is of course visible in it. Weather files are fetched by

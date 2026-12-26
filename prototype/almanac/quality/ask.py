@@ -24,6 +24,7 @@ WORKERS = 4
 CAREFUL = 4
 TOLD = "+feeling"                      # ends the name of critics who were told the occasion and asked what the photo expresses
 WHAT = "photo, measurements, occasion"  # what the page says is sent. Change it with that text and with `about`: then a go-ahead for less no longer counts
+NAMED = WHAT + ", first names"
 REASONS = {"ski resort", "cross-country ski area", "beach", "zoo", "museum", "castle", "palace", "stadium", "waterfall", "glacier", "national park area"}   # people go there for it
 
 
@@ -130,7 +131,7 @@ def prepare(pipe, user: UUID, each: int = EACH, bursts: int = BURSTS, seed: int 
 def tasks(pipe, user: UUID) -> list[dict]:
     """What there is to judge, with what the camera wrote into the file, what was measured, and a draft to correct: of a photo by a vision
     model, where one was asked, and of a burst the frame that is measurably sharper."""
-    rows = pipe.conn.execute("SELECT id, photos, guess->>'kind', answer, draft, guess->'best', allowed_by IS NOT NULL AND allowed_what IS NOT DISTINCT FROM %s, " + OPEN + " FROM almanac.quality_task WHERE user_id=%s ORDER BY position, id", (WHAT, user)).fetchall()
+    rows = pipe.conn.execute("SELECT id, photos, guess->>'kind', answer, draft, guess->'best', allowed_by IS NOT NULL AND COALESCE(allowed_what = ANY(%s), false), " + OPEN + " FROM almanac.quality_task WHERE user_id=%s ORDER BY position, id", ([WHAT, NAMED], user)).fetchall()
     seen = open_photos(pipe, user, [a for r in rows for a in r[1]])
     rows = [r for r in rows if set(r[1]) <= seen]
     one = [r[1][0] for r in rows if len(r[1]) == 1]
@@ -187,6 +188,14 @@ def _now(conn, settings, photo: UUID, owners: list[UUID]) -> str:
     return about(rows[0][1], level) if rows else ""
 
 
+def who(conn, pipe, user: UUID, photo: UUID, owners: list[UUID]) -> list[str]:
+    """First names of the people recognised in a photo, if everybody concerned lets the judges know them now. Nobody for a print: they were not there."""
+    rows = conn.execute("SELECT m.owner_id, a.print FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.asset_id=%s", (photo,)).fetchall()
+    if any(r[1] for r in rows) or not profile.judges_told([profile.load(conn, o) for o in {user, *owners, *(r[0] for r in rows)}], pipe.settings):
+        return []
+    return list(dict.fromkeys(n.split()[0] for _, n, _ in pipe.db.face_boxes([photo]) if n and n.split()))
+
+
 def _tags(line: str) -> str:
     """The local tagger's line without the tags people added: those are their own words, and may name somebody."""
     ours = set(taxonomy.names().values())
@@ -210,7 +219,7 @@ def critics(settings) -> list[str]:
 OPEN = f"(draft IS NULL OR answer IS NULL AND drafted_by NOT LIKE '%%{TOLD}')"
 # Whether one photo may go to one provider now: allowed by the person it is laid out for, to this provider, not held back, and in
 # nothing somebody refused to send. The last list: every version of the same shot, RAW and JPEG.
-MAY = """SELECT 1 FROM almanac.quality_task t WHERE t.id=%s AND t.allowed_by = t.user_id AND %s = ANY(t.allowed_to) AND t.allowed_what = %s
+MAY = """SELECT 1 FROM almanac.quality_task t WHERE t.id=%s AND t.allowed_by = t.user_id AND %s = ANY(t.allowed_to) AND t.allowed_what = ANY(%s)
     AND EXISTS (SELECT 1 FROM almanac.moment_asset a WHERE a.asset_id = t.photos[1])
     AND NOT EXISTS (SELECT 1 FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.asset_id = t.photos[1] AND (a.left_out IS NOT NULL OR m.upload='refused'))
     AND NOT EXISTS (SELECT 1 FROM almanac.refused_asset r WHERE r.asset_id = ANY(%s::uuid[]))"""
@@ -220,31 +229,31 @@ def allow(pipe, user: UUID, tasks: list[str], told: list[str], what: str) -> int
     """Record that these photos may be sent. Only what this person can see now, only to providers the page named, and
     only what it said is sent."""
     to = critics(pipe.settings)
-    if not to or not set(to) <= set(told) or what != WHAT:
+    if not to or not set(to) <= set(told) or what not in (WHAT, NAMED):
         raise ValueError("who gets the pictures, or what is sent with them, has changed: please load the page again")
     rows = pipe.conn.execute("SELECT id, photos[1] FROM almanac.quality_task WHERE user_id=%s AND id = ANY(%s) AND cardinality(photos)=1 AND " + OPEN, (user, tasks)).fetchall()
     seen = open_photos(pipe, user, [a for _, a in rows])
-    return pipe.conn.execute("UPDATE almanac.quality_task SET allowed_by=%s, allowed_to=%s, allowed_what=%s, allowed_at=now() WHERE id = ANY(%s)", (user, to, WHAT, [i for i, a in rows if a in seen])).rowcount
+    return pipe.conn.execute("UPDATE almanac.quality_task SET allowed_by=%s, allowed_to=%s, allowed_what=%s, allowed_at=now() WHERE id = ANY(%s)", (user, to, what, [i for i, a in rows if a in seen])).rowcount
 
 
 def draft(pipe, user: UUID, gateway, limit: int = 1000, workers: int = 6) -> dict[str, int]:
     """Have the critics draft the photos laid out for this person. Paid, and it sends a small copy of each photo: only those they allowed (`allow`),
     looked up again just before each is sent. The gateway refuses those of owners without consent. gateway: makes one for a thread, with
     a database connection of its own."""
-    rows = pipe.conn.execute("SELECT id, photos[1], guess->>'kind' FROM almanac.quality_task WHERE user_id=%s AND cardinality(photos)=1 AND " + OPEN + " AND allowed_by=user_id AND allowed_what=%s ORDER BY position LIMIT %s", (user, WHAT, limit)).fetchall()
+    rows = pipe.conn.execute("SELECT id, photos[1], guess->>'kind', allowed_what FROM almanac.quality_task WHERE user_id=%s AND cardinality(photos)=1 AND " + OPEN + " AND allowed_by=user_id AND allowed_what = ANY(%s) ORDER BY position LIMIT %s", (user, [WHAT, NAMED], limit)).fetchall()
     ids, models = [r[1] for r in rows], pipe.settings.critics
     if not ids or not models:
         return {}
     may = open_photos(pipe, user, ids)
     said = measured(pipe, [a for a in ids if a in may])
-    craft = technical(pipe, said, {str(a): k for _, a, k in rows})
+    craft = technical(pipe, said, {str(a): k for _, a, k, _ in rows})
     paths = {a: p and map_path(p, pipe.settings.path_map) for a, p in zip(ids, pipe.db.previews(ids))}
-    ready = [(task, a, kind, sorted(pipe.db.owners_of([a]))) for task, a, kind in rows if a in may and str(a) in said and paths[a]]
-    same = {i: s for o in {o for *_, owners in ready for o in owners} for s in pipe.library(o).shots() for i in s}
+    ready = [(task, a, kind, sorted(pipe.db.owners_of([a])), what) for task, a, kind, what in rows if a in may and str(a) in said and paths[a]]
+    same = {i: s for o in {o for *_, owners, _ in ready for o in owners} for s in pipe.library(o).shots() for i in s}
     own = threading.local()
 
     def one(job):
-        task, a, kind, owners = job
+        task, a, kind, owners, what = job
         if not hasattr(own, "gateway"):
             own.gateway = gateway()
         out = []
@@ -253,11 +262,15 @@ def draft(pipe, user: UUID, gateway, limit: int = 1000, workers: int = 6) -> dic
         except OSError:
             return None
         for m in models:
-            req = critic.request(picture, facts.of_pixels(kind, said[str(a)]), craft.get(str(a)), _now(own.gateway.conn, pipe.settings, a, owners))
-            if not own.gateway.conn.execute(MAY, (task, pipe.settings.models[m].provider, WHAT, same.get(str(a), [str(a)]))).fetchone() or a not in open_photos(pipe, user, [a]):
+            text, names = _now(own.gateway.conn, pipe.settings, a, owners), who(own.gateway.conn, pipe, user, a, owners) if what == NAMED else []
+            req = critic.request(picture, facts.of_pixels(kind, said[str(a)]), craft.get(str(a)), text, names)
+            if not own.gateway.conn.execute(MAY, (task, pipe.settings.models[m].provider, [NAMED] if names else [WHAT, NAMED], same.get(str(a), [str(a)]))).fetchone() or a not in open_photos(pipe, user, [a]):
                 return False
             try:
-                out.append(critic.draft(own.gateway.run(pipe.settings.models[m], req, owners)))
+                reply = critic.draft(own.gateway.run(pipe.settings.models[m], req, owners))
+                if user not in owners:  # names that somebody else gave are not shown to this person, as in Immich
+                    reply["why"] = critic.nameless(reply["why"], names)
+                out.append(reply)
             except (InvalidModelOutput, RequestRejected):
                 pass  # one model's bad reply does not lose the other's
         return critic.together(out, kind) if out else None

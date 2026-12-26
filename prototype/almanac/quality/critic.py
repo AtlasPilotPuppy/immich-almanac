@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import re
 
 from PIL import Image, ImageOps
 
@@ -26,13 +27,14 @@ def picture(path) -> bytes:
     return out.getvalue()
 
 
-def request(image: bytes, measured: dict[str, list[str]], technical: float | None, about: str = "") -> Request:
-    """about: when and where it was taken, as far as its owner lets models know."""
+def request(image: bytes, measured: dict[str, list[str]], technical: float | None, about: str = "", names: list[str] = ()) -> Request:
+    """about: when and where it was taken, names: who was recognised in it, both as far as its owner lets models know."""
     known = [f"{quality.DIMENSIONS[d]['name']}: {'. '.join(v)}" for d, v in measured.items()]
     if technical is not None:
         known.append(f"Craft alone, learned from what people think of sharpness, grain and exposure: {technical} of 10")
     lines = [RULES, "\nThe scale:", *(f"{n} = {x}" for n, x in quality.SCALE.items()),
              *(["\nABOUT THE PHOTO. It may tell what is going on: let it help with moment, story and subject, and never with the craft. A hint, not a fact, unless you see it:\n" + about] if about else []),
+             *(["\nPEOPLE this family named and the server recognised here: " + ", ".join(names) + ". Somebody they know and care about, not a stranger: let it help with feeling only. Never write a name."] if names else []),
              "\nkind: what kind of photo it is. Options: " + "; ".join(f"{k} = {v['name']} (good means: {v['good']})" for k, v in quality.KINDS.items()),
              "\nThe dimensions. For each a score, and the marks that plainly apply, mostly none or one:"]
     props = {"why": {"type": "string"}, "kind": {"type": "string", "enum": list(quality.KINDS)}}
@@ -53,6 +55,10 @@ def request(image: bytes, measured: dict[str, list[str]], technical: float | Non
               "why: at most 25 words, first what holds the photo back, then what lifts it.",
               "\nMEASURED on the full picture:", *(known or ["nothing"])]
     return Request("critic", "\n".join(lines), {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}, (image,), max_tokens=3000)
+
+
+def nameless(text: str, names: list[str]) -> str:
+    return re.sub(r"(?i)\b(" + "|".join(map(re.escape, names)) + r")\b", "somebody", text) if names else text
 
 
 def together(drafts: list[dict], kind: str) -> dict:
