@@ -9,6 +9,7 @@ still design.
 | Read | For |
 |---|---|
 | [Architecture](docs/architecture.md) | components and rules |
+| [Architecture review](docs/architecture-review.md) | data flow, tables, the exact model request, known gaps |
 | [Roadmap](docs/roadmap.md) | phases and exit criteria |
 | [Requirements](docs/requirements.md) | two-layer activities; setup; albums, books and calendars |
 | [Pipeline specs](docs/pipeline/) | what each stage does |
