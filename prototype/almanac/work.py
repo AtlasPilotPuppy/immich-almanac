@@ -118,6 +118,7 @@ def change(pipe, wid: int, do: str, limit=None) -> None:
             c.execute("UPDATE almanac.work SET state='stopped', ended_at=now() WHERE id=%s", (wid,))
             left = c.execute("UPDATE almanac.job SET state='dead', last_error='stopped on the page' WHERE work_id=%s AND state='queued' RETURNING kind, payload", (wid,)).fetchall()
             score.drop(pipe, [UUID(p["photo"]) for kind, p in left if kind == "score"])
+            _unlook(c, [m for m, in c.execute("SELECT DISTINCT payload->>'moment' FROM almanac.job WHERE work_id=%s AND kind='detect' AND state <> 'done'", (wid,))])
     else:
         raise ValueError("unknown action")
 
@@ -255,9 +256,13 @@ def _send(pipe, run, report) -> bool:
         c.execute("UPDATE almanac.work SET state='paused', problem='most answers failed' WHERE id=%s AND state='sending'", (wid,))
         return False
     if time.time() - run["done"].get("checked", 0) > CHECK:
-        for u in who:
+        # Also of whoever looked at a sheet for somebody else: that yes holds only while they can still open the photos.
+        others = [u for u, in c.execute("SELECT DISTINCT m.allowed_by FROM almanac.job j JOIN almanac.moment m ON m.id = j.payload->>'moment' WHERE j.work_id=%s AND j.kind='detect' "
+                                        "AND j.state IN ('queued','running') AND m.allowed_by <> ALL(%s)", (wid, who))]
+        for u in (*who, *others):
             pipe.recheck(u)
             pipe.recall(u, {m for m in pipe.pool_members(u) if pipe.cloud_allowed(m)})
+        for u in who:
             score.use(pipe, u)
         _note(c, run, checked=time.time())
     laid = run["done"].get("laid", {})
@@ -297,12 +302,20 @@ def _sheets(pipe, run, trips) -> list[tuple[str, UUID, str | None, str]]:
 
 def _label(pipe, run, trips) -> int:
     pipe.prepare([m for m, _, sha, _ in _sheets(pipe, run, trips) if sha is None])
+    if run["look"]:  # only a person's yes counts here, not what an earlier run let go
+        _unlook(pipe.conn, [m for m, *_ in _sheets(pipe, run, trips)])
     n, rows = 0, _sheets(pipe, run, trips)
     for u in {o for _, o, *_ in rows}:
         # A sheet somebody allowed goes in any case; the others only if this run needs no look.
         allow = {m: sha for m, o, sha, upload in rows if o == u and sha and (upload == "allowed" or not run["look"])}
         n += pipe.look({u}, {m: sha for m, sha in allow.items() if m in pipe.viewable(u, list(allow))}, [], told=run["told"])
     return n
+
+
+def _unlook(conn, moments: list[str]) -> None:
+    """Take back what no person has looked at and nobody has answered yet."""
+    conn.execute("UPDATE almanac.moment m SET upload='waiting', allowed_sha=NULL, allowed_to=NULL WHERE id = ANY(%s) AND upload='allowed' AND looked_by IS NULL "
+                 "AND NOT EXISTS (SELECT 1 FROM almanac.answer a WHERE a.moment_id = m.id)", (moments,))
 
 
 def _unlooked(pipe, run) -> int:

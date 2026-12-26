@@ -648,7 +648,8 @@ class Pipeline:
         return self.prepare(moments)
 
     def prepare(self, chosen: list[str]) -> int:
-        """Draw the contact sheets. Only what is drawn here can be allowed, and only what is allowed can be sent."""
+        """Draw the contact sheets. Only what is drawn here can be allowed, and only what is allowed can be sent. Drawing allows nothing:
+        that takes a person, or a run somebody started."""
         jobs, tiles = [], {}
         # A sheet somebody allowed stays the sheet they saw.
         settled = {r[0] for r in self.conn.execute("SELECT id FROM almanac.moment WHERE id = ANY(%s) AND upload='allowed' AND allowed_sha = sheet_sha", (chosen,))}
@@ -664,13 +665,6 @@ class Pipeline:
             cur.executemany("UPDATE almanac.moment SET sheet_sha=%s, tiles=%s, upload=CASE WHEN upload='allowed' AND allowed_sha=%s "
                             "THEN 'allowed' WHEN upload='refused' THEN 'refused' ELSE 'waiting' END WHERE id=%s",
                             [(sha, tiles[m], sha, m) for m, sha in made.items()])
-        if not self.settings.look_first:
-            by_owner = defaultdict(dict)
-            for m, owner in self.conn.execute("SELECT id, owner_id FROM almanac.moment WHERE id = ANY(%s)", (list(made),)):
-                by_owner[owner][m] = made[m]
-            for owner, allow in by_owner.items():
-                if self.cloud_allowed(owner):
-                    self.look({owner}, allow, [])
         return len(made)
 
     # --- a person's answers -------------------------------------------------------------------------------------
@@ -710,7 +704,7 @@ class Pipeline:
                                  ([m for m, _ in rows if m not in good],)).rowcount
 
     def look(self, owners: set[UUID], allow: dict[str, str], refuse: list[str], by: UUID | None = None, told: list[str] | None = None) -> int:
-        """Record which sets may be sent, and by whose word (default: the owner's own setting). A go-ahead counts only for the exact sheet that was on the page."""
+        """Record which sets may be sent, and by whose word (none: a run that needs no look; a person's own look is not forgotten by that). A go-ahead counts only for the exact sheet that was on the page."""
         sent, told = 0, sorted(told) if told is not None else self.recipients(owners)
         with self.conn.transaction():
             self.conn.execute("UPDATE almanac.moment SET upload='refused', allowed_sha=NULL WHERE id = ANY(%s) AND owner_id = ANY(%s)",
@@ -722,8 +716,9 @@ class Pipeline:
                 if m in refuse:
                     continue
                 row = self.conn.execute("UPDATE almanac.moment SET upload='allowed', allowed_sha=%s, "
+                                        "looked_by=COALESCE(%s, CASE WHEN upload='allowed' AND allowed_sha=sheet_sha THEN looked_by END), "
                                         "allowed_by=COALESCE(%s, owner_id), checked_at=now(), allowed_to=%s WHERE id=%s AND sheet_sha=%s "
-                                        "AND owner_id = ANY(%s) AND upload <> 'refused' RETURNING owner_id", (sha, by, told, m, sha, list(owners))).fetchone()
+                                        "AND owner_id = ANY(%s) AND upload <> 'refused' RETURNING owner_id", (sha, by, by, told, m, sha, list(owners))).fetchone()
                 if row:
                     route = self.route(row[0])
                     sent += Queue(self.conn, self.work).enqueue("detect", f"{m}:{sha[:16]}:{route}", {"moment": m, "sha": sha, "route": route}, again=True)

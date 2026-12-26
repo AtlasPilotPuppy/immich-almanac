@@ -42,14 +42,14 @@ article input,article textarea{width:100%}article input{font-weight:600}article 
 .shot.open{grid-column:1/-1;border:1px solid var(--line);border-radius:8px;padding:10px}.shot.open>button{max-width:260px}.edit{margin-top:8px}.edit .row{margin-top:6px}@media(max-width:800px){.tagrow{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:800px){.pair{grid-template-columns:minmax(0,1fr)}.stay{position:static}.pair .stay .judge img{max-height:52vh}}
 </style>
-<header><nav aria-label="Pages"><b>Almanac</b><button data-to="home">Overview</button><button data-to="runs">Runs</button><button data-to="trips">Trips</button><button data-to="captions">Captions</button><button data-to="look">Review</button><button data-to="people">People</button><button data-to="everyone">Settings</button><span class="muted" id="who"></span></nav><nav id="sub" aria-label="Pages of this part" hidden></nav></header><p id="say" role="status" hidden></p>
+<header><nav aria-label="Pages"><b>Almanac</b><button data-to="home">Overview</button><button data-to="runs">Runs</button><button data-to="trips">Trips</button><button data-to="captions">Captions</button><button data-to="look">Review</button><button data-to="people">People</button><button data-to="everyone">Settings</button><span class="muted" id="who"></span><button id="out" hidden>Sign out</button></nav><nav id="sub" aria-label="Pages of this part" hidden></nav></header><p id="say" role="status" hidden></p>
 <main id="main"><p>Loading…</p></main>
 <script src="admin.js"></script>
 <script>
 const $=q=>document.querySelector(q),el=(t,p={},...c)=>{const e=document.createElement(t);for(const[k,v]of Object.entries(p))k.startsWith('aria-')||k==='for'?e.setAttribute(k,v):e[k]=v;e.append(...c.filter(x=>x!==null&&x!==undefined&&x!==false));return e};
 let S,tab,draft,hold=new Set(),only='open',timer;
 const pct=x=>x===null?'–':Math.round(x*100)+'%',num=x=>x.toLocaleString(),usd=x=>'$'+x.toFixed(2),p=(t,c)=>el('p',{className:c||''},t),plural=(n,w)=>`${num(n)} ${w}${n===1?'':'s'}`;
-const post=async(path,body={})=>{let r;try{r=await fetch(path,{method:'POST',body:JSON.stringify(body)})}catch{say('Not saved: this page has lost its connection. Is it still running?',true);return null}if(!r.ok){say('Not saved: '+((await r.text()).replace(/^'|'$/g,'')||'please try again')+'.',true);return null}return r.json()};
+const post=async(path,body={})=>{let r;try{r=await fetch(path,{method:'POST',body:JSON.stringify(body)})}catch{say('Not saved: this page has lost its connection. Is it still running?',true);return null}if(r.status===401){location.reload();return null}if(!r.ok){say('Not saved: '+((await r.text()).replace(/^'|'$/g,'')||'please try again')+'.',true);return null}return r.json()};
 let saying;const say=(t,bad)=>{const s=$('#say');s.textContent=t;s.className=bad?'bad':'good';s.hidden=false;clearTimeout(saying);saying=setTimeout(()=>{s.hidden=true},bad?12000:4000)};
 const shade=(x,low,mid)=>x===null?'':x<low?'bad':x<mid?'warn':'';
 const pool=()=>S.groups.find(g=>g.source==='partners');
@@ -372,7 +372,8 @@ function everyone(){E??=structuredClone(S.everyone);const out=[el('h1',{},'Setti
   return out}
 function show(){const on=part(tab),sub=PARTS[on],n=S?unasked(S.profile).length:0;for(const b of document.querySelectorAll('header nav:first-child button'))b.dataset.to===on?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current');
   $('#sub').hidden=!sub;$('#sub').replaceChildren(...Object.entries(sub||{}).map(([k,name])=>{const b=el('button',{onclick:()=>go(k)},name+(k==='you'&&n?` (${n} to answer)`:''));if(k===tab)b.setAttribute('aria-current','page');return b}));
-  $('#who').textContent=S?S.names[S.user]:'';if(!S&&!light.has(tab)||!H0){$('#main').replaceChildren(p('Loading…'));return}const was=document.activeElement?.closest('#main button'),name=was&&(was.ariaLabel||was.textContent);$('#main').replaceChildren(...pages[tab]().filter(Boolean));if(name)[...document.querySelectorAll('#main button')].find(b=>(b.ariaLabel||b.textContent)===name)?.focus({preventScroll:true})}
+  $('#who').textContent=H0?.name||'';$('#out').hidden=location.pathname!=='/';if(!S&&!light.has(tab)||!H0){$('#main').replaceChildren(p('Loading…'));return}const was=document.activeElement?.closest('#main button'),name=was&&(was.ariaLabel||was.textContent);$('#main').replaceChildren(...pages[tab]().filter(Boolean));if(name)[...document.querySelectorAll('#main button')].find(b=>(b.ariaLabel||b.textContent)===name)?.focus({preventScroll:true})}
+$('#out').onclick=async()=>{if(await post('signout'))location.reload()};
 function go(t){tab=t;location.hash=t;show();scrollTo(0,0)}
 const busy=()=>{const a=document.activeElement;return!!(a&&['INPUT','TEXTAREA','SELECT'].includes(a.tagName)&&a.closest('#main'))};
 async function pulse(){try{const was=JSON.stringify(H0);await refresh();if((tab==='home'||tab==='runs'&&open_())&&JSON.stringify(H0)!==was&&!busy()){const y=scrollY;show();scrollTo(0,y)}const now=open_()?.state;if(pulse.was==='sending'&&now!=='sending'){crowd=null;C=null;await load();if(!busy()&&!edited())show()}pulse.was=now}catch{}setTimeout(pulse,document.hidden?20000:4000)}

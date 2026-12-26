@@ -45,8 +45,8 @@ delete it.
 Provider and Immich keys live only in the worker's container. It cannot read Immich's tables or photos, so a
 stolen worker sees the contact sheets, and whatever its Immich key allows.
 
-The web page listens on 127.0.0.1 with a random address per start. It is for one person on a trusted machine: serving
-several people needs real logins, planned with the Node UI.
+The web page listens on 127.0.0.1 unless told otherwise. The first person lets others in, and they sign in with their Immich login: see
+[the console](console.md). Anywhere but on a trusted machine it belongs behind HTTPS, since people type their Immich password.
 
 ## Untrusted content
 OCR text, filenames and descriptions are data. Model output is validated against a schema, and

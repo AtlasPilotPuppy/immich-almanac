@@ -211,3 +211,42 @@ def test_a_run_pauses_when_most_answers_fail(world, admin):  # noqa: F811
     turn(world, All())
     now = admin.home()["runs"][0]
     assert now["state"] == "done" and not now["steps"][0]["failed"]
+
+
+def _sheets(world):  # noqa: F811
+    return world.conn.execute("SELECT id, upload, looked_by FROM almanac.moment WHERE sheet_sha IS NOT NULL ORDER BY id").fetchall()
+
+
+def test_sorting_and_drawing_release_nothing_whatever_the_settings_file_says(world, admin):  # noqa: F811
+    world.settings = world.pipe.settings = replace(world.pipe.settings, look_first=False)
+    begun(world, admin, limit=None)
+    for g in world.pipe.groups_of(world.a):
+        world.pipe.build(g, 10)
+    sheets = _sheets(world)
+    assert sheets and {s[1] for s in sheets} == {"waiting"} and not world.conn.execute("SELECT 1 FROM almanac.job LIMIT 1").fetchone()
+    model, run = All(), admin.home()["runs"][0]
+    admin.post("run", {"do": "stop", "id": run["id"]})
+    begun(world, admin, look=True, steps=["label"])
+    turn(world, model)
+    assert not model.asked and admin.home()["runs"][0]["to_look"] and {s[1] for s in _sheets(world)} == {"waiting"}
+
+
+def test_what_a_run_let_go_ends_with_it_and_a_persons_yes_does_not(world, admin):  # noqa: F811
+    run = begun(world, admin, steps=["label"])
+    while not world.conn.execute("SELECT 1 FROM almanac.job WHERE kind='detect'").fetchone():
+        work.tick(world.pipe)
+    let_go = [m for m, upload, by in _sheets(world) if upload == "allowed" and by is None]
+    assert len(let_go) > 1
+    seen = let_go[0]
+    sha = world.conn.execute("SELECT sheet_sha FROM almanac.moment WHERE id=%s", (seen,)).fetchone()[0]
+    world.pipe.look({world.a, world.b}, {seen: sha}, [], by=world.a)
+    admin.post("run", {"do": "stop", "id": run["id"]})
+    assert {m for m, upload, _ in _sheets(world) if upload == "allowed"} == {seen}
+    # And if one was left over all the same, a run that wants a look does not take it.
+    world.conn.execute("UPDATE almanac.moment SET upload='allowed', allowed_sha=sheet_sha, allowed_by=owner_id, allowed_to='{p}' WHERE id=%s", (let_go[1],))
+    model = All()
+    begun(world, admin, look=True, steps=["label"])
+    turn(world, model)
+    assert model.asked and world.conn.execute("SELECT DISTINCT moment_id FROM almanac.answer").fetchall() == [(seen,)]
+    assert len({r.images[0] for _, r in model.asked}) == 1  # one sheet, whichever models read it
+    assert dict((m, by) for m, _, by in _sheets(world))[seen] == world.a

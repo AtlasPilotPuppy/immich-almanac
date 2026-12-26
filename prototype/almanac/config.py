@@ -75,7 +75,7 @@ class Settings:
     names_level: str = "codes"         # writers of captions are told P1, P2 (codes) or first names (names). Users can change theirs
     signs_level: str = "some"          # words on signs for them: harmless ones (some), or also names, numbers and addresses (all)
     voice: str = "travel"              # who writes, for users who chose nobody
-    look_first: bool = True            # a person looks at every set before it is sent
+    look_first: bool = True            # what the page suggests for a run: a person looks at every sheet before it is sent
     share_partners: bool = True        # partners who share both ways are one library
     share_albums: bool = True          # photos in an album everyone in the group can see count too
     providers: dict[str, ProviderSpec] = field(default_factory=dict)

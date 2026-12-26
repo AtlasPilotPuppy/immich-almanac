@@ -37,6 +37,7 @@ def main(argv=None) -> None:
             s.add_argument("--draft", action="store_true", help="send the photos allowed on the page to the critics")
         if name == "serve":
             s.add_argument("--port", type=int, default=8766)
+            s.add_argument("--host", default="127.0.0.1", help="any other address: people sign in with Immich, and there is no secret link")
         if name == "watch":
             s.add_argument("--every", type=int, help="seconds between two looks for changes in Immich; default: what an admin chose on the page")
             s.add_argument("--once", action="store_true", help="one round only")
@@ -89,10 +90,11 @@ def main(argv=None) -> None:
                 print(g.source, "+".join(names[m] for m in g.members), pipe.build(g, a.sets, report=print), flush=True)
             print("no longer in a trip, not to be sent:", pipe.withdraw_unlisted(user), flush=True)
         else:
-            from almanac.web import serve
-            from almanac.web.admin import Admin
+            from almanac.web import People, serve
+            from almanac.web.access import Access
             other = Pipeline(settings, ImmichDB(env_secret("IMMICH_DSN")), psycopg.connect(dsn, autocommit=True))
-            serve(pipe, user, a.port, admin=Admin(other, user, settings.date_floor), build=[sys.executable, "-m", "almanac", "--config", a.config, "build", "--user", str(user)])
+            door = Access(ImmichDB(env_secret("IMMICH_DSN")), psycopg.connect(dsn, autocommit=True), user, settings.immich_url)
+            serve(People(pipe, door, [sys.executable, "-m", "almanac", "--config", a.config, "build"], other, settings.date_floor), a.host, a.port)
 
 
 if __name__ == "__main__":

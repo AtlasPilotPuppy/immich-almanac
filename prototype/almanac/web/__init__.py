@@ -1,4 +1,4 @@
-"""A local page for one person: library check, setup, quick look before anything is sent, and trips to approve.
+"""The page, for everybody who was let in: library check, setup, quick look before anything is sent, and trips to approve.
 
 The JSON here is what the later web app will speak. This process holds no provider or Immich keys: it only writes
 decisions to the almanac schema, and almanac.worker acts on them.
@@ -14,8 +14,10 @@ import subprocess
 import threading
 import time
 from dataclasses import replace
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import psycopg
@@ -26,6 +28,7 @@ from almanac.ledger import Ledger
 from almanac.pipeline import Pipeline
 from almanac.quality import DIMENSIONS, FEELING, KINDS, QUESTIONS, SCALE, ask, score
 from almanac.source.paths import map_path
+from almanac.web.access import DAYS, Access, NoAccess
 from almanac.web.admin import Admin
 
 PAGE = Path(__file__).with_name("page.html")
@@ -36,9 +39,9 @@ LISTED = 30  # seconds
 class Site:
     """What one person may see and do. Every answer is limited to the groups they belong to."""
 
-    def __init__(self, pipe: Pipeline, user: UUID, build: list[str] | None = None):
+    def __init__(self, pipe: Pipeline, user: UUID, build: list[str] | None = None, lock=None):
         self.build_command, self.building = build, None
-        self.pipe, self.user, self.lock = pipe, user, threading.RLock()
+        self.pipe, self.user, self.lock = pipe, user, lock or threading.RLock()
         self.names = {str(k): v for k, v in pipe.db.user_names().items()}
         self._groups, self._read, self._recalled = [], 0.0, 0.0
         self._chose = 0.0
@@ -423,66 +426,141 @@ class Site:
         raise KeyError(path)
 
 
-def serve(pipe: Pipeline, user: UUID, port: int = 8766, ready=print, build: list[str] | None = None, admin: Admin | None = None) -> None:
-    """admin: the pages for the whole server, on a connection of their own."""
-    site, token = Site(pipe, user, build), os.environ.get("ALMANAC_PAGE_SECRET") or secrets.token_urlsafe(16)
-    admin = admin or Admin(pipe, user)
-    if site.health() is None:
-        site.health(again=True)
+class People:
+    """The pages of everybody who may come in: the same for all, each with the eyes of one person."""
+
+    def __init__(self, pipe: Pipeline, access: Access, build: list[str] | None = None, office: Pipeline | None = None, recent=None):
+        """office: for the pages about the whole server, on a connection of its own."""
+        self.pipe, self.access, self.build, self.office, self.recent = pipe, access, build, office or pipe, recent
+        self.lock, self.office_lock, self._made = threading.RLock(), threading.RLock(), {}
+        if office is None:
+            self.office_lock = self.lock
+
+    def site(self, user: UUID) -> Site:
+        with self.lock:
+            if user not in self._made:
+                site = Site(self.pipe, user, self.build and [*self.build, "--user", str(user)], self.lock)
+                if site.health() is None:
+                    site.health(again=True)
+                self._made[user] = site
+            return self._made[user]
+
+    def admin(self, user: UUID) -> Admin:
+        with self.office_lock:
+            return self._made.setdefault(("office", user), Admin(self.office, user, self.recent, self.access, self.office_lock))
+
+
+SHOWN = ("state", "progress", "trips", "captions", "quality", "stacks")
+SAID = ("profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "score",
+        "everyone", "costs", "keys")
+COOKIE = "almanac"
+
+
+def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str | None = None) -> ThreadingHTTPServer:
+    """token: a secret address that is as good as the first person's login. Only for a page that listens on this machine alone."""
+    access = people.access
 
     class Handler(BaseHTTPRequestHandler):
-        def reply(self, code, kind="text/plain", data=b""):
+        def reply(self, code, kind="text/plain; charset=utf-8", data=b"", **more):
             self.send_response(code)
             for k, v in (("Content-Type", kind), ("Content-Length", str(len(data))), ("Cache-Control", "no-store"),
-                         ("Referrer-Policy", "no-referrer"), ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY")):
+                         ("Referrer-Policy", "no-referrer"), ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY"), *((k.replace("_", "-"), v) for k, v in more.items())):
                 self.send_header(k, v)
             self.end_headers()
             self.wfile.write(data)
 
-        def inside(self):
-            got = self.path.split("?")[0].removeprefix("/").split("/", 1)
-            ok = len(got) == 2 and secrets.compare_digest(got[0].encode(), token.encode())
-            return got[1] if ok else None
-
-        def answer(self, make, lock=None):
+        def cookie(self) -> str | None:
             try:
-                with lock or site.lock:
+                got = SimpleCookie(self.headers.get("Cookie") or "").get(COOKIE)
+            except CookieError:
+                return None
+            return got.value if got else None
+
+        def inside(self) -> tuple[UUID | None, str]:
+            """Who asks, and for what. Nobody: not signed in, or no longer allowed."""
+            path = self.path.split("?")[0].removeprefix("/")
+            first, _, rest = path.partition("/")
+            if token and "/" in path and secrets.compare_digest(first.encode(), token.encode()):
+                return (access.first if access.may(access.first) else None), rest
+            return access.who(self.cookie()), path
+
+        def ours(self) -> bool:
+            """Did our own page send this? Another site, also one on the same machine, cannot use somebody's login."""
+            return urlsplit(self.headers.get("Origin") or "").netloc.casefold() == (self.headers.get("Host") or "").casefold() != ""
+
+        def answer(self, make, lock):
+            try:
+                with lock:
                     self.reply(200, "application/json", json.dumps(make()).encode())
+            except NoAccess as e:
+                self.reply(403, data=str(e).encode())
             except (ValueError, KeyError, TypeError, AttributeError) as e:
                 self.reply(400, data=str(e).encode())
             except psycopg.Error:
                 self.reply(503, data=b"The database did not answer. Please try again.")
 
         def do_GET(self):
-            path = self.inside()
+            try:
+                user, path = self.inside()
+            except psycopg.Error:
+                return self.reply(503, data=b"The database did not answer. Please try again.")
+            if user is None:
+                return self.reply(200, "text/html; charset=utf-8", PAGE.with_name("signin.html").read_bytes()) if path == "" else self.reply(401, data=b"Please sign in.")
             if path == "":
                 self.reply(200, "text/html; charset=utf-8", PAGE.read_bytes())
-            elif path in ("state", "progress", "trips", "captions", "quality", "stacks"):
-                self.answer(getattr(site, path))
+            elif path in SHOWN:
+                self.answer(lambda: getattr(people.site(user), path)(), people.lock)
             elif path == "admin.js":
                 self.reply(200, "text/javascript; charset=utf-8", PAGE.with_name("admin.js").read_bytes())
             elif path in ("home", "people"):
-                self.answer(getattr(admin, path), admin.lock)
-            elif path and path.endswith(".jpg"):
-                with site.lock:
-                    data = site.picture(path)
+                self.answer(getattr(people.admin(user), path), people.office_lock)
+            elif path.endswith(".jpg"):
+                with people.lock:
+                    data = people.site(user).picture(path)
                 self.reply(200, "image/webp" if data[8:12] == b"WEBP" else "image/jpeg", data) if data else self.reply(404)
             else:
                 self.reply(404)
 
         def do_POST(self):
-            size, path = int(self.headers.get("Content-Length") or 0), self.inside()
-            if path in ("run", "price", "spending"):
-                body = self.rfile.read(size)
-                return self.answer(lambda: admin.post(path, json.loads(body)), admin.lock)
-            if path not in ("profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "score", "everyone", "costs", "keys") or not 0 < size < 400_000:
-                return self.reply(404)
-            body = self.rfile.read(size)
-            self.answer(lambda: site.post(path, json.loads(body)))
+            size = self.headers.get("Content-Length") or ""
+            if not size.isdecimal() or not 0 < int(size) < 400_000 or not self.ours():
+                self.close_connection = True
+                return self.reply(403 if size.isdecimal() else 400, data=b"This did not come from the page itself.")
+            body = self.rfile.read(int(size))
+            try:
+                if self.path == "/signin":
+                    said = json.loads(body)
+                    fresh = access.sign_in(str(said["email"]), str(said["password"]))
+                    safe = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" else ""
+                    return self.reply(200, Set_Cookie=f"{COOKIE}={fresh}; Path=/; HttpOnly; SameSite=Strict; Max-Age={DAYS * 86400}{safe}")
+                user, path = self.inside()
+                if user is None:
+                    return self.reply(401, data=b"Please sign in.")
+                if path == "signout":
+                    access.sign_out(self.cookie())
+                    return self.reply(200, "application/json", b"{}", Set_Cookie=f"{COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0")
+            except NoAccess as e:
+                return self.reply(403, data=str(e).encode())
+            except (ValueError, KeyError, TypeError):
+                return self.reply(400, data=b"This could not be read.")
+            except psycopg.Error:
+                return self.reply(503, data=b"The database did not answer. Please try again.")
+            if path in ("run", "price", "spending", "access"):
+                self.answer(lambda: people.admin(user).post(path, json.loads(body)), people.office_lock)
+            elif path in SAID:
+                self.answer(lambda: people.site(user).post(path, json.loads(body)), people.lock)
+            else:
+                self.reply(404)
 
         def log_message(self, *args):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    ready(f"http://127.0.0.1:{port}/{token}/", flush=True)
-    server.serve_forever()
+    return ThreadingHTTPServer((host, port), Handler)
+
+
+def serve(people: People, host: str = "127.0.0.1", port: int = 8766, ready=print) -> None:
+    here = host in ("127.0.0.1", "::1", "localhost")
+    token = (os.environ.get("ALMANAC_PAGE_SECRET") or secrets.token_urlsafe(16)) if here else None
+    page = server(people, host, port, token)
+    ready(f"http://{host}:{port}/{token + '/' if token else ''}", flush=True)
+    page.serve_forever()
