@@ -109,4 +109,5 @@ about = "One small model."
 # Whose Immich API key makes the albums. Best: one key for each person, together in the environment variable IMMICH_API_KEYS as
 # {"user id": "key"}. Or name a variable for each here: user id = environment variable. Permissions:
 # user.read, album.create, album.read, album.delete, albumAsset.create, albumUser.create, asset.read, asset.share, activity.statistics
+# To stack RAW and JPEG for somebody who asked for it, their key also needs: stack.create, stack.read, stack.delete, asset.update
 [immich_keys]

@@ -5,7 +5,16 @@
 
 Thresholds are starting points. Calibrate them on the gold set before the first publish.
 
-Run a variant pass first: the same filename stem within 1 s (RAW+JPEG, edits), and camera
+**Built: RAW and finished picture of one shot** (`similarity/raw.py`). The same name before the first dot, one RAW and one not, taken within two seconds;
+names with a time stamp need no second check. Camera numbers come round again, so a name alone is not enough. Albums, key pictures and quality questions
+use the finished picture. If it is held back, so is the RAW.
+
+Whoever wants it can have these shots stacked in Immich ("Library check" on the page): the finished picture on top, with their own key. Existing stacks,
+deleted photos, and a favourite that would end up behind another stay untouched. Every stack is in the ledger and can be taken apart, unless a person
+changed it since. The key then also needs `stack.create`, `stack.read`, `stack.delete` and `asset.update`, which Immich asks for on every stacked photo
+and which could also edit details of photos. So only people who want stacks should get such a key.
+
+For the other passes, run a variant pass first: the same filename stem within 1 s (RAW+JPEG, edits), and camera
 burst metadata (`asset_exif.autoStackId`). These are near-certain and need no image comparison.
 
 | Pass | Candidates | Rule | Kind |

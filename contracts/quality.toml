@@ -1,0 +1,104 @@
+# What makes a photo good depends on what it is a photo of. good: shown to people who label. focus: what has to be sharp:
+# "face", "part" (the sharpest part, the rest may be soft), "all" (most of the frame) or "none" (blur says nothing).
+# faces: how many recognised faces such a photo has, [least, most]. looks: phrases for Immich's own CLIP model.
+
+[kinds.portrait]
+name = "Portrait"
+good = "The face, above all the eyes, is sharp. A soft background is good."
+focus = "face"
+faces = [1, 2]
+looks = ["a posed portrait of one person", "a couple posing for a portrait", "a selfie"]
+
+[kinds.group]
+name = "Group or party"
+good = "Most faces are visible, sharp and looking good. Some grain or a busy room is fine."
+focus = "face"
+faces = [3, 99]
+looks = ["a group of people posing together", "people at a party", "a family gathering"]
+
+[kinds.candid]
+name = "Candid moment"
+good = "The expression or the moment counts most. A little softness is fine, a missed face is not."
+focus = "face"
+faces = [1, 99]
+looks = ["a candid photo of people talking and laughing", "a person busy with something, not looking at the camera", "people eating together"]
+
+[kinds.action]
+name = "Sport or movement"
+good = "The one who moves is sharp and well placed. Streaks in the background or water are fine."
+focus = "part"
+faces = [0, 99]
+looks = ["a person doing sports in motion", "a person skiing down a slope", "a paraglider in the air", "a person dancing"]
+
+[kinds.landscape]
+name = "Landscape"
+good = "Sharp from near to far, good light, something to look at, a level horizon."
+focus = "all"
+faces = [0, 2]
+looks = ["a mountain landscape", "a lake or a coast", "a forest or a valley", "a sunset over the horizon"]
+
+[kinds.aerial]
+name = "From the air"
+good = "The ground is clear through the haze and the window. Reflections and a dirty window count against it."
+focus = "all"
+faces = [0, 2]
+looks = ["the view from a plane window", "an aerial view of the ground from above", "the inside of a cockpit in flight"]
+
+[kinds.stars]
+name = "Night sky"
+good = "Stars, Milky Way or aurora stand out. Star trails, soft ground and noise are expected and no fault."
+focus = "none"
+faces = [0, 2]
+looks = ["the milky way and stars in the night sky", "northern lights in the sky", "star trails in a long exposure"]
+
+[kinds.night]
+name = "Night or low light"
+good = "The mood of the light is kept. Grain is fine, a shaken picture is not, unless the streaks are the point."
+focus = "part"
+faces = [0, 99]
+looks = ["a city at night with lights", "a campfire at night", "fireworks", "a dark concert or stage"]
+
+[kinds.animal]
+name = "Animal"
+good = "The animal is sharp, best at the eye, and large enough to see."
+focus = "part"
+faces = [0, 2]
+looks = ["a dog or a cat", "a wild animal", "a bird"]
+
+[kinds.detail]
+name = "Food, close-up or detail"
+good = "One thing is sharp. Everything else may be soft."
+focus = "part"
+faces = [0, 0]
+looks = ["a plate of food", "a close-up of a flower or an object", "food on a table"]
+
+[kinds.place]
+name = "Building, street or room"
+good = "Sharp and straight, with a reason to look."
+focus = "all"
+faces = [0, 6]
+looks = ["a building", "a street in a town", "a room in a house", "a monument or a temple"]
+
+[kinds.record]
+name = "Just for the record"
+good = "Readable or recognisable is enough. Seldom something for an album."
+focus = "part"
+faces = [0, 0]
+looks = ["a sign or a notice board", "a product label or a price", "a tool or a machine part", "a computer screen"]
+
+# What a person is asked. The order of the options is the order of the keys 1 to 4.
+[questions.focus]
+ask = "Is it sharp where it should be?"
+options = { sharp = "Sharp", soft = "A bit soft", missed = "Out of focus or shaken", wanted = "Blurred, and that suits it" }
+
+[questions.subject]
+ask = "Is there a clear subject?"
+options = { clear = "Clear", weak = "Hidden, cut off or too small", none = "Nothing in particular" }
+
+[questions.light]
+ask = "How is the light?"
+options = { good = "Good", dark = "Too dark", bright = "Too bright or washed out", mood = "Dark or bright, and that suits it" }
+
+[questions.keep]
+ask = "All in all?"
+options = { best = "One of the best", album = "Album", keep = "Just keep", out = "Leave out" }

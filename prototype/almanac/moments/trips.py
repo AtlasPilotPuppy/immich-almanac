@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from almanac.moments.timeline import AWAY_KM, DAY, NIGHT, fill, from_home, homes, km, outings, trips
+from almanac.similarity import raw
 from almanac.source.db import LIBRARY
 
 SAME_DAY_KM = 200  # people on one trip may be this far apart for part of a day
@@ -29,6 +30,8 @@ class Photos:
     every_place: np.ndarray | None = None  # as stored in the files, received pictures too: only for deciding what to hide
     sure: np.ndarray | None = None   # from their own camera; None: all are
     _bases: tuple | None = None
+    _shots: list | None = None
+    _finished: dict | None = None
 
     @classmethod
     def of(cls, rows, vectors=()):
@@ -42,6 +45,19 @@ class Photos:
             if i in at:
                 vecs[at[i]] = v
         return cls(cols, when, raw, fill(when, raw) if len(when) else raw, ((when - NIGHT) // DAY).astype(int), vecs)
+
+    def shots(self) -> list[list[str]]:
+        """Photos saved both as RAW and as a finished picture; see almanac.similarity.raw."""
+        if self._shots is None:
+            self._shots = raw.shots(self.rows["id"], self.rows["file"], self.when, self.rows["liked"])
+        return self._shots
+
+    def finished(self) -> dict[str, list[str]]:
+        """{RAW file: finished pictures of the same shot, best first}"""
+        if self._finished is None:
+            is_raw = {i for i, f in zip(self.rows["id"], self.rows["file"]) if raw.is_raw(f)}
+            self._finished = {r: [i for i in s if i not in is_raw] for s in self.shots() for r in s if r in is_raw}
+        return self._finished
 
     def bases(self):
         if self.home is not None or not len(self):
@@ -267,12 +283,16 @@ def runs(days: list[int]) -> list[tuple[int, int]]:
 
 
 def for_album(photos, lib):
-    """Photos worth showing: no strays, no private ones, one of each burst, stack or shared copy."""
+    """Photos worth showing: no strays, no private ones, no RAW file beside its finished picture, one of each burst, stack or
+    shared copy."""
     kept, checksums = [], {}
+    shows = lambda p, i: not (p.rows["id"][i] in p.left_out or not p.counts(i) or p.rows["spare"][i] or not p.rows["preview"][i])
+    there = {lib(o).rows["id"][i] for o, i in photos if shows(lib(o), i)}
     for o, i in photos:
         p = lib(o)
         r = p.rows
-        if r["id"][i] in p.left_out or not p.counts(i) or r["spare"][i] or r["checksum"][i] in checksums or not r["preview"][i]:
+        same = p.finished().get(r["id"][i], ())
+        if not shows(p, i) or r["checksum"][i] in checksums or any(x in there or x in p.left_out for x in same):  # held back is held back in both
             continue
         checksums[r["checksum"][i]] = True
         twin = next((k for k in range(len(kept) - 1, max(-1, len(kept) - 6), -1) if kept[k][0] == o

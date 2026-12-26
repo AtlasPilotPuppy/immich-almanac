@@ -26,6 +26,7 @@ class Profile:
     signs: str | None = None
     voice: str | None = None                            # who writes the captions; None: the instance default
     voices: dict = field(default_factory=dict)          # own ones: "own_x" -> {"name", "about", "prompt"}
+    stacks: bool = False                                # stack RAW and JPEG of one shot in Immich
     done: bool = False                                  # the person has been through the setup page
     consent: bool | None = None                         # stored in its own column, which the gateway checks
 

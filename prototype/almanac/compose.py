@@ -138,7 +138,11 @@ class Composer:
             cards[cid] = card
             day = o[0]["start"].date()
             for s in o:
-                choices += [(a, v, cid, day) for a, v in s["best"].items() if a in kept]
+                jpeg = self.pipe.library(s["owner"], vectors=False).finished() if s["best"].keys() - kept else {}
+                votes = Counter()
+                for a, v in s["best"].items():  # a vote for a RAW file is one for the finished picture of the same shot
+                    votes[next((UUID(x) for x in jpeg.get(str(a), ()) if UUID(x) in kept), a)] += v
+                choices += [(a, v, cid, day) for a, v in votes.items() if a in kept]
         by_cid = {r["id"]: r for r in rows}
         # Key pictures: a few for each chapter, and a few for each big day, which are often the same.
         picked: dict = {}

@@ -84,7 +84,7 @@ def big_days(kept, lib, weights=None, fewest=1) -> list[list]:
         days[int(lib(o).day[i])].append((o, i))
     if weights:
         heavy = {d: max(weights.get(lib(o).rows["id"][i], 0) for o, i in v) for d, v in days.items() if len(v) >= fewest}
-        most = max(MOST_DAYS, (max(days) - min(days) + 1) // 4)
+        most = max(MOST_DAYS, (max(days) - min(days) + 1) // 3)
         return [days[d] for d in sorted(sorted((d for d in heavy if heavy[d] >= MATTERS), key=lambda d: (-heavy[d], -len(days[d])))[:most])]
     usual = float(np.median([len(v) for v in days.values()])) if days else 0
     big = sorted((d for d in days if len(days[d]) >= max(BIG, TIMES * usual)), key=lambda d: -len(days[d]))

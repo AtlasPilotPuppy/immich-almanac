@@ -1,0 +1,133 @@
+from uuid import uuid4
+
+import httpx
+import pytest
+from test_pipeline import FAR, World, world  # noqa: F401
+
+from almanac import profile, worker
+from almanac.jobs import Queue
+from almanac.publish import stacks
+from almanac.similarity import raw
+from almanac.web import Site
+
+
+def test_one_shot_saved_twice_is_found_and_a_number_used_again_is_not():
+    files = ["PXL_20260101_101112123.RAW-02.ORIGINAL.dng", "PXL_20260101_101112123.RAW-01.COVER.jpg", "IMG_0001.DNG", "IMG_0001.HEIC", "IMG_0001.HEIC",
+             "IMG_0001~2.HEIC", "DSC1.ARW", "B.jpg"]
+    when = [7200, 0, 50, 51, 9000, 50, 60, 60]  # a time stamp in the name is enough, a camera number is not
+    assert raw.shots(list("abcdefgh"), files, when, [0] * 8) == [["b", "a"], ["f", "d", "c"]]
+    assert raw.shots(list("abcdefgh"), files, when, [0, 0, 0, 1, 0, 0, 0, 0])[1] == ["d", "f", "c"]
+
+
+class Immich:
+    """As much of Immich as stacking needs."""
+
+    def __init__(self, owner):
+        self.owner, self.photos, self.stacks, self.may, self.fail = str(owner), {}, {}, True, False
+
+    def add(self, i, **more):
+        self.photos[i] = {"id": i, "ownerId": self.owner, "isTrashed": False, "visibility": "timeline", "isFavorite": False, "stack": None, **more}
+
+    def version(self):
+        return "4.0.0"
+
+    def me(self):
+        return self.owner
+
+    def _no(self, code):
+        raise httpx.HTTPStatusError("no", request=httpx.Request("GET", "http://immich.test"), response=httpx.Response(code))
+
+    def asset(self, i):
+        return self.photos.get(i) or self._no(400)
+
+    def create_stack(self, ids):
+        if not self.may:
+            self._no(403)
+        s = str(uuid4())
+        self.stacks[s] = list(ids)
+        for i in ids:
+            self.photos[i]["stack"] = {"id": s}
+        if self.fail:
+            raise httpx.ReadTimeout("cut off")
+        return s
+
+    def stack(self, s):
+        return {"primaryAssetId": self.stacks[s][0], "assets": [{"id": i} for i in self.stacks[s]]} if s in self.stacks else self._no(400)
+
+    def delete_stack(self, s):
+        for i in self.stacks.pop(s):
+            self.photos[i]["stack"] = None
+
+
+def test_stacks_leave_what_a_person_did_alone_and_can_be_taken_back(conn):
+    me = uuid4()
+    immich = Immich(me)
+    for i in "abcdefghij":
+        immich.add(i)
+    immich.create_stack(["c", "j"])      # a stack of their own
+    immich.photos["f"]["isFavorite"] = True                         # would end up behind another photo
+    immich.photos["h"]["isTrashed"] = True
+    shots = [["a", "b"], ["c", "d"], ["e", "f"], ["g", "h"], ["i", "gone"]]
+    assert stacks.make(conn, immich, me, shots) == 1 and sorted(immich.stacks.values()) == [["a", "b"], ["c", "j"]]
+    assert stacks.make(conn, immich, me, shots) == 0                # once is enough
+    immich.stacks[immich.photos["a"]["stack"]["id"]].append("e")    # the person adds a photo: theirs now
+    assert stacks.take_back(conn, immich, me) == 0 and len(immich.stacks) == 2
+    with pytest.raises(PermissionError):
+        stacks.make(conn, immich, uuid4(), shots)
+
+
+def test_a_run_that_was_cut_off_is_finished_not_repeated(conn):
+    me = uuid4()
+    immich = Immich(me)
+    immich.add("a"), immich.add("b")
+    immich.fail = True
+    with pytest.raises(httpx.ReadTimeout):
+        stacks.make(conn, immich, me, [["a", "b"]])
+    immich.fail = False
+    assert stacks.make(conn, immich, me, [["a", "b"]]) == 0 and len(immich.stacks) == 1
+    assert stacks.take_back(conn, immich, me) == 1 and not immich.stacks
+
+
+def pair(world, day, minutes, name):  # noqa: F811
+    out = [world.photo(world.a, day, FAR, "Faraway", "Beyond", minutes=minutes) for _ in range(2)]
+    for i, end in zip(out, (".RAW-02.ORIGINAL.dng", ".RAW-01.COVER.jpg")):
+        world.conn.execute('UPDATE public.asset SET "originalFileName"=%s WHERE id=%s', (name + end, i))
+    return out
+
+
+def test_albums_use_the_finished_picture_and_stacking_is_a_choice(world, monkeypatch):  # noqa: F811
+    dng, jpg = pair(world, 31, 90, "PXL_20230601_101112123")
+    dng2, jpg2 = pair(world, 31, 95, "PXL_20230601_101612123")
+    world.conn.execute("INSERT INTO almanac.held_asset VALUES (%s,%s,'Wound or medical')", (jpg2, world.a))
+    group = world.group()
+    world.pipe.build(group, 0)
+    trip, = world.pipe.trips(group.members, "partners")
+    album = {a for a, in world.conn.execute("SELECT asset_id FROM almanac.trip_asset WHERE trip_id=%s", (trip["id"],))}
+    assert jpg in album and dng not in album
+    assert not album & {dng2, jpg2}  # held back in one form is held back in both
+    site, queue = Site(world.pipe, world.a), Queue(world.conn)
+    assert site.stacks() == {"shots": 2, "on": False, "made": 0, "working": False, "problem": None} and queue.claim("stack") is None
+    immich = Immich(world.a)
+    for i in (dng, jpg, dng2, jpg2):
+        immich.add(str(i))
+    monkeypatch.setattr(worker, "ImmichAPI", lambda url, key: immich)
+    assert site.post("stacks", {"on": True})["working"]
+    run = lambda: worker.handle(world.conn, world.settings, {}, queue, queue.claim("stack"))
+    run()
+    assert "no Immich key" in site.stacks()["problem"] and not immich.stacks
+    monkeypatch.setenv("IMMICH_API_KEYS", '{"%s": "k"}' % world.a)
+    immich.may = False
+    world.conn.execute("UPDATE almanac.job SET run_after=now()")
+    run()
+    assert "may not stack" in site.stacks()["problem"]
+    immich.may = True
+    world.conn.execute("UPDATE almanac.job SET run_after=now()")
+    run()
+    assert sorted(immich.stacks.values()) == sorted([[str(jpg), str(dng)], [str(jpg2), str(dng2)]]) and site.stacks()["made"] == 2
+    site.post("profile", {"consent": True})  # saving the setup page does not switch it off
+    assert profile.load(world.conn, world.a).stacks and not Site(world.pipe, world.b).stacks()["shots"]
+    site.post("stacks", {"on": False})
+    run()
+    assert not immich.stacks and site.stacks()["made"] == 0
+    with pytest.raises(ValueError):
+        site.post("stacks", {"on": "yes"})

@@ -28,9 +28,11 @@ nav button{border-color:transparent}nav button[aria-current=page]{background:var
 article input,article textarea{width:100%}article input{font-weight:600}article textarea{min-height:92px;margin-top:8px;resize:vertical}
 @media(max-width:800px){article{grid-template-columns:minmax(0,1fr)}}
 .pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:18px;padding:18px 0;border-bottom:1px solid var(--line)}.pair img{width:100%;max-height:440px;object-fit:contain;border-radius:8px;background:#000}.say{border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-bottom:10px}.say p{font-size:17px}.say.on{border-color:var(--a);box-shadow:0 0 0 1px var(--a)}
+.judge{overflow:hidden;border-radius:8px;background:#000;align-self:start}.pair .judge img{max-height:72vh;cursor:zoom-in;display:block}.judge.zoom{overflow:auto;height:72vh}.pair .judge.zoom img{width:auto;max-width:none;max-height:none;cursor:zoom-out;border-radius:0}
+.frames{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}.frames button{padding:4px;width:100%}.frames img{width:100%;max-height:58vh;object-fit:contain;display:block;background:#000;border-radius:5px}.frames button[aria-pressed=true]{outline:3px solid var(--a)}
 @media(max-width:800px){.pair{grid-template-columns:minmax(0,1fr)}}
 </style>
-<nav><b>Almanac</b><button data-to="check">Library check</button><button data-to="you">About you</button><button data-to="held">Held back</button><button data-to="look">Quick look</button><button data-to="trips">Trips</button><button data-to="captions">Captions</button><span class="muted" id="who"></span></nav>
+<nav><b>Almanac</b><button data-to="check">Library check</button><button data-to="you">About you</button><button data-to="held">Held back</button><button data-to="look">Quick look</button><button data-to="quality">Photo quality</button><button data-to="trips">Trips</button><button data-to="captions">Captions</button><span class="muted" id="who"></span></nav>
 <main id="main"><p>Loading…</p></main>
 <script>
 const $=q=>document.querySelector(q),el=(t,p={},...c)=>{const e=document.createElement(t);for(const[k,v]of Object.entries(p))k.startsWith('aria-')||k==='for'?e.setAttribute(k,v):e[k]=v;e.append(...c.filter(x=>x!==null&&x!==undefined&&x!==false));return e};
@@ -49,6 +51,9 @@ function check(){const h=S.health,out=[el('h1',{},'How ready is your library?')]
     el('h2',{},'Worth doing first'),h.advice.length?el('ul',{className:'tips'},...h.advice.map(a=>el('li',{},p(a.what),p(a.do,'muted')))):p('Nothing important is missing.'));
   const w=h.people;out.push(el('h2',{},'People'),p(`You have named ${plural(w.named,'person').replace('persons','people')}. ${pct(w.photos_with_a_name)} of your ${num(w.photos_with_faces)} photos with faces show somebody you named.`));
   if(w.name_next.length)out.push(p('Naming these people in Immich helps most:','muted'),el('div',{className:'faces'},...w.name_next.map(x=>el('figure',{},el('img',{src:`people/${x.person}.jpg`,alt:'Unnamed person',loading:'lazy'}),el('figcaption',{},plural(x.photos,'photo'))))));
+  const both=el('div');out.push(both);const twice=r=>{if(!r||!r.shots)return;both.replaceChildren(el('h2',{},'RAW and JPEG'),p(`${plural(r.shots,'shot')} ${r.shots===1?'was':'were'} saved both as RAW and as a finished picture. Albums use the finished one.`),
+      p(r.on?`Stacked in Immich so far: ${num(r.made)}.${r.working?' Still working.':''}`:'You can also stack them in Immich: the finished picture on top, the RAW behind it. Stacks you made yourself stay as they are, no photo is deleted, and you can undo it here.','muted'),r.working&&r.problem?p('Waiting: '+r.problem+'.','warn'):'',
+      el('button',{onclick:async()=>{if(r.on&&!confirm('Take apart the stacks Almanac made? Stacks you changed since stay.'))return;twice(await post('stacks',{on:!r.on}))}},r.on?'Take the stacks apart':'Stack them in Immich'))};fetch('stacks').then(r=>r.json()).then(twice).catch(()=>{});
   const again=el('button',{onclick:async()=>{again.disabled=true;again.textContent='Checking, this takes a moment…';const r=await post('health');if(r)S.health=r;show()}},'Check again');
   out.push(el('p',{},again,' ',el('button',{className:'go',onclick:()=>go('you')},'Next: about you')));return out}
 
@@ -194,7 +199,27 @@ function captions(){const out=[el('h1',{},'Captions')];if(!C){fetch('captions').
   return out}
 
 const unasked=P=>(S.health?.lives||[]).filter(q=>!q.ids.some(i=>P.household.includes(i)||(P.apart||[]).includes(i)));
-const pages={check,you,held,look,trips,captions};
+let Q,at=0,said={},zoom=false;
+function quality(){const out=[el('h1',{},'What is a good photo?')];
+  if(!Q){fetch('quality').then(r=>r.json()).then(r=>{Q=r;at=Math.max(0,Q.tasks.findIndex(t=>!t.answer));begin();if(tab==='quality')show()});return[...out,p('Loading…')]}
+  const n=Q.tasks.length,done=Q.tasks.filter(t=>t.answer).length,t=Q.tasks[at];
+  if(!n)return[...out,p('No photos are laid out yet. On the server, run: python -m almanac quality --user '+S.names[S.user])];
+  const step=el('div',{className:'row'},el('button',{onclick:()=>turn(-1),disabled:at===0},'Back'),el('button',{onclick:()=>tell({skip:true})},'Skip'),el('button',{onclick:()=>turn(1),disabled:at>=n-1},'Next'),el('span',{className:'muted'},`${done} of ${n} done. Stop whenever you like; it all stays on this server.`));
+  if(t.photos.length>1){const on=new Set(said.best||[]);
+    return[...out,step,el('h2',{},'Which of these would you keep?'),p('Click the best one, or more than one if they are equally good. Click a picture’s “Large” to compare the sharpness.','muted'),
+      el('div',{className:'frames'},...t.photos.map((a,i)=>{const b=el('button',{onclick:()=>{on.has(i)?on.delete(i):on.add(i);said={best:[...on].sort()};show()}},el('img',{src:`quality/${a}.jpg`,alt:`Frame ${i+1}`}),el('small',{},`${i+1}`));b.setAttribute('aria-pressed',on.has(i));return el('div',{},b,el('a',{href:`quality/${a}.jpg`,target:'_blank'},'Large'))})),
+      el('div',{className:'row',style:'margin-top:12px'},el('button',{className:'go',disabled:!on.size,onclick:()=>tell({best:[...on].sort()})},'Save'),el('button',{onclick:()=>tell({best:t.photos.map((_,i)=>i)})},'All the same'),el('button',{onclick:()=>tell({best:[]})},'None is worth keeping'))]}
+  const img=el('img',{src:`quality/${t.photos[0]}.jpg`,alt:'The photo to judge',title:'Click for full size'}),frame=el('div',{className:'judge'+(zoom?' zoom':'')},img);
+  img.onclick=e=>{const r=img.getBoundingClientRect(),x=(e.clientX-r.left)/r.width,y=(e.clientY-r.top)/r.height;zoom=!zoom;frame.classList.toggle('zoom',zoom);if(zoom){frame.scrollLeft=x*img.offsetWidth-frame.clientWidth/2;frame.scrollTop=y*img.offsetHeight-frame.clientHeight/2}};
+  const chip=(label,on,f)=>{const b=el('button',{type:'button',onclick:f},label);b.setAttribute('aria-pressed',on);return b},next=Object.keys(Q.questions).find(q=>!said[q]);
+  return[...out,step,el('div',{className:'pair'},frame,el('div',{},el('h3',{},'What kind of photo is it?'),el('div',{className:'chips'},...Object.entries(Q.kinds).map(([k,v])=>chip(v.name,said.kind===k,()=>{said.kind=k;show()}))),
+    p('Good means here: '+Q.kinds[said.kind].good,'muted'),...Object.entries(Q.questions).flatMap(([q,v])=>[el('h3',{},v.ask+(q===next?' (keys 1 to '+Object.keys(v.options).length+')':'')),el('div',{className:'chips'},...Object.entries(v.options).map(([o,x])=>chip(x,said[q]===o,()=>put(q,o))))])))]}
+const begin=()=>{const t=Q.tasks[at];zoom=false;said=!t?{}:t.answer&&!t.answer.skip?structuredClone(t.answer):t.photos.length>1?{}:{kind:t.kind}};
+const turn=d=>{at=Math.min(Q.tasks.length-1,Math.max(0,at+d));begin();show()};
+async function tell(answer){const t=Q.tasks[at];if(await post('quality',{id:t.id,answer})){t.answer=answer;if(Q.tasks[at]===t){const later=Q.tasks.findIndex((x,i)=>i>at&&!x.answer);at=later>=0?later:Math.min(at+1,Q.tasks.length-1);begin()}show()}}
+function put(q,o){const before=Object.keys(Q.questions).every(x=>said[x]);said[q]=o;Object.keys(Q.questions).every(x=>said[x])&&(!before||Q.tasks[at].answer)?tell({...said}):show()}
+addEventListener('keydown',e=>{if(tab!=='quality'||!Q||e.ctrlKey||e.metaKey||e.altKey||!/^[1-4]$/.test(e.key)||['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName))return;const t=Q.tasks[at];if(!t||t.photos.length>1)return;const q=Object.keys(Q.questions).find(x=>!said[x]),o=q&&Object.keys(Q.questions[q].options)[e.key-1];if(o)put(q,o)});
+const pages={check,you,held,look,quality,trips,captions};
 function show(){for(const b of document.querySelectorAll('nav button'))b.dataset.to===tab?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current');$('#who').textContent=S.names[S.user];const n=unasked(S.profile).length;$('nav button[data-to=you]').textContent='About you'+(n?` (${n} to answer)`:'');$('#main').replaceChildren(...pages[tab]().filter(Boolean))}
 function go(t){tab=t;location.hash=t;show();scrollTo(0,0)}
 async function load(){const r=await fetch('state');if(!r.ok)throw 0;S=await r.json();draft=structuredClone(S.profile)}

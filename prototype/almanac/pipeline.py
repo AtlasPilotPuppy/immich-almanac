@@ -33,6 +33,7 @@ ENOUGH = 4      # photos a moment needs to be worth looking at
 SHEET = 12
 DRAWERS = 10    # mostly waiting for the disks
 EPOCH = date(1970, 1, 1)
+SHOTS = 50  # stacked in one go
 OUT_FOR_GOOD = "Screenshots and documents"
 
 
@@ -442,6 +443,8 @@ class Pipeline:
         alone = group.source == "own" and len(self.pool_members(group.members[0])) > 1  # built with their partners' already
         for o in group.contributors if not group.pool and not alone else ():
             report("  moments:", self.build_moments(o))
+        for o in group.contributors if not group.pool and not alone else ():
+            self.stack(o)  # only for people who asked for it
         n = self.build_trips(group)
         report("  trips:", n)
         route = self.route(group.members[0])
@@ -450,6 +453,32 @@ class Pipeline:
             sets = int(max(0.0, left) * 0.97 / max(1e-9, self.settings.usd_per_set(route)))
         made = self.prepare(self.choose(group, sets)) if sets else 0
         return {"trips": n, "sets": made}
+
+    # --- RAW and JPEG of one shot -----------------------------------------------------------------------------
+
+    def stacks(self, owner: UUID) -> dict:
+        """How many shots were saved twice, and what became of stacking them."""
+        shots, on = self.library(owner, vectors=False).shots(), profile.load(self.conn, owner).stacks
+        made = self.conn.execute("SELECT count(*) FROM almanac.change WHERE op='create_stack' AND status='applied' AND owner_id=%s", (owner,)).fetchone()[0]
+        left, problem = self.conn.execute("SELECT count(*), max(last_error) FROM almanac.job WHERE kind='stack' AND state IN ('queued','running','dead') AND payload->>'owner'=%s", (str(owner),)).fetchone()
+        return {"shots": len(shots), "on": on, "made": made, "working": left > 0, "problem": problem}
+
+    def stack(self, owner: UUID, on: bool | None = None) -> None:
+        """on: the person's choice, or None to follow the choice they made. The worker does it with that person's key."""
+        me, queue = profile.load(self.conn, owner), Queue(self.conn)
+        if on is not None and on != me.stacks:
+            me.stacks = on
+            profile.save(self.conn, owner, me)
+            self.conn.execute("DELETE FROM almanac.job WHERE kind='stack' AND state IN ('queued','dead') AND payload->>'owner'=%s", (str(owner),))
+            if not on:
+                queue.enqueue("stack", f"{owner}:undo", {"owner": str(owner), "undo": True}, again=True)
+        if me.stacks:
+            p = self.library(owner, vectors=False)
+            loose = {i for i, spare, s in zip(p.rows["id"], p.rows["spare"], p.rows["stacked"]) if not s and not spare}
+            todo = [s for s in p.shots() if loose.issuperset(s)]
+            for n in range(0, len(todo), SHOTS):
+                part = todo[n:n + SHOTS]
+                queue.enqueue("stack", f"{owner}:{hashlib.sha256(json.dumps(part).encode()).hexdigest()[:24]}", {"owner": str(owner), "shots": part}, again=on is True)
 
     # --- choosing what to look at -----------------------------------------------------------------------------
 

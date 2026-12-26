@@ -111,7 +111,7 @@ places (the server's own name check finds those). Of 108 real texts it doubted 8
 is a second pair of eyes, not proof. About $0.0003 a text.
 
 **What mattered.** The same model weighs all occasions of a trip against each other, from facts and captions, without pictures: routine, pleasant, a
-highlight, a milestone. The days with an occasion of 1.8 or more are the big days, at most one in four on a long journey, five otherwise. Before that,
+highlight, a milestone. The days with an occasion of 1.8 or more are the big days, at most one in three on a long journey, five otherwise. Before that,
 big days are those with the most photos, which misses short ceremonies. The weight is also meant for highlights, recaps and print picks.
 
 What stops a caption before it is written is noted too, and the page says why and where to change it: a go-ahead taken back, a picture held

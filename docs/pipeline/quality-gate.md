@@ -1,5 +1,34 @@
 # Quality gate
 
+**State:** photos are measured and laid out for a person to judge (`python -m almanac quality`, then "Photo quality" on the page). **Nothing is picked
+or rejected by quality yet.** Albums keep every photo that is not private, received or a paper, and of a burst the first frame, unless another is a
+favourite. Key pictures are chosen by the label models from 256 px tiles, which cannot show whether a photo is sharp.
+
+## Good depends on the kind of photo
+`contracts/quality.toml` lists twelve kinds, each with what good means and what has to be sharp:
+
+| Sharp has to be | Kinds |
+|---|---|
+| the faces | portrait, group or party, candid |
+| one part, the rest may be soft | sport, animal, food and detail, night, record |
+| most of the frame | landscape, from the air, building or street |
+| nothing: blur is no evidence | night sky |
+
+The kind comes from Immich's CLIP vector, the number of faces, and the exposure time where the file has one: a second or longer is the night sky or
+night. Measured on the 1440 px preview (`almanac.quality`): sharpness of the sharpest parts, of most of the frame and of each face at one size, and
+light. On 300 public photos rated by people (KonIQ-10k) the sharpest parts alone rank them at 0.65 and find the worst fifth with AUC 0.83; with a
+head on the CLIP vectors it was 0.84 and 0.94. Photos are only compared within their kind.
+
+## What a person is asked
+Ten photos of each kind, spread evenly from blurred to sharp, and thirty bursts. The kind is suggested; the server's idea of the sharpness is not told.
+Questions: sharp where it should be, or blurred on purpose; a clear subject; the light; and leave out, keep, album or one of the best. For a burst: which
+frames to keep.
+
+## Next
+1. Compare the answers with the measurements for each kind, and train the small head on them, tested on answers it has not seen.
+2. The best frame of a burst instead of the first, when the choice agrees with people clearly more often than the first frame does.
+3. Only then ratings, key pictures and archive proposals. A paid model is asked only where the head is unsure and only if it beats it.
+
 **In:** previews, CLIP embeddings, faces, OCR, EXIF. **Out:** `asset_feature`, rating 1 and archive
 proposals. Licences, methods and failure modes: research/quality-signals.md.
 

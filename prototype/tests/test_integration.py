@@ -14,9 +14,9 @@ from almanac.source.db import ImmichDB, UnsupportedImmichVersion
 
 def test_migrations_apply_once_and_roll_back(conn):
     assert store.migrate(conn) == []
-    assert store.rollback(conn) == "0014_typed_by" and store.rollback(conn) == "0013_keys_and_judge" and store.rollback(conn) == "0012_text_told" and store.rollback(conn) == "0011_voices" and store.rollback(conn) == "0010_caption_basis" and store.rollback(conn) == "0009_caption_sheets" and store.rollback(conn) == "0008_captions" and store.rollback(conn) == "0007_chapters" and store.rollback(conn) == "0006_typed_words" and store.rollback(conn) == "0005_answer_photos" and store.rollback(conn) == "0004_go_ahead" and store.rollback(conn) == "0003_held_back" and store.rollback(conn) == "0002_pipeline" and store.rollback(conn) == "0001_init"
+    assert store.rollback(conn) == "0015_quality" and store.rollback(conn) == "0014_typed_by" and store.rollback(conn) == "0013_keys_and_judge" and store.rollback(conn) == "0012_text_told" and store.rollback(conn) == "0011_voices" and store.rollback(conn) == "0010_caption_basis" and store.rollback(conn) == "0009_caption_sheets" and store.rollback(conn) == "0008_captions" and store.rollback(conn) == "0007_chapters" and store.rollback(conn) == "0006_typed_words" and store.rollback(conn) == "0005_answer_photos" and store.rollback(conn) == "0004_go_ahead" and store.rollback(conn) == "0003_held_back" and store.rollback(conn) == "0002_pipeline" and store.rollback(conn) == "0001_init"
     assert conn.execute("select to_regclass('almanac.job')").fetchone()[0] is None
-    assert store.migrate(conn) == ["0001_init", "0002_pipeline", "0003_held_back", "0004_go_ahead", "0005_answer_photos", "0006_typed_words", "0007_chapters", "0008_captions", "0009_caption_sheets", "0010_caption_basis", "0011_voices", "0012_text_told", "0013_keys_and_judge", "0014_typed_by"]
+    assert store.migrate(conn) == ["0001_init", "0002_pipeline", "0003_held_back", "0004_go_ahead", "0005_answer_photos", "0006_typed_words", "0007_chapters", "0008_captions", "0009_caption_sheets", "0010_caption_basis", "0011_voices", "0012_text_told", "0013_keys_and_judge", "0014_typed_by", "0015_quality"]
 
 
 def test_source_reads_in_pages_and_is_read_only(dsn, conn, make):

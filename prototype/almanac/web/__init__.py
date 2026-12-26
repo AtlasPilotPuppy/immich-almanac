@@ -22,6 +22,7 @@ from almanac import captions, compose, profile, taxonomy
 from almanac.jobs import Queue
 from almanac.ledger import Ledger
 from almanac.pipeline import Pipeline
+from almanac.quality import KINDS, QUESTIONS, ask
 from almanac.source.paths import map_path
 
 PAGE = Path(__file__).with_name("page.html")
@@ -180,6 +181,13 @@ class Site:
                 "route": route, "places": p.places or s.places_level, "names_level": p.names or s.names_level, "signs_level": p.signs or s.signs_level, "health": self.health(), "sets": self.sets(),
                 "trips": self.trips(), "progress": self.progress()}
 
+    def quality(self) -> dict:
+        """Photos to judge, with the questions. Free, and stays on this server."""
+        return {"kinds": {k: {"name": v["name"], "good": v["good"]} for k, v in KINDS.items()}, "questions": QUESTIONS, "tasks": ask.tasks(self.pipe, self.user)}
+
+    def stacks(self) -> dict:
+        return self.pipe.stacks(self.user)
+
     def picture(self, name: str) -> bytes | None:
         """A contact sheet of this person's groups, or the face of someone in their own library."""
         kind, _, key = name.removesuffix(".jpg").partition("/")
@@ -195,6 +203,14 @@ class Site:
             if not row or row[0] not in self.may_send() or not self.pipe.db.visible_to(self.user, [asset]):
                 return None
             path = self.pipe.db.thumbnails([asset])[0]
+            path = path and map_path(path, self.pipe.settings.path_map)
+            return Path(path).read_bytes() if path and Path(path).is_file() else None
+        if kind == "quality" and re.fullmatch(r"[0-9a-f-]{36}", key):  # large: a small copy hides whether it is sharp
+            asset = UUID(key)
+            asked = self.pipe.conn.execute("SELECT 1 FROM almanac.quality_task WHERE user_id=%s AND %s = ANY(photos)", (self.user, asset)).fetchone()
+            if not asked or asset not in ask.open_photos(self.pipe, self.user, [asset]):
+                return None
+            path = self.pipe.db.previews([asset])[0]
             path = path and map_path(path, self.pipe.settings.path_map)
             return Path(path).read_bytes() if path and Path(path).is_file() else None
         if kind == "caps":
@@ -224,6 +240,7 @@ class Site:
         if path == "profile":
             now = profile.load(self.pipe.conn, self.user)
             p = profile.clean({"apart": now.apart, "relations": now.relations, "periods": now.periods, "names": now.names, "signs": now.signs} | body | {"voice": now.voice, "voices": now.voices}, self.pipe.settings)
+            p.stacks = now.stacks
             profile.save(self.pipe.conn, self.user, p)
             return self.state()
         if path == "look":
@@ -262,6 +279,14 @@ class Site:
             return self.write(str(body["trip"]), str(body["voice"]))
         if path == "caption":
             return self.judge(str(body["id"]), int(body["which"]), body.get("verdict"), body.get("better"))
+        if path == "stacks":  # of their own photos only
+            if type(body.get("on")) is not bool:
+                raise ValueError("yes or no")
+            self.pipe.stack(self.user, body["on"])
+            return self.stacks()
+        if path == "quality":
+            ask.answer(self.pipe, self.user, str(body["id"]), body.get("answer"))
+            return {"ok": True}
         if path == "health":
             return self.health(again=True)
         raise KeyError(path)
@@ -299,7 +324,7 @@ def serve(pipe: Pipeline, user: UUID, port: int = 8766, ready=print, build: list
             path = self.inside()
             if path == "":
                 self.reply(200, "text/html; charset=utf-8", PAGE.read_bytes())
-            elif path in ("state", "progress", "trips", "captions"):
+            elif path in ("state", "progress", "trips", "captions", "quality", "stacks"):
                 self.answer(getattr(site, path))
             elif path and path.endswith(".jpg"):
                 with site.lock:
@@ -310,7 +335,7 @@ def serve(pipe: Pipeline, user: UUID, port: int = 8766, ready=print, build: list
 
         def do_POST(self):
             size, path = int(self.headers.get("Content-Length") or 0), self.inside()
-            if path not in ("profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write") or not 0 < size < 400_000:
+            if path not in ("profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "stacks") or not 0 < size < 400_000:
                 return self.reply(404)
             body = self.rfile.read(size)
             self.answer(lambda: site.post(path, json.loads(body)))

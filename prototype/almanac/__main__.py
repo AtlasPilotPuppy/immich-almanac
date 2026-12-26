@@ -3,6 +3,7 @@
     python -m almanac migrate                      create or update the almanac schema
     python -m almanac check   --user NAME          how good the library is, and what to improve first. Free
     python -m almanac build   --user NAME          moments, trips and contact sheets. Free and local
+    python -m almanac quality --user NAME          photos for you to judge, of every kind. Free and local
     python -m almanac serve   --user NAME          the page: check, setup, quick look, trips
     python -m almanac work                         the worker that holds the keys
     python -m almanac undo    TRIP                 take back an album, if nobody has changed it
@@ -24,9 +25,9 @@ def main(argv=None) -> None:
     p = argparse.ArgumentParser(prog="almanac", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--config", default=os.environ.get("ALMANAC_CONFIG", "almanac.toml"))
     sub = p.add_subparsers(dest="command", required=True)
-    for name in ("migrate", "check", "build", "serve", "work", "undo"):
+    for name in ("migrate", "check", "build", "quality", "serve", "work", "undo"):
         s = sub.add_parser(name)
-        if name in ("check", "build", "serve"):
+        if name in ("check", "build", "quality", "serve"):
             s.add_argument("--user", required=True, help="Immich user name or id")
         if name == "build":
             s.add_argument("--sets", type=int, default=0, help="contact sheets to draw for detection; default: what the budget allows")
@@ -64,6 +65,9 @@ def main(argv=None) -> None:
         if a.command == "check":
             for m in pipe.pool_members(user):
                 print(health.text(names[m], pipe.health(m)), "\n")
+        elif a.command == "quality":
+            from almanac.quality import ask
+            print("photos and bursts to judge:", ask.prepare(pipe, user))
         elif a.command == "build":
             for g in pipe.groups_of(user):
                 print(g.source, "+".join(names[m] for m in g.members), pipe.build(g, a.sets, report=print), flush=True)

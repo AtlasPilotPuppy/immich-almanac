@@ -56,14 +56,14 @@ LIMIT %(limit)s
 
 
 LIBRARY = ("id", "owner", "when", "lat", "lon", "city", "state", "country", "file", "make", "camera",
-           "checksum", "preview", "spare", "liked", "utc", "filetime", "folder_year")
+           "checksum", "preview", "spare", "stacked", "liked", "utc", "filetime", "folder_year")
 _LIBRARY = """
 SELECT a.id::text, a."ownerId"::text, extract(epoch FROM a."localDateTime")::float8, e.latitude, e.longitude,
        e.city, e.state, e.country, a."originalFileName", COALESCE(e.make, ''),
        CASE WHEN e.model ILIKE e.make || '%%' THEN e.model ELSE NULLIF(concat_ws(' ', e.make, e.model), '') END, encode(a.checksum, 'hex'),
        (SELECT f.path FROM public.asset_file f WHERE f."assetId" = a.id AND f.type = 'preview'
         ORDER BY f."isEdited" DESC LIMIT 1),
-       a."stackId" IS NOT NULL AND s."primaryAssetId" <> a.id,
+       a."stackId" IS NOT NULL AND s."primaryAssetId" <> a.id, a."stackId" IS NOT NULL,
        a."isFavorite"::int * 10 + COALESCE(e.rating, 0), extract(epoch FROM a."fileCreatedAt")::float8,
        abs(extract(epoch FROM e."dateTimeOriginal" - a."fileModifiedAt")) < 2,
        substring(a."originalPath" FROM 'Photos from ((?:19|20)[0-9]{2})/')::int
@@ -216,6 +216,22 @@ class ImmichDB:
             FROM public.asset_face f JOIN public.asset a ON a.id = f."assetId" AND a."ownerId" = f."ownerId"
             LEFT JOIN public.person p ON p."personGroupId" = f."personGroupId" AND p."ownerId" = f."ownerId"
             WHERE f."assetId" = ANY(%s::uuid[]) AND f."deletedAt" IS NULL AND f."isVisible" ORDER BY f."assetId", f."boundingBoxX1", f.id""", (ids,)).fetchall()
+
+    def face_frames(self, ids: list) -> list[tuple]:
+        """(photo, left, top, right, bottom) from 0 to 1, for every visible face."""
+        return self.conn.execute("""SELECT f."assetId", f."boundingBoxX1"::float8 / f."imageWidth", f."boundingBoxY1"::float8 / f."imageHeight",
+              f."boundingBoxX2"::float8 / f."imageWidth", f."boundingBoxY2"::float8 / f."imageHeight"
+            FROM public.asset_face f JOIN public.asset a ON a.id = f."assetId" AND a."ownerId" = f."ownerId"
+            WHERE f."assetId" = ANY(%s::uuid[]) AND f."deletedAt" IS NULL AND f."isVisible" AND f."imageWidth" > 0 AND f."imageHeight" > 0""", (ids,)).fetchall()
+
+    def face_counts(self, owner: UUID) -> dict[str, int]:
+        return dict(self.conn.execute("""SELECT "assetId"::text, count(*) FROM public.asset_face
+            WHERE "ownerId"=%s AND "deletedAt" IS NULL AND "isVisible" GROUP BY 1""", (owner,)).fetchall())
+
+    def shutters(self, owner: UUID, since: date) -> dict[str, str]:
+        """Exposure time as Immich stores it, such as 1/250 or 8."""
+        return dict(self.conn.execute("""SELECT a.id::text, e."exposureTime" FROM public.asset a JOIN public.asset_exif e ON e."assetId" = a.id
+            WHERE a."ownerId"=%s AND a."localDateTime" >= %s AND e."exposureTime" IS NOT NULL""", (owner, since)).fetchall())
 
     def signs(self, ids: list) -> dict[UUID, list[tuple[str, float]]]:
         """Text Immich read in these photos, and how sure it was."""

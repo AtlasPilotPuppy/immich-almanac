@@ -26,6 +26,20 @@ class ImmichAPI:
     def me(self) -> str:
         return self._call("GET", "/users/me")["id"]
 
+    def asset(self, asset: str) -> dict:
+        return self._call("GET", f"/assets/{asset}")
+
+    def create_stack(self, ids: list[str]) -> str:
+        """The first one is on top."""
+        return self._call("POST", "/stacks", json={"assetIds": ids})["id"]
+
+    def stack(self, stack: str) -> dict:
+        return self._call("GET", f"/stacks/{stack}")
+
+    def delete_stack(self, stack: str) -> None:
+        """Takes it apart. The photos stay."""
+        self._call("DELETE", f"/stacks/{stack}")
+
     def my_albums(self) -> list[dict]:
         return self._call("GET", "/albums", params={"isOwned": "true"})
 

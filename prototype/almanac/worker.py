@@ -9,6 +9,7 @@ import re
 import signal
 import threading
 import time
+from uuid import UUID
 
 import httpx
 import psycopg
@@ -19,7 +20,7 @@ from almanac.config import Settings, cloud_allowed, immich_key
 from almanac.jobs import Job, NotReady, Queue
 from almanac.ledger import BudgetExceeded
 from almanac.models import ConsentDenied, Gateway, InvalidModelOutput, RequestRejected
-from almanac.publish import albums
+from almanac.publish import albums, stacks
 from almanac.source.api import ImmichAPI
 
 
@@ -203,10 +204,29 @@ def do_publish(conn: psycopg.Connection, settings: Settings, payload: dict) -> N
         albums.make(conn, ImmichAPI(settings.immich_url, key), payload["trip"])
 
 
+def do_stack(conn: psycopg.Connection, settings: Settings, payload: dict) -> None:
+    """Only with the key of the person whose photos these are, and only while they want it."""
+    owner = UUID(payload["owner"])
+    if not payload.get("undo") and not profile.load(conn, owner).stacks:
+        return
+    key = immich_key(settings, owner)
+    if key is None:
+        raise NotReady("there is no Immich key of yours yet")
+    api = ImmichAPI(settings.immich_url, key)
+    try:
+        stacks.take_back(conn, api, owner) if payload.get("undo") else stacks.make(conn, api, owner, payload["shots"])
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code == 403:
+            raise NotReady("your Immich key may not stack photos yet") from None
+        raise
+
+
 def handle(conn, settings, providers, queue: Queue, job: Job) -> None:
     try:
         if job.kind == "publish":
             do_publish(conn, settings, job.payload)
+        elif job.kind == "stack":
+            do_stack(conn, settings, job.payload)
         else:
             {"detect": do_detect, "caption": do_caption, "weigh": do_weigh}[job.kind](conn, settings, providers, queue, job)
         queue.complete(job)
@@ -249,7 +269,7 @@ def run(settings: Settings, dsn: str, providers, workers: int = 12, once: bool =
                     raise
                 time.sleep(5)
     # Albums one at a time: they must not wait behind hundreds of detections, nor race each other.
-    threads = [threading.Thread(target=loop, args=(["publish"],))]
+    threads = [threading.Thread(target=loop, args=(["publish", "stack"],))]
     threads += [threading.Thread(target=loop, args=(["detect", "caption", "weigh"],)) for _ in range(workers)]
     for t in threads:
         t.start()
