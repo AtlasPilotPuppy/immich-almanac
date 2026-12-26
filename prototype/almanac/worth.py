@@ -75,8 +75,20 @@ def points(why=(), feeling: float | None = None) -> int:
     return min(len(RULES["lift"]) - 1, felt + sum(RULES["reasons"][k]["points"] for k in why))
 
 
+def crowd(kind: str, faces: int = 0) -> bool:
+    """Whether everybody posed for it, or is on it: such a picture is taken for the people."""
+    return kind == "group" or faces >= SEVERAL and kind != "record"
+
+
+def priceless(quality: float, why=(), feeling: float | None = None) -> bool:
+    x = RULES["priceless"]
+    return quality >= x["from"] and ((feeling or 0) >= x["feeling"] or sum(RULES["reasons"][k]["points"] for k in why) >= x["points"])
+
+
 def album_score(quality: float, why=(), feeling: float | None = None) -> float:
     """The two steps together: how good it is, and what it means."""
+    if priceless(quality, why, feeling):
+        return max(RULES["album"], min(10, quality + RULES["lift"][-1]))
     return quality if quality < RULES["from"] else min(10, quality + RULES["lift"][points(why, feeling)])
 
 

@@ -14,7 +14,7 @@ import numpy as np
 import psycopg
 from psycopg.types.json import Jsonb
 
-from almanac import compose, detect, graph, groups, health, household, places, profile, region, taxonomy
+from almanac import choose, compose, detect, graph, groups, health, household, places, profile, region, taxonomy
 from almanac.config import Settings, cloud_allowed
 from almanac.jobs import Queue
 from almanac.context import seconds
@@ -480,6 +480,7 @@ class Pipeline:
         with self.conn.cursor() as cur:
             cur.executemany("UPDATE almanac.trip SET cover=%s::uuid[], cover_sha=%s WHERE id=%s",
                             [(tiles, drawn.get(f"trip-{tid}"), tid) for tid, _, _, tiles in covers if tid in open_now])
+        choose.run(self, sorted(open_now))
         return sum(r[6] in ("trip", "journey") for r in rows)
 
     def _draw(self, jobs) -> dict[str, str]:
@@ -815,7 +816,8 @@ class Pipeline:
         f = describe.facts(saved["stops"], seen, saved["people"], saved["home"], kind, saved.get("land"), saved.get("start"))
         dates = describe.when((first - EPOCH).days, (last - EPOCH).days)
         wrote = compose.shown(self, tid, [*members, viewer] if guest else members, profiles, self.knows(viewer) if guest else None) if source != "album" else None
-        return {"written": wrote is not None, "flags": wrote["flags"] if wrote and title is None else [], "id": tid, "kind": kind, "parent": parent, "maybe": saved["maybe"], "titled": saved.get("titled", []), "first": str(first), "last": str(last), "members": [str(m) for m in members], "source": source, "status": status, "dates": dates, "weight": saved.get("weight"),
+        chosen, prints = self.conn.execute("SELECT count(*) FILTER (WHERE chosen IS NOT NULL OR value IS NULL), count(*) FILTER (WHERE chosen='print') FROM almanac.trip_asset WHERE trip_id=%s", (tid,)).fetchone()
+        return {"chosen": chosen, "prints": prints, "written": wrote is not None, "flags": wrote["flags"] if wrote and title is None else [], "id": tid, "kind": kind, "parent": parent, "maybe": saved["maybe"], "titled": saved.get("titled", []), "first": str(first), "last": str(last), "members": [str(m) for m in members], "source": source, "status": status, "dates": dates, "weight": saved.get("weight"),
                 "title": title or f"{wrote['title'] if wrote else describe.title(f)}, {dates}", "typed": title is not None,
                 "description": text if text is not None else wrote["description"] if wrote else (describe.description(f, own) + (ASK if source == "album" else "")).strip(),
                 "ideas": describe.ideas(f), "looked_at": len(seen),
@@ -850,6 +852,8 @@ class Pipeline:
                 hidden = self.unseen(tid, {*row[1], *([by] if by else [])})
                 if hidden:  # sharing in Immich changed since the proposal was made
                     self.conn.execute("DELETE FROM almanac.trip_asset WHERE trip_id=%s AND asset_id = ANY(%s)", (tid, hidden))
+                if not self.conn.execute("SELECT 1 FROM almanac.trip_asset WHERE trip_id=%s AND (chosen IS NOT NULL OR value IS NULL) LIMIT 1", (tid,)).fetchone():
+                    raise ValueError("no photo is chosen for this album")
                 n = self.conn.execute("SELECT count(*) FROM almanac.job WHERE kind='publish' AND payload->>'trip'=%s", (tid,)).fetchone()[0]
                 Queue(self.conn).enqueue("publish", f"{tid}:{n}", {"trip": tid})
             status = {"approve": "approved", "refuse": "refused", "reopen": "proposed"}.get(action)

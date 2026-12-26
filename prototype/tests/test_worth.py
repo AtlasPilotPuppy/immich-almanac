@@ -8,16 +8,17 @@ from test_pipeline import work, world  # noqa: F401
 from almanac import profile, worth
 
 
-def test_reasons_lift_an_ordinary_photo_but_never_a_failed_one_or_into_a_frame():
+def test_reasons_lift_an_ordinary_photo_and_save_a_failed_one_only_if_it_is_priceless():
     g = worth.good_for
     assert (g(5), g(6), g(8), g(2), g(4)) == ("keep", "album", "best", "out", "keep")
     assert g(5, ["family"]) == "album" and g(5, ["trip"]) == "keep" and g(5, ["trip", "friends"]) == "album"
     assert g(5, [], 7) == "album" and g(5, [], 6) == "keep" and g(5, ["trip"], 6) == "album"  # two tired dogs, badly lit
-    assert g(4, ["family", "day"], 9) == "album" and g(3, list(worth.RULES["reasons"]), 10) == "keep" and g(1, ["family"], 10) == "out"
+    assert g(4, ["family", "day"], 9) == "album" and g(3, list(worth.RULES["reasons"]), 10) == "album" and g(1, ["family"], 10) == "out"  # grain does not matter if it is priceless, but one must see what it is
+    assert g(3, ["family"]) == "keep" and g(2, ["trip"], 7) == "out"
     assert g(7, list(worth.RULES["reasons"]), 10) == "album"  # a print goes by quality
     assert worth.points(worth.RULES["reasons"], 10) == 3
     s = worth.album_score
-    assert (s(5), s(5, ["trip"]), s(5, ["family"]), s(4, ["family"], 7), s(3, ["family"], 9), s(9.5, ["family"], 9)) == (5, 5.5, 6, 6, 3, 10)
+    assert (s(5), s(5, ["trip"]), s(5, ["family"]), s(4, ["family"], 7), s(3, ["family"], 9), s(9.5, ["family"], 9)) == (5, 5.5, 6, 6, 6, 10)
 
 
 def test_who_is_on_it_counts_for_the_one_who_named_them(world):  # noqa: F811

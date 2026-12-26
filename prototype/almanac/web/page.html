@@ -166,7 +166,17 @@ function look(){let left=S.sets.filter(s=>!s.allowed);const out=[el('h1',{},'A q
 
 const flags=t=>t.flags?.length?p('Please check: '+t.flags.join('; ')+(t.flags.some(x=>x.startsWith('the name '))?'. Not in the facts, so it is what the writer knows, or a mistake.':'.'),'warn'):null;
 const PART={chapter:'Part of the journey',day:'A big day'};
-function card(t){const name=el('input',{value:t.title,ariaLabel:'Album name',maxLength:200}),text=el('textarea',{value:t.description,ariaLabel:'Description',maxLength:2000}),A=el('article'),open=t.status==='proposed';name.disabled=text.disabled=!open;
+const picksOpen=new Set;
+function picks(t,line){const box=el('div'),D=el('details',{className:'parts'},el('summary',{},'See and change what goes in'),box);let P;
+  const HEADS=[['print','Worth a print','They are in the album too.'],['album','In the album',''],[null,'Stay out of the album','They stay in Immich as they are.']];
+  const draw=()=>{const n=P.photos.filter(x=>x.chosen).length;t.chosen=n;t.prints=P.photos.filter(x=>x.chosen==='print').length;line();
+    const shot=x=>el('div',{className:'shot'},el('a',{href:`quality/${x.id}.jpg`,target:'_blank'},el('img',{src:`tag/${x.id}.jpg`,loading:'lazy',alt:'Photo, open large',style:'width:100%;aspect-ratio:1;object-fit:cover;display:block;border-radius:5px'})),el('small',{},x.why.join(' · ')||'Nothing stands out'),
+      P.change?el('div',{className:'chips'},...[['print','Print'],['album','Album'],[null,'Out']].map(([v,n])=>{const b=el('button',{type:'button',style:'padding:2px 9px;font-size:13px',onclick:async()=>{if(x.chosen===v)return;if(await post('pick',{photo:x.id,chosen:v})){x.chosen=v;x.why=['You chose it'];draw()}}},n);b.setAttribute('aria-pressed',x.chosen===v);return b})):null);
+    const was=[...box.querySelectorAll('details')].map(d=>d.open);
+    box.replaceChildren(...HEADS.map(([v,h,note],i)=>{const l=P.photos.filter(x=>x.chosen===v),d=el('details',{open:was.length?was[i]:i===0},el('summary',{},`${h} (${num(l.length)})`),note?p(note,'muted'):'',el('div',{className:'shots'},...l.map(shot)));return d}))};
+  const load=async()=>{if(P)return;box.replaceChildren(p('Loading…'));const r=await post('picks',{trip:t.id});if(r){P=r;draw()}else box.replaceChildren(p('Could not load the photos.','warn'))};
+  D.ontoggle=()=>{if(D.open){picksOpen.add(t.id);load()}else picksOpen.delete(t.id)};D.open=picksOpen.has(t.id);return D}
+function card(t){const count=el('p');count.className='';const said=()=>count.replaceChildren(el('b',{},`${num(t.chosen)} of ${plural(t.photos,'photo')} for the album`),t.prints?`, ${num(t.prints)} worth a print.`:'.',);said();const name=el('input',{value:t.title,ariaLabel:'Album name',maxLength:200}),text=el('textarea',{value:t.description,ariaLabel:'Description',maxLength:2000}),A=el('article'),open=t.status==='proposed';name.disabled=text.disabled=!open;
   const act=async action=>{const r=await post('trip',{id:t.id,action,...(open?{title:name.value,description:text.value}:{})});if(r){Object.assign(t,r.trip);A.replaceWith(card(t))}};
   const who=Object.entries(t.by).map(([o,n])=>`${num(n)} by ${S.names[o]||'others, from a shared album'}`).join(', ');
   const status={approved:'Album is being made…',published:'Album made. Everyone on this trip can see it in Immich.',refused:'Not an album.'}[t.status];
@@ -180,6 +190,7 @@ function card(t){const name=el('input',{value:t.title,ariaLabel:'Album name',max
     p(`${plural(t.photos,'photo')}: ${who}. Left out: ${num(t.left_out-t.held)} near-duplicates, received pictures, screenshots or documents`+(t.held?`, and ${num(t.held)} that look private (see Held back).`:'.'),'muted'),
     p(t.looked_at?`Based on ${plural(t.looked_at,'moment')} looked at: ${t.activities.join(', ')||'nothing clear'}.`:'Not looked at yet: named from dates and places only.','muted'),
     t.people.length||t.kind!=='trip'?null:t.activities.some(a=>/children|family|meals|birthday/.test(a))&&open?p('This looks like a visit. Name the people in Immich, or write who it was with.','warn'):null,
+    count,picks(t,said),
     t.album?p(`Your album “${t.album.name}” already holds ${pct(t.album.share)} of these.`,'warn'):null,
     status?p(status,t.status==='published'?'good':'muted'):null,
     el('div',{className:'row'},...(open?[el('button',{className:'go',onclick:()=>act('approve')},t.members.length>1||!t.members.includes(S.user)?'Make the shared album':'Make the album'),...(t.members.includes(S.user)?[el('button',{onclick:()=>act('save')},'Save words'),el('button',{onclick:()=>act('refuse')},'Not an album')]:[])]:t.status!=='published'?[el('button',{onclick:()=>act('reopen')},'Undo')]:[])));
@@ -248,14 +259,16 @@ function quality(){const out=[el('h1',{},'What is a good photo?')];
       told?el('div',{},el('h2',{},'Why?'),t.technical!=null?p(`This server gives the craft alone ${t.technical.toFixed(1)} of 10: sharp, clean, well exposed. It cannot judge the moment or the story.`):null,summary(),
         part('craft','Craft'),part('light','Light and colour'),part('picture','Composition'),part('meaning','Moment and meaning'),el('button',{className:'go',disabled:!whole(),onclick:()=>tell(structuredClone(said))},whole()?same()?'Agree, next':'Save and next':'First say what it is good for')):p('What the server measured comes after your score, so that it does not sway you.','muted')))].filter(Boolean)}
 // As almanac.worth: the score stays what it is, and who, when and what it expresses may still bring an ordinary photo into an album.
-const album=(s,t)=>s.score<Q.worth.from?s.score:Math.min(10,s.score+Q.worth.lift[lifts(s,t)]);  // the second score: both steps together
-const lifts=(s,t)=>Math.min(Q.worth.lift.length-1,(Q.worth.feeling.find(([least])=>s.feeling>=least)?.[1]||0)+(t.worth||[]).reduce((a,k)=>a+Q.worth.reasons[k].points,0));
+const means=(s,t)=>[...(s.kind==='group'?['group']:[]),...(t.worth||[]).filter(k=>k!=='group')],sum=(s,t)=>means(s,t).reduce((a,k)=>a+Q.worth.reasons[k].points,0);
+const priceless=(s,t)=>s.score>=Q.worth.priceless.from&&(s.feeling>=Q.worth.priceless.feeling||sum(s,t)>=Q.worth.priceless.points);
+const album=(s,t)=>priceless(s,t)?Math.max(Q.worth.album,Math.min(10,s.score+Q.worth.lift.at(-1))):s.score<Q.worth.from?s.score:Math.min(10,s.score+Q.worth.lift[lifts(s,t)]);  // the second score: both steps together
+const lifts=(s,t)=>Math.min(Q.worth.lift.length-1,(Q.worth.feeling.find(([least])=>s.feeling>=least)?.[1]||0)+sum(s,t));
 const use=(s,t=Q.tasks[at])=>s.score>=8?'best':album(s,t)>=Q.worth.album?'album':s.score>=3?'keep':'out';
 const follow=change=>{const by=first&&said.keep===use(said);change();if(by)said.keep=use(said);show()};  // what it is good for follows, unless a person chose it
 const rate=n=>follow(()=>{said.score=n});
-function both(t){const why=(t.worth||[]).map(k=>Q.worth.reasons[k].says);if(Q.worth.feeling.some(([least])=>said.feeling>=least))why.push('what it expresses');const n=album(said,t),more=n-said.score;
+function both(t){const why=means(said,t).map(k=>Q.worth.reasons[k].says);if(Q.worth.feeling.some(([least])=>said.feeling>=least))why.push('what it expresses');const n=album(said,t),more=n-said.score;
   return el('div',{},el('h2',{},'Album score'),p(`${n} of 10`,'means'),p(more?`Quality ${said.score}, and ${more} more for: ${why.join(', ')}.`:why.length?`Quality ${said.score}. ${why.join(', ')} cannot save a photo below ${Q.worth.from}.`:`Quality ${said.score}, and nothing that adds to it.`,'measured'),
-    p(`Both steps together. Albums take photos from ${Q.worth.album}; prints go by quality alone, from 8.`,'muted'))}
+    p(`Both steps together. Albums take photos from ${Q.worth.album}; prints from quality 8, or when it is the best of its trip.`,'muted'))}
 // While allowed photos are being judged, their drafts are filled in as they come. What somebody is correcting stays as it is.
 let watching;
 function watch(){const left=()=>Q&&Q.tasks.some(x=>x.allowed&&x.open&&!x.answer);if(watching||!left())return;watching=setTimeout(async()=>{watching=null;if(tab==='quality'&&Q)try{const r=await(await fetch('quality')).json(),new_=Object.fromEntries(r.tasks.map(x=>[x.id,x])),now=Q.tasks[at];let mine_=false;

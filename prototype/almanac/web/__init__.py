@@ -18,7 +18,7 @@ from uuid import UUID
 
 import psycopg
 
-from almanac import captions, compose, graph, profile, tags, taxonomy, worth
+from almanac import captions, choose, compose, graph, profile, tags, taxonomy, worth
 from almanac.jobs import Queue
 from almanac.ledger import Ledger
 from almanac.pipeline import Pipeline
@@ -288,6 +288,20 @@ class Site:
                                         members, not change), time.monotonic()
             self._listed = {a: t for a, t in self._listed.items() if now - t < LISTED} | {UUID(a): now for s in said["sets"] for x in s["photos"] for a in x["frames"]}
             return {**said, "change": change}
+        if path == "picks":
+            see, change, _ = self._tagged(str(body["trip"]))
+            if not see:
+                raise ValueError("not a trip of yours")
+            said, now = choose.page(self.pipe, self.user, str(body["trip"])), time.monotonic()
+            self._listed = {a: t for a, t in self._listed.items() if now - t < LISTED} | {UUID(x["id"]): now for x in said["photos"]}
+            open_ = self.pipe.conn.execute("SELECT status='proposed' FROM almanac.trip WHERE id=%s", (str(body["trip"]),)).fetchone()[0]
+            return {**said, "change": change and open_}
+        if path == "pick":
+            asset = UUID(str(body["photo"]))
+            if not (owner := self._tag_photo(asset)):
+                raise ValueError("not a photo of yours")
+            choose.pick(self.pipe, self.user, owner, asset, body.get("chosen"))
+            return {"ok": True}
         if path == "tag":
             if not self._tag_set(str(body["set"])):
                 raise ValueError("not a set of yours")
@@ -410,7 +424,7 @@ def serve(pipe: Pipeline, user: UUID, port: int = 8766, ready=print, build: list
 
         def do_POST(self):
             size, path = int(self.headers.get("Content-Length") or 0), self.inside()
-            if path not in ("profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark") or not 0 < size < 400_000:
+            if path not in ("profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick") or not 0 < size < 400_000:
                 return self.reply(404)
             body = self.rfile.read(size)
             self.answer(lambda: site.post(path, json.loads(body)))

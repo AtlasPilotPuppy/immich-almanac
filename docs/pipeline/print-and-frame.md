@@ -10,8 +10,16 @@
 | Sharpness | on the original at full size | preview |
 | Content | no screenshots, documents or sensitive items | also nothing private for a shared room |
 
-Start from photos a person scored 8 or more or called "Print or frame", then the learned score ([quality gate](quality-gate.md)). `quality.facts.prints` gives the largest good print.
+**Built (`almanac.choose`, numbers in `contracts/worth.toml` `[choose]`).** Each trip, part and big day proposes its own prints:
 
-Order: filter locally, then best-worst ranking with the mid tier, then diversify across people,
+1. Whatever a person called "Print or frame".
+2. Outstanding photos: quality 8 or more.
+3. The best of this trip: one picture of family (or, without family, of people), one view, one other moment. Best means compared with the
+   rest of the trip, by album score plus half its meaning points, so the best family picture counts although it is a 5. It needs quality 4
+   (family) or 5, and enough pixels for 18 x 13 cm (`quality.facts.prints`). It says nothing yet about grain at that size.
+
+They are proposals. A person changes them on the Trips page, and that choice holds for every later run.
+
+Later, across all trips: filter locally, then best-worst ranking with the mid tier, then diversify across people,
 places and years. Print picks are proposals a person approves. RAW-only assets need a rendered
 JPEG and are skipped at first.

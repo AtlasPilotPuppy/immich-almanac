@@ -8,7 +8,7 @@ from test_frames import burst
 from test_pipeline import world  # noqa: F401
 from test_pipeline import HOME, work
 
-from almanac import detect, profile, tags
+from almanac import choose, detect, profile, tags
 from almanac.similarity import frames
 from almanac.web import Site
 
@@ -224,3 +224,37 @@ def test_typed_words_are_sent_only_while_their_author_agrees(world):  # noqa: F8
     agree(False)
     made.compose(tid)
     assert rows() and not any("secret meeting" in r[0] or "own_x" in r[0] or "Grandest" in r[0] for r in rows())
+
+
+def test_a_person_decides_what_goes_into_the_album_and_what_is_printed(world, monkeypatch):  # noqa: F811
+    trip, mid, raw, first, sharp, last, others = laid(world)
+    site, conn = Site(world.pipe, world.a), world.conn
+    made = lambda: {str(a) for a, in conn.execute("SELECT asset_id FROM almanac.trip_asset WHERE trip_id=%s AND (chosen IS NOT NULL OR value IS NULL)", (trip,))}
+    said = site.post("picks", {"trip": trip})
+    assert said["change"] and {x["id"] for x in said["photos"] if x["chosen"]} == made() != set()  # those nobody has judged are in
+    # Judged now, and all dull: only what a person wants.
+    monkeypatch.setattr(choose, "look", lambda pipe, members, ids: {i: choose.Photo(i, None, "place", 3, "server", said=pipe.marks_of(i)) for i in ids})
+    monkeypatch.setattr(type(world.pipe), "marks_of", lambda self, i: (conn.execute("SELECT said->>'keep' FROM almanac.photo_mark WHERE asset_id=%s", (i,)).fetchone() or [None])[0], raising=False)
+    site.post("pick", {"photo": str(sharp), "chosen": "print"})
+    choose.run(world.pipe, [trip])
+    assert made() == {str(sharp)}
+    now = world.pipe.trip(trip, viewer=world.a)
+    assert (now["chosen"], now["prints"]) == (1, 1)
+    assert next(x for x in site.post("picks", {"trip": trip})["photos"] if x["id"] == str(sharp))["why"][0] == "You chose it"
+    site.post("pick", {"photo": str(others[0]), "chosen": "album"})
+    site.post("pick", {"photo": str(sharp), "chosen": None})
+    choose.run(world.pipe, [trip])
+    assert made() == {str(others[0])}
+    site.post("pick", {"photo": str(others[0]), "chosen": None})
+    with pytest.raises(ValueError):  # an album of nothing
+        world.pipe.decide(trip, world.group().members, "approve", "T", "", by=world.a)
+    for who, photo, chosen in ((site, sharp, "super"), (Site(world.pipe, world.stranger), sharp, "album"), (site, uuid4(), "album")):
+        with pytest.raises(ValueError):
+            who.post("pick", {"photo": str(photo), "chosen": chosen})
+    with pytest.raises(ValueError):
+        Site(world.pipe, world.stranger).post("picks", {"trip": trip})
+    # Only those with a face in the owner's own library hear who it is.
+    conn.execute("UPDATE almanac.trip_asset SET chosen='print', why='{print:family,album:good,family,trip}' WHERE trip_id=%s", (trip,))
+    of = {str(a): o for a, o in conn.execute('SELECT id, "ownerId" FROM public.asset')}
+    for x in site.post("picks", {"trip": trip})["photos"]:
+        assert ("family" in str(x["why"]).lower()) == (of[x["id"]] == world.a)

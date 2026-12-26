@@ -22,6 +22,7 @@ Implemented in `contracts/migrations`:
 | `0020_quality_draft` | the critics' draft of each judgement, for a person to correct |
 | `0021_quality_go_ahead` | which of those photos may be sent to the critics, by whose word and to whom |
 | `0016_prints` | which photos were taken of old printed photographs |
+| `0023_picks` | what of a trip goes into its album, what is worth a print, and why |
 | `0017_stacks_first` | the frame that stands for a picture taken several times; the photos on each contact sheet, also with each answer |
 | `0018_graph` | a person's knowledge graph: `node`, `edge`, and `graph_moment` with the stamp of what each occasion's links were made from |
 | `0019_photo_mark` | what a person said about one photo: kind, sharpness, subject, light, whether to keep it, and which frame stands for a picture |

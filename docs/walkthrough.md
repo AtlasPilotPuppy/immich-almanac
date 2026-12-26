@@ -18,6 +18,7 @@ What the code does today, in order. "Leaves" says what leaves the server. Rules 
 | 12 | Facts | everything above, and the knowledge below | one card per occasion | nothing |
 | 13 | Captions | card and sheet; for a key picture one photo of 512 px | a middle model for occasions, the top model for key pictures and albums | cards, sheets, key pictures, first names if approved |
 | 14 | Check | rules here, then a decision model per sentence | asked for once more, or flagged; the weight of each occasion makes the big days | card, text, sheet |
+| 14b | Choose | quality (a person, a vision model's draft, or this server's guess), people, occasions, days, expression | what goes into the album, and what is worth a print, each with its reason; a person can change both | nothing |
 | 15 | Album | a person's yes | an album through Immich's API with that person's key | nothing outside the server |
 
 ## The card

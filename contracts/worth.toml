@@ -1,15 +1,29 @@
 # The album score: a second score, from 0 to 10, made of the quality score and of what a photo means to the family. The quality score itself
 # never changes. A photo gets the points of every reason that holds, up to three; lift is what no, one, two and three points add to its quality.
-# An album takes photos from `album`. Prints go by quality alone.
+# An album takes photos from `album`. Prints: outstanding ones, and the best of each trip; see [choose].
 
 lift = [0, 0.5, 1, 2]
-from = 4        # below this quality nothing helps: nobody can see what it was
+from = 4        # below this quality these points do not help
 album = 6
+# Unless it is priceless: that good a feeling, or that many points before the cap. Then grain and blur do not matter, as long as one can see what it is.
+priceless = { from = 2, feeling = 8, points = 4 }
 
 # What it expresses, 0 to 10, by a person or drafted by the critics: [from, points], the first that holds.
 feeling = [[7, 2], [6, 1]]
 
+[choose]
+server = [0.4, 0.73]   # quality as this server guesses it when nobody has looked: so much, plus so much of the craft score. From 97 answers of one person
+craft = 6.0            # the craft score of a photo that has none, such as the night sky
+album_server = 5.4     # an album takes photos from this value if only the server judged them: its guesses are never high
+alike = 0.93           # of two views this alike on one occasion, only the better one
+occasion = 4.4         # the best photo of an occasion that would otherwise be missing, if it is worth this much
+occasion_photos = 4    # and the occasion has at least so many photos
+print_quality = 5.0    # the best place and the best moment of a trip deserve a print from this quality
+print_family = 4.0     # the best family picture from this one
+print_cm = [18, 13]    # and enough pixels for this size
+
 [reasons]
+group = { points = 2, says = "Everybody in one picture" }
 family = { points = 2, says = "Family you do not live with" }
 friends = { points = 1, says = "People you named" }
 together = { points = 1, says = "Several of your people in one picture" }

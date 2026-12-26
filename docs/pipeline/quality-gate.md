@@ -1,8 +1,8 @@
 # Quality gate
 
-**State:** photos are measured and laid out for a person to judge (`python -m almanac quality`, then "Photo quality" on the page). **Nothing is picked
-or rejected by quality yet.** Albums keep every photo that is not private, received or a paper, and of a burst the first frame, unless another is a
-favourite. A score above 5 given by a person moves a photo forward. Key pictures are chosen by the label models from 256 px tiles, which cannot show whether a photo is sharp. The "Tags" page shows what the server thinks of each photo and takes corrections: a photo a person
+**State:** photos are measured and laid out for a person to judge (`python -m almanac quality`, then "Photo quality" on the page). **Albums and
+print picks use quality and meaning together** (see "Quality and worth are two layers"); nothing is archived or rated by it yet. Of a burst the first
+frame counts, unless another is a favourite. Key pictures are chosen by the label models from 256 px tiles, which cannot show whether a photo is sharp. The "Tags" page shows what the server thinks of each photo and takes corrections: a photo a person
 leaves out is in no album, one they call one of the best comes first, and a frame they choose stands for its picture.
 
 ## Good depends on the kind of photo
@@ -115,6 +115,13 @@ A weak photo can matter: everybody on one sofa, two dogs asleep in bad light. Th
 | What it expresses | 1 from 6, 2 from 7 | a person, or the critics' draft |
 
 At most 3 points count. They make the **album score**, a second score: quality plus 0.5, 1 or 2 for one, two or three points. An album takes photos from an album score
-of 6. A quality below 4 is never lifted, and prints go by quality alone.
+of 6. A quality below 4 is never lifted, with one exception: a priceless photo (feeling 8 or more, or 4 points of reasons before the cap)
+is in from quality 2, however grainy. Every group picture has 2 points: it is taken for the people. How prints are picked: [print and frame](print-and-frame.md).
 Who somebody is counts only in a person's own photos and only for that person. All of it is worked out on the server; no reason is sent to a model.
-So far it fills in "What is it good for?" for a person to correct. Albums will use it once enough answers show that it agrees with people.
+**What goes into an album** (`almanac.choose`, on every update): a person's own choice first; then photos from the album score above; of two views
+alike on one occasion only the better; and the best photo of an occasion of four or more that would otherwise be missing. Papers and records need
+the quality themselves. What stays out is listed on the Trips page and can be put back. Photos nobody could judge are in.
+
+Checked against 97 answers of one person: quality alone gives their choice 86 times, both together 90 times. The points for group pictures were
+set with these same answers, so new ones will agree a little less. Where nobody scored a photo the server guesses its quality from the craft
+score: right about 74 times of 97, against 88 for the drafts of the vision models. So albums get clearly better once a trip was scored.
