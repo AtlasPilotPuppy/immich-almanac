@@ -238,8 +238,18 @@ def fingerprint(moment_id):
     return hashlib.sha256(sheet_path.read_bytes() + json.dumps(info, sort_keys=True).encode()).hexdigest()
 
 
-def family_suggest():
-    """Activities and every dimension in one request: a first guess for a person to accept or correct."""
+def _hints():
+    path = FAMILY / "hints.json"
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def family_suggest(places="off", labelled_only=False):
+    """Activities and every dimension in one request: a first guess for a person to accept or correct.
+
+    places: how much of the optional place layer the model sees, see benchkit.places.
+    """
+    from benchkit.places import text
+    hints = _hints() if places != "off" else {}
     flat = flat_question()
     questions = [Question("activity", "multi", f"What are the people doing, or what is being visited, {ASK}? "
                           "At most three, the most specific first. Only what is clearly shown.", flat.options)]
@@ -252,8 +262,10 @@ def family_suggest():
         if m["id"] in refused or not (m["id"] in done or m["id"] in allowed) or fingerprint(m["id"]) is None:
             continue
         label = done.get(m["id"])
+        if labelled_only and not label:
+            continue
         truth = {**label.get("facets", {}), "activity": label["labels"]} if label else {}
-        yield Item(m["id"], "A contact sheet of photos taken on one occasion.\n" + m["context"],
+        yield Item(m["id"], "A contact sheet of photos taken on one occasion.\n" + m["context"] + text(hints.get(m["id"]), places),
                    [family_sheet(m["id"], label)], questions, {"truth": truth})
 
 
@@ -384,6 +396,8 @@ TASKS |= {"family_flat": partial(_family_event, "flat"),
           "family_facets": _family_facets,
           "family_facets_context": partial(_family_facets, context=True),
           "family_suggest": family_suggest,
+          "family_suggest_named": partial(family_suggest, "coordinates"),  # the larger sample, with the place layer
+          **{f"family_full_{level}": partial(family_suggest, level, True) for level in ("off", "kind", "name", "coordinates")},
           "family_group": partial(_family_event, "group"),
           "family_specific": partial(_family_event, "specific"),
           "family_group_context": partial(_family_event, "group", context=True),
