@@ -68,3 +68,13 @@ def ask(p: Photos, faces, partners, own_name: str) -> list[dict]:
     out = [{**x, "weeks": len(x["weeks"]), "of": of} for x in found.values() if first(x["name"]) != first(own_name)
            and (x["partner"] or len(x["weeks"]) >= FEWEST_WEEKS and len(x["weeks"]) >= OFTEN * of)]
     return sorted(out, key=lambda x: (not x["partner"], -x["weeks"], x["name"]))[:8]
+
+
+def first_together(days) -> str | None:
+    """The month from which two people are regularly in the same place or photo: that month and two of the three from it
+    on have such days. days: days since 1970."""
+    count = Counter(str((np.datetime64("1970-01-01") + np.timedelta64(int(d), "D")).astype("datetime64[M]")) for d in set(days))
+    for m in sorted(count):
+        if sum(count[str(np.datetime64(m) + np.timedelta64(k, "M"))] >= 2 for k in range(3)) >= 2:
+            return m
+    return None

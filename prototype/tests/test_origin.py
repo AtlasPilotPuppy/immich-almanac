@@ -4,7 +4,7 @@ from almanac.moments import origin
 from almanac.moments.timeline import DAY, NIGHT, fill
 from almanac.moments.trips import Photos, own_trips
 
-HOME, FAR, NONE = (40.0, -100.0), (27.0, 78.0), (np.nan, np.nan)
+HOME, FAR, NONE = (40.0, -100.0), (30.0, 31.0), (np.nan, np.nan)
 MINE, THEIRS = "Apple iPhone 17 Pro", "Apple iPhone 13"
 
 
@@ -14,7 +14,7 @@ def library(*spots):
     when = np.array([d * DAY + NIGHT + h * 3600 for d, h, *_ in spots], float)
     place = np.array([s[2] for s in spots], float)
     rows = {"id": [str(n) for n in range(len(spots))], "file": [s[3] for s in spots], "camera": [s[4] for s in spots],
-            "utc": list(when), **{c: ["Somewhere"] * len(spots) for c in ("city", "state", "country")}}
+            "utc": list(when), "when": list(when), "filetime": [False] * len(spots), "folder_year": [None] * len(spots), **{c: ["Somewhere"] * len(spots) for c in ("city", "state", "country")}}
     p = Photos(rows, when, place, fill(when, place), ((when - NIGHT) // DAY).astype(int))
     origin.sort_out(p)
     return p
@@ -52,7 +52,7 @@ def test_a_sent_picture_taken_beside_them_may_join():
 def test_a_library_without_camera_details_keeps_its_places():
     when = np.arange(4) * float(DAY) + NIGHT
     place = np.array([HOME] * 4)
-    p = Photos({"id": list("abcd"), "file": ["x.jpg"] * 4, "camera": [None] * 4, "utc": list(when)}, when, place, place, np.arange(4))
+    p = Photos({"id": list("abcd"), "file": ["x.jpg"] * 4, "camera": [None] * 4, "utc": list(when), "when": list(when), "filetime": [False] * 4, "folder_year": [None] * 4}, when, place, place, np.arange(4))
     origin.sort_out(p)
     assert not any(p.guest) and not np.isnan(p.place).any()
 
@@ -61,3 +61,32 @@ def test_a_sent_picture_is_believed_where_the_place_is_settled_a_day_away():
     p = library(*((d, h, NONE, "IMG_2.HEIC", MINE) for d in (50, 51, 52) for h in range(1, 5)),
                 (51, 6, FAR, "IMG_9.HEIC", THEIRS), (52, 6, FAR, "IMG_9.jpeg", THEIRS))
     assert own_trips(p)[0] == [(51, 52)] and not any(p.guest)
+
+
+def test_scans_of_old_photos_belong_to_no_day():
+    p = library((45, 3, FAR, "scan_2_1_p3_1_orig.jpg", None), (45, 4, FAR, "IMG_4.jpg", "Shoebox Photo Archiver corrected"))
+    assert [x for x in p.guest if x] == [origin.SCANNED] * 2 and own_trips(p)[0] == []
+
+
+def test_files_dated_when_they_were_unpacked_are_not_believed():
+    # Day 45 of 1970 is 15 February. Names and folders say otherwise; the nameless ones came with them.
+    n = 60
+    rows = {"file": [f"IMG-1969061{k % 10}-WA000{k % 7}.jpg" if k < 40 else f"picture {k}.jpg" for k in range(n)], "camera": [None] * n,
+            "filetime": [True] * n, "folder_year": [None] * n, "when": [45 * DAY + k * 60 for k in range(n)]}
+    day = np.full(n, 45)
+    assert origin.misdated(rows, day).all()
+    # A few photos that keep their file's time, named for the same day, are ordinary.
+    few = {k: v[:20] for k, v in rows.items()} | {"file": ["IMG_19700215_1200.jpg"] * 20}
+    assert not origin.misdated(few, day[:20]).any()
+    assert origin.day_in_name("IMG_19700231_1.jpg") is None and origin.day_in_name("PXL_19700215_1.jpg") == 45
+
+
+def test_a_folder_of_an_earlier_year_tells_too():
+    rows = {"file": ["a.jpg", "b.jpg"], "camera": [None] * 2, "filetime": [False] * 2, "folder_year": [1969, 1970], "when": [45 * DAY] * 2}
+    assert origin.misdated(rows, np.array([45, 45])).tolist() == [True, False]
+
+
+def test_a_picture_from_the_same_camera_model_cannot_move_somebody_impossibly_far():
+    there = [(d, h, FAR, "IMG_1.HEIC", MINE) for d in (50, 51, 52) for h in (2, 5, 8)]
+    p = library(*there, (51, 6, HOME, "IMG_7.HEIC", MINE))
+    assert [p.rows["file"][i] for i in np.flatnonzero(p.guest == origin.ELSEWHERE)] == ["IMG_7.HEIC"]

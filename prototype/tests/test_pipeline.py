@@ -534,3 +534,61 @@ def test_a_home_is_hidden_from_models_also_when_received_pictures_show_it_is_one
     assert (fresh.library(world.a).guest == origin.ELSEWHERE).sum() == 1
     spots = [c for c, in world.conn.execute("SELECT context FROM almanac.moment WHERE owner_id=%s AND context->'towns' ? 'Woods, X'", (world.a,))]
     assert spots and all(c["spot"] is None and c["places"] == [] for c in spots)
+
+
+def test_a_trip_belongs_to_who_was_on_it(world):
+    alone = [world.photo(world.b, d, (50.0, -100.0), "Lonely", "North", minutes=n) for d in (40, 41, 42) for n in range(5)]
+    for d in (40, 41, 42):
+        world.photo(world.a, d, HOME, "Hometown", "Home")
+    for who in (world.a, world.b):
+        for g in world.pipe.groups_of(who):
+            world.pipe.build(g, 10)
+    a, b = (Site(world.pipe, who) for who in (world.a, world.b))
+    assert [t["title"].split(",")[0] for t in a.trips()] == ["Faraway"]
+    mine, both = b.trips()
+    assert mine["title"].startswith("Lonely") and mine["members"] == [str(world.b)] and mine["photos"] == len(alone)
+    assert both["source"] == "partners" and a.picture(f"sheets/trip-{mine['id']}.jpg") is None
+    with pytest.raises(ValueError):
+        a.post("trip", {"id": mine["id"], "action": "refuse"})
+
+
+def test_a_journey_has_parts_that_are_decided_one_by_one(world):
+    city, hills = (48.0, 10.0), (51.0, 10.0)
+    for first, last, spot, town in ((40, 42, city, "City"), (43, 46, hills, "Hills"), (47, 49, city, "City")):
+        for d in range(first, last + 1):
+            for who in (world.a, world.b):
+                for n in range(4):
+                    world.photo(who, d, spot, town, town + " State", minutes=n * 9)
+    group = world.group()
+    world.pipe.build(group, 10)
+    T = Site(world.pipe, world.a).trips()
+    journey, = (t for t in T if t["kind"] == "journey")
+    parts = sorted((t for t in T if t["parent"] == journey["id"]), key=lambda t: t["first"])
+    assert [t["title"].split(",")[0] for t in parts] == ["City", "Hills", "City"] and {t["kind"] for t in parts} == {"chapter"}
+    hills = parts[1]
+    assert world.pipe.decide(hills["id"], group.members, "approve", "In the hills", "")
+    rebuilt(world)
+    again = {t["id"]: t for t in Site(world.pipe, world.a).trips()}
+    assert again[hills["id"]]["title"] == "In the hills" and again[hills["id"]]["parent"] == journey["id"]
+    assert len([t for t in again.values() if t["parent"] == journey["id"]]) == 3 and again[journey["id"]]["status"] == "proposed"
+
+
+def test_a_go_ahead_ends_when_the_moment_is_in_no_trip_any_more(world):
+    pipe, group = world.pipe, world.group()
+    world.consent(world.a, world.b)
+    pipe.build(group, 10)
+    site = Site(pipe, world.a)
+    site.post("look", {"allow": {s["id"]: s["sha"] for s in site.sets()}, "refuse": []})
+    assert pipe.withdraw_unlisted(world.a) == 0
+    world.conn.execute("DELETE FROM almanac.trip")
+    assert pipe.withdraw_unlisted(world.a) > 0
+    assert not world.conn.execute("SELECT 1 FROM almanac.moment WHERE upload='allowed'").fetchone()
+
+
+def test_who_lived_here_depends_on_the_date():
+    x, y = str(uuid.uuid4()), str(uuid.uuid4())
+    p = profile.Profile(household=[x, y], periods={x: ["2024-07", None]})
+    assert profile.lived_with(p, "2024-06") == {y} and profile.lived_with(p, "2024-07") == {x, y}
+    for bad in (["2024-13", None], ["2024-07", "2024-01"], ["soon", None]):
+        with pytest.raises(ValueError):
+            profile._months(bad)

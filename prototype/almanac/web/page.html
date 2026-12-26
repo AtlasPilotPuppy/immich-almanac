@@ -24,7 +24,7 @@ nav button{border-color:transparent}nav button[aria-current=page]{background:var
 .sets button[aria-pressed=true]{border-color:var(--no)}.sets button[aria-pressed=true] img{opacity:.2}.sets button[aria-pressed=true] small{color:var(--no);opacity:1}
 .small{grid-template-columns:repeat(auto-fill,minmax(128px,1fr))}.small img{aspect-ratio:1}
 .bar{position:fixed;inset:auto 0 0 0;background:Canvas;border-top:1px solid var(--line);padding:11px 18px;display:flex;gap:14px;align-items:center;justify-content:center;flex-wrap:wrap;z-index:2}
-article{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;padding:18px 0;border-bottom:1px solid var(--line)}article img{width:100%;border-radius:8px;display:block;background:#000}
+.parts{grid-column:1/-1;border-left:3px solid var(--line);padding-left:18px}.parts summary{cursor:pointer}article{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;padding:18px 0;border-bottom:1px solid var(--line)}article img{width:100%;border-radius:8px;display:block;background:#000}
 article input,article textarea{width:100%}article input{font-weight:600}article textarea{min-height:92px;margin-top:8px;resize:vertical}
 @media(max-width:800px){article{grid-template-columns:minmax(0,1fr)}}
 </style>
@@ -73,10 +73,18 @@ function you(){const P=draft,out=[el('h1',{},'About you')];
   // people
   const known=S.health?.known||[],asked=el('div'),chips=el('div',{className:'chips'});P.apart??=[];
   const lives=S.health?.lives||[],folks=[...lives,...known.filter(k=>!lives.some(q=>q.ids.includes(k.person))).map(k=>({ids:[k.person],name:k.name}))];
-  const home=(ids,yes)=>{P.household=P.household.filter(x=>!ids.includes(x));P.apart=P.apart.filter(x=>!ids.includes(x));(yes?P.household:P.apart).push(...ids);who()};
+  const home=(ids,yes)=>{P.household=P.household.filter(x=>!ids.includes(x));P.apart=P.apart.filter(x=>!ids.includes(x));(yes?P.household:P.apart).push(...ids);who();span()};
   const who=()=>{asked.replaceChildren(...unasked(P).map(q=>el('div',{className:'row',style:'margin:10px 0'},el('span',{},el('b',{},`Do you live with ${q.name}? `),el('span',{className:'muted'},[q.partner?'You share your libraries.':'',q.weeks?`In photos at home in ${q.weeks} of the ${q.of} weeks of the last year with photos there.`:''].filter(Boolean).join(' '))),el('button',{type:'button',onclick:()=>home(q.ids,true)},'Yes'),el('button',{type:'button',onclick:()=>home(q.ids,false)},'No'))));
     chips.replaceChildren(...folks.map(k=>{const on=k.ids.some(i=>P.household.includes(i)),b=el('button',{type:'button',onclick:()=>home(k.ids,!on)},k.name);b.setAttribute('aria-pressed',on);return b}))};
-  if(folks.length){who();out.push(el('h2',{},'Who lives with you?'),p('Titles never name them, only those who made the trip special. The questions are guesses from your own photos; nothing counts until you answer and save.','muted'),asked,chips)}
+  // since when: people move in, and partners change
+  P.periods??={};const spans=el('div'),guess=S.health?.together||{};
+  const span=()=>spans.replaceChildren(...folks.filter(k=>k.ids.some(i=>P.household.includes(i))).map(k=>{const now=k.ids.map(i=>P.periods[i]).find(Boolean)||[null,null],g=k.ids.map(i=>guess[i]).find(Boolean),
+    put=(n,v)=>{const x=[...(k.ids.map(i=>P.periods[i]).find(Boolean)||[null,null])];x[n]=v.trim()||null;for(const i of k.ids)x[0]||x[1]?P.periods[i]=x:delete P.periods[i]},
+    box=(n,label)=>{const i=el('input',{type:'month',value:now[n]||'',placeholder:'2024-07',size:9,ariaLabel:`${k.name}: ${label}`});i.oninput=()=>put(n,i.value);return i};
+    return el('div',{className:'row',style:'margin:8px 0'},el('b',{style:'min-width:9em'},k.name),'from',box(0,'from'),'until',box(1,'until'),
+      g?.guess&&!now[0]?el('button',{type:'button',onclick:()=>{put(0,g.guess);span()}},`Use ${g.guess}`):null,
+      g&&!now[0]?el('span',{className:'muted'},(g.guess?`Often together in photos from ${g.guess}. `:'')+`Libraries shared both ways since ${g.shared}.`):null)}));
+  if(folks.length){who();span();out.push(el('h2',{},'Who lives with you?'),p('Titles never name them, only those who made the trip special. The questions are guesses from your own photos; nothing counts until you answer and save.','muted'),asked,chips,el('h3',{},'Since when?'),p('Leave a date empty if it was always so. Before and after these dates they count as a companion, and titles may name them.','muted'),spans)}
   // relationships
   P.relations??={};const start=n=>n.trim().split(' ')[0].toLowerCase(),users=Object.entries(S.names).filter(([i,n])=>i!==S.user&&n.trim()),taken=new Set([S.names[S.user],...users.map(u=>u[1])].map(start));
   const folk=[...users,...known.filter(k=>!taken.has(start(k.name))).map(k=>[k.person,k.name])],kin=el('div'),kinds=el('datalist',{id:'kinds'},...['partner','mother','father','brother','sister','son','daughter','grandmother','grandfather','aunt','uncle','cousin','niece','nephew','parent-in-law','sibling-in-law','friend','pet'].map(x=>el('option',{value:x})));
@@ -127,21 +135,30 @@ function look(){const left=S.sets.filter(s=>!s.allowed),out=[el('h1',{},'A quick
   allow.onclick=async()=>{allow.disabled=true;const r=await post('look',{allow:Object.fromEntries(left.filter(s=>!hold.has(s.id)).map(s=>[s.id,s.sha])),refuse:left.filter(s=>hold.has(s.id)).map(s=>s.id)});allow.disabled=false;if(r){hold.clear();await load();go('look')}};
   label();out.push(el('div',{className:'bar'},allow,cost));return out}
 
+const PART={chapter:'Part of the journey',day:'A big day'};
 function card(t){const name=el('input',{value:t.title,ariaLabel:'Album name',maxLength:200}),text=el('textarea',{value:t.description,ariaLabel:'Description',maxLength:2000}),A=el('article'),open=t.status==='proposed';name.disabled=text.disabled=!open;
   const act=async action=>{const r=await post('trip',{id:t.id,action,...(open?{title:name.value,description:text.value}:{})});if(r){Object.assign(t,r.trip);A.replaceWith(card(t))}};
   const who=Object.entries(t.by).map(([o,n])=>`${num(n)} by ${S.names[o]||'others, from a shared album'}`).join(', ');
   const status={approved:'Album is being made…',published:'Album made. Everyone on this trip can see it in Immich.',refused:'Not an album.'}[t.status];
-  const side=el('div',{},name,text,
+  const parts=S.trips.filter(x=>x.parent===t.id&&x.kind!=='trip').sort((a,b)=>a.first<b.first?-1:a.first>b.first?1:0),chapters=parts.filter(x=>x.kind==='chapter'),days=parts.filter(x=>x.kind==='day');
+  const tap=(label,why,act)=>el('button',{type:'button',title:why,style:'padding:1px 9px;font-size:13px;margin:2px',onclick:e=>{act();e.target.remove()}},label),also=x=>{text.value=(text.value.trim()+' '+x).trim()};
+  const side=el('div',{},t.kind in PART?p(PART[t.kind]+', '+t.dates,'muted'):null,name,text,
+    t.titled.length&&open?el('p',{className:'muted'},'Your own albums from these days: ',...t.titled.flatMap(n=>[tap(n,'Use as the name',()=>{name.value=n}),' '])):null,
+    t.people.length?p('With '+t.people.join(', ')+'.','muted'):null,
+    t.maybe.length&&open?el('p',{className:'muted'},'In a photo or two. Were they there? ',...t.maybe.flatMap(n=>[tap('+ '+n,'Add to the description',()=>also(`With ${n}.`)),' '])):null,
     t.ideas.length&&open?el('p',{className:'muted'},'Nearby, if you were there: ',...t.ideas.flatMap(([n,why])=>[el('button',{type:'button',title:why,style:'padding:1px 9px;font-size:13px;margin:2px',onclick:e=>{text.value=(text.value.trim()+' '+n+'.').trim();e.target.remove()}},'+ '+n),' '])):null,
     p(`${plural(t.photos,'photo')}: ${who}. Left out: ${num(t.left_out-t.held)} near-duplicates, received pictures, screenshots or documents`+(t.held?`, and ${num(t.held)} that look private (see Held back).`:'.'),'muted'),
     p(t.looked_at?`Based on ${plural(t.looked_at,'moment')} looked at: ${t.activities.join(', ')||'nothing clear'}.`:'Not looked at yet: named from dates and places only.','muted'),
-    t.people.length?null:t.activities.some(a=>/children|family|meals|birthday/.test(a))&&open?p('This looks like a visit. Name the people in Immich, or write who it was with.','warn'):null,
+    t.people.length||t.kind!=='trip'?null:t.activities.some(a=>/children|family|meals|birthday/.test(a))&&open?p('This looks like a visit. Name the people in Immich, or write who it was with.','warn'):null,
     t.album?p(`Your album “${t.album.name}” already holds ${pct(t.album.share)} of these.`,'warn'):null,
     status?p(status,t.status==='published'?'good':'muted'):null,
     el('div',{className:'row'},...(open?[el('button',{className:'go',onclick:()=>act('approve')},t.members.length>1?'Make the shared album':'Make the album'),el('button',{onclick:()=>act('save')},'Save words'),el('button',{onclick:()=>act('refuse')},'Not an album')]:t.status!=='published'?[el('button',{onclick:()=>act('reopen')},'Undo')]:[])));
-  A.append(el('img',{src:`sheets/trip-${t.id}.jpg`,loading:'lazy',alt:'Photos from this trip'}),side);return A}
-function trips(){const T=S.trips,open=T.filter(t=>t.status==='proposed'),P=pool(),out=[el('h1',{},'Trips')];
-  out.push(p(P?`Photos of ${P.members.map(m=>S.names[m]).join(' and ')} are treated as one library, because you share everything with each other. Each album is shared with both.`:'Change any word, then make the album.'));
+  const inside=chapters.length?el('details',{open:open&&t.id===S.trips.find(x=>x.kind==='journey'&&x.source!=='album')?.id,className:'parts'},el('summary',{},`${plural(chapters.length,'part')}`+(days.length?` and ${plural(days.length,'big day')}`:'')),
+    p('Make one album for the whole journey, one for each part, or both.','muted'),...parts.map(card)):null;
+  if(t.source==='own'&&pool()&&!(t.kind in PART))side.prepend(p('Only you were on this one, so the album is yours alone.','muted'));
+  A.append(el('img',{src:`sheets/trip-${t.id}.jpg`,loading:'lazy',alt:'Photos from this trip'}),side,...(inside?[inside]:[]));return A}
+function trips(){const ids=new Set(S.trips.map(t=>t.id)),T=S.trips.filter(t=>!ids.has(t.parent)),open=T.filter(t=>t.status==='proposed'),P=pool(),out=[el('h1',{},'Trips')];
+  out.push(p(P?`${P.members.map(m=>S.names[m]).join(' and ')} share everything with each other, so a trip you took together uses both your photos and its album is shared with both. A trip only one of you took stays with that person.`:'Change any word, then make the album.'));
   const waiting=S.sets.filter(s=>!s.allowed).length;if(waiting)out.push(el('p',{className:'warn'},`${plural(waiting,'set')} still wait for your quick look. Until then most titles come from dates and places only. `,el('button',{onclick:()=>go('look')},'Quick look')));
   const views={open:['To decide',open],album:['Already in an album',open.filter(t=>t.album)],done:['Decided',T.filter(t=>t.status!=='proposed')]};views.open[1]=open.filter(t=>!t.album);
   out.push(el('div',{className:'chips'},...Object.entries(views).map(([k,[n,l]])=>{const b=el('button',{onclick:()=>{only=k;show()}},`${n} (${l.length})`);b.setAttribute('aria-pressed',only===k);return b})));

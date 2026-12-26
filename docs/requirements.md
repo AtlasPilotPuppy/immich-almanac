@@ -81,6 +81,10 @@ that person has named which appear at home in at least 15% of the weeks with pho
 until it is confirmed, and a "no" is remembered. Two people's photos coming from one house is **not** used, because the question
 would tell where somebody lives. Confirmed people are never named in trip titles. Built.
 
+**Since when.** People move in and partners change, so each may have a first and last month. Outside it they count as a companion. For
+partners who share both ways the page suggests the first month from which they are regularly in the same place or photo, beside
+the month sharing began, which is usually later. Both already see each other's photos, so this tells neither anything new. Built.
+
 **Relationships** (partner, mother, uncle, or any own word) are set beside it. They are separate from living together, belong to
 the person who set them, and are shown to nobody else nor sent to a model. Later uses: people albums ("with my parents"), whom to
 suggest for [shared trips](pipeline/shared-trips.md), and photo books. Storing and editing is built, the uses are not.

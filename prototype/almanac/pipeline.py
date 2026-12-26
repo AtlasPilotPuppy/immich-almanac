@@ -18,7 +18,7 @@ from almanac import detect, groups, health, household, places, profile, taxonomy
 from almanac.config import Settings, cloud_allowed
 from almanac.jobs import Queue
 from almanac.ledger import Ledger
-from almanac.moments import describe, origin, segment, trips
+from almanac.moments import chapters, describe, origin, segment, trips
 from almanac.moments.trips import Photos
 from almanac.sheets import sheet
 from almanac.source.db import ImmichDB
@@ -76,11 +76,11 @@ class Pipeline:
     def groups_of(self, user: UUID) -> list[groups.Group]:
         return [g for g in self.groups() if user in g.members]
 
-    def own(self, members) -> tuple[dict, list[str], set[str]]:
-        """Added names, hobbies and household of everyone in a group, together."""
+    def own(self, members) -> tuple[dict, list[str], list]:
+        """Added names, hobbies and profiles of everyone in a group, together."""
         people = [profile.load(self.conn, m) for m in members]
         return (taxonomy.merge([p.own for p in people]), [h for p in people for h in p.hobbies],
-                {x for p in people for x in p.household})
+                people)
 
     def pool_members(self, owner: UUID) -> tuple[UUID, ...]:
         """The person and the partners they form one library with."""
@@ -127,6 +127,7 @@ class Pipeline:
                  and (named[i] or kind[i] or private[i] and looks[i] in PAPER_LABELS and score[i] > HOLD)}
         sure = np.where(named, 1.0, sure)
         never |= {int(i): origin.ELSEWHERE for i in np.flatnonzero(p.guest == origin.ELSEWHERE) if i not in never}
+        never |= {int(i): p.guest[i] for i in np.flatnonzero(np.isin(p.guest, (origin.SCANNED, origin.MISDATED)))}
         names = {k: v for k, v in taxonomy.names(self.own(agreed)[0]).items() if k != "other/other"}
         rows, assets, found = [], [], {}
         for photos, odd in segment.moments(p.when, p.vecs, list(zip(r["file"], r["make"])), never):
@@ -189,25 +190,59 @@ class Pipeline:
     # --- trips ----------------------------------------------------------------------------------------------
 
     def _others(self, group: groups.Group) -> Photos | None:
+        people = {*group.contributors, *(() if group.pool else self.pool_members(group.members[0]))}
         rows = [r for r in self.db.album_photos(list(group.shared_albums), self.settings.date_floor)
-                if UUID(r[1]) not in group.contributors] if group.shared_albums else []
+                if UUID(r[1]) not in people] if group.shared_albums else []
         if not rows:
             return None
         p = Photos.of(rows)
+        p.guest = np.full(len(p), None, object)
+        p.guest[origin.misdated(p.rows, p.day)] = origin.MISDATED
+        p.guest[[origin.scanned(f, c) for f, c in zip(p.rows["file"], p.rows["camera"])]] = origin.SCANNED
         p.left_out = {i: "screenshot" for i, f in zip(p.rows["id"], p.rows["file"]) if segment.stray(f, True, True) == "screenshot"}
         p.place = p.own_place  # several people's photos: a neighbour in time may have been elsewhere
         return p
 
-    def build_trips(self, group: groups.Group) -> int:
+    def pool(self, group: groups.Group):
+        """(libraries, others): everyone whose photos decide which trips there were."""
         # An album's photos were chosen by people and are already shared, so nothing needs comparing or filtering.
-        libraries = {o: self.library(o, vectors=not group.pool) for o in group.contributors}
+        people = group.contributors if group.pool else self.pool_members(group.members[0])
+        libraries = {o: self.library(o, vectors=not group.pool) for o in people}
         others = self._others(group)
+        if group.pool:  # days, places and people come from the shared photos alone, not from what else somebody took
+            only = set().union(*(self.db.album_members_of(a) for a in group.pool))
+            libraries = {o: p.within(only) for o, p in libraries.items()}
+        return libraries, others
+
+    def met(self, libraries) -> set:
+        """{(two owners, day)}: one took a photo of the other, away from a home of both."""
+        users, out = self.db.user_names(), set()
+        first = {o: (users.get(o, "").split() or [""])[0].casefold() for o in libraries}
+        for o, p in libraries.items():
+            at = {i: n for n, i in enumerate(p.rows["id"])}
+            for asset, _, name in self.db.named_faces(o, self.settings.date_floor) if len(libraries) > 1 else ():
+                n = at.get(asset)
+                if n is None or not p.counts(n) or np.isnan(p.place[n, 0]):
+                    continue
+                for other in libraries:
+                    if other != o and first[other] and name.split()[:1] and name.split()[0].casefold() == first[other]:
+                        d, spot = int(p.day[n]), p.place[n][None]
+                        if not (trips.at_home(p, spot, d)[0] and trips.at_home(libraries[other], spot, d)[0]):
+                            out.add((frozenset((o, other)), d))
+        return out
+
+    def build_trips(self, group: groups.Group) -> int:
+        libraries, others = self.pool(group)
         inside = [self.db.album_members_of(a) for a in group.pool]
         only = set().union(*inside) if group.pool else None
-        if group.pool:  # days, places and people come from the shared photos alone, not from what else somebody took
-            libraries = {o: p.within(only) for o, p in libraries.items()}
-        lib = lambda o: libraries.get(o, others)
         found = trips.together(libraries, others)
+        if not group.pool:  # a trip belongs to those who were on it
+            found = [t for t in trips.there(found, libraries, self.met(libraries), others)
+                     if len(t.travellers) > 1 or len(group.members) == 1 and set(t.travellers) <= set(group.members)]
+            if len(group.members) == 1:
+                found = [t for t in found if len(t.travellers) == 1]
+            libraries = {o: p for o, p in libraries.items() if o in group.contributors}
+        lib = lambda o: libraries.get(o, others)
         moment_of = {}
         for o in group.contributors:
             moment_of.update({str(a): m for a, m in self.conn.execute(
@@ -228,20 +263,22 @@ class Pipeline:
                     names_on[asset].append((person, name))
                     if (o, int(at[asset])) not in away:
                         usual[person, name].add(int(at[asset]))
-        household = self.own(group.members)[2]
         users = self.db.user_names()
         selves = {users[m].split()[0].casefold() for m in group.members if users.get(m, "").strip()}
         if group.pool:  # Immich shows a person's names only to whoever gave them, so all must know a name before it is used
             known = [{name.casefold() for _, name, *_ in self.db.people(m) if name} for m in group.members]
             names_on = {a: [x for x in v if all(x[1].casefold() in k for k in known)] for a, v in names_on.items()}
             usual = {k: v for k, v in usual.items() if all(k[1].casefold() in x for x in known)}
-        household |= {who for found in names_on.values() for who, name in found if name.split()[0].casefold() in selves}
+        me = {who for found_names in names_on.values() for who, name in found_names if name.strip() and name.split()[0].casefold() in selves}
         home = sorted({r for o, p in libraries.items() for r in trips.home_regions(p)})
+        land = Counter(c for p in libraries.values() for c in p.rows["country"] if c).most_common(1)
         albums = [(name, self.db.album_members_of(a)) for a, name, who, _ in self.db.albums()
                   if a not in group.pool and set(group.members) <= set(who)]
-        decided = {r[0]: set(map(str, r[1])) for r in self.conn.execute(
-            "SELECT t.id, array_agg(a.asset_id) FROM almanac.trip t JOIN almanac.trip_asset a ON a.trip_id = t.id "
-            "WHERE t.members=%s AND (t.status <> 'proposed' OR t.title IS NOT NULL) GROUP BY 1", (list(group.members),))}
+        decided: dict[str, dict] = {"trip": {}, "chapter": {}, "day": {}}
+        for tid, kind, ids in self.conn.execute(
+                "SELECT t.id, t.kind, array_agg(a.asset_id::text) FROM almanac.trip t JOIN almanac.trip_asset a ON a.trip_id = t.id "
+                "WHERE t.members=%s AND t.source=%s AND (t.status <> 'proposed' OR t.title IS NOT NULL) GROUP BY 1", (list(group.members), group.source)):
+            decided["trip" if kind == "journey" else kind][tid] = set(ids)
         rows, covers, wanted = [], [], []
         for t in found:
             kept = trips.for_album(t.photos, lib)
@@ -249,42 +286,66 @@ class Pipeline:
             if len(kept) < (FEWEST if only is None else FEW) or any(  # an album is this trip already
                     len(ids & set(assets)) >= max(0.8 * len(ids), 0.5 * len(assets)) for ids in inside):
                 continue
-            wanted.append((t, kept, assets))
-        same = trips.same(decided, [set(a) for _, _, a in wanted])
-        for n, (t, kept, assets) in enumerate(wanted):
-            mine = set(assets)
-            tid = same.get(n) or trips.trip_id(group.members, assets[0])
-            if n not in same and tid in decided:  # starts like a trip a person decided on, but is another one
-                tid = trips.trip_id(group.members, "|".join((assets[0], assets[-1], str(len(assets)))))
+            parts = [(part, k) for part in chapters.split(t.photos, lib) if len(k := trips.for_album(part, lib)) >= FEWEST]
+            n = len(wanted)
+            wanted.append(("journey" if len(parts) > 1 else "trip", None, t.photos, kept))
+            if len(parts) > 1:
+                wanted += [("chapter", n, part, k) for part, k in parts]
+                wanted += [("day", n, big, big) for big in chapters.big_days(kept, lib)]
+        ids_of = lambda kept: [lib(o).rows["id"][i] for o, i in kept]
+        tids: dict[int, str] = {}
+        for level in decided:
+            of = [n for n, w in enumerate(wanted) if (w[0] if w[0] != "journey" else "trip") == level]
+            same = trips.same(decided[level], [set(ids_of(wanted[n][3])) for n in of])
+            for k, n in enumerate(of):
+                assets, salt = ids_of(wanted[n][3]), "" if level == "trip" else level + ":"
+                alone = [group.source] if group.source == "own" else []
+                tids[n] = same.get(k) or trips.trip_id([*group.members, *alone], salt + assets[0])
+                if k not in same and tids[n] in decided[level]:  # starts like one a person decided on, but is another
+                    tids[n] = trips.trip_id([*group.members, *alone], salt + "|".join((assets[0], assets[-1], str(len(assets)))))
+        for n, (kind, parent, photos, kept) in enumerate(wanted):
+            assets = ids_of(kept)
+            mine, first, last = set(assets), *(int(f(lib(o).day[i] for o, i in photos)) for f in (min, max))
+            live_here = me | {x for m in group.members for x in profile.lived_with(profile.load(self.conn, m), f"{day(first):%Y-%m}")}
             faces, on = defaultdict(set), set()
-            for o, i in t.photos:
+            for o, i in photos:
                 if not lib(o).counts(i):
                     continue
                 d = int(lib(o).day[i])
                 on.add(d)
                 for who in names_on.get(lib(o).rows["id"][i], ()):
                     faces[who].add(d)
-            album = max(((len(mine & ids) / len(mine), name) for name, ids in albums), default=(0, ""))
-            left = len(t.photos) - len(kept)
-            facts = {"stops": trips.stops(t.photos, lib, self.index), "home": home, "photos": len(kept), "left_out": left,
-                     "held": sum(lib(o).left_out.get(lib(o).rows["id"][i]) == "maybe private" for o, i in t.photos),
+            # An album of this trip, not a phone's backup folder that happens to hold everything.
+            album = max(((len(mine & ids) / len(mine), name) for name, ids in albums if len(mine & ids) >= len(ids) / 3), default=(0, ""))
+            every = {lib(o).rows["id"][i] for o, i in photos}
+            # Names people gave to albums that lie mostly inside this one: offered to tap on, never used by themselves.
+            titled = sorted(((len(every & ids), name) for name, ids in albums if len(every & ids) >= 5 and len(every & ids) >= 0.6 * len(ids)), reverse=True)
+            companions = describe.companions(len(on), faces, len(usual_days), usual, live_here)
+            maybe = []
+            if kind != "trip":
+                hide = {name.split()[0].casefold() for v in names_on.values() for who, name in v if who in live_here and name.strip()} | selves
+                everyone = {str(u): name for u, name in users.items()}
+                companions = chapters.present(photos, lib, names_on, everyone, hide, few=kind == "day")
+                maybe = [x for x in chapters.present(photos, lib, names_on, everyone, hide, few=None) if x not in companions][:6]
+            facts = {"stops": trips.stops(photos, lib, self.index), "home": home, "photos": len(kept), "left_out": len(photos) - len(kept),
+                     "held": sum(lib(o).left_out.get(lib(o).rows["id"][i]) == "maybe private" for o, i in photos),
                      "by": {str(o): sum(x == o for x, _ in kept) for o in {x for x, _ in kept}},
-                     "people": describe.companions(len(on), faces, len(usual_days), usual, household),
+                     "people": companions, "maybe": maybe, "titled": [name for _, name in titled[:4]], "land": land[0][0] if land else None,
                      "album": {"name": album[1], "share": round(album[0], 2)} if album[0] >= 0.5 else None}
-            rows.append((tid, list(group.members), group.source, day(t.first), day(t.last), Jsonb(facts)))
-            moments = {moment_of[a] for a in (lib(o).rows["id"][i] for o, i in t.photos if lib(o).counts(i)) if a in moment_of}
+            rows.append((tids[n], list(group.members), group.source, day(first), day(last), Jsonb(facts), kind, None if parent is None else tids[parent]))
+            moments = {moment_of[a] for a in (lib(o).rows["id"][i] for o, i in photos if lib(o).counts(i)) if a in moment_of}
             if group.pool:  # an answer about photos outside the album is not for its members
                 moments = {m for m in moments if whole[m] <= only}
-            covers.append((tid, assets, moments, [lib(o).rows["id"][i] for o, i in segment.even(kept, SHEET)]))
+            covers.append((tids[n], assets, moments, [lib(o).rows["id"][i] for o, i in segment.even(kept, SHEET)]))
         open_now = set()
         with self.conn.transaction():
             # Only undecided proposals are replaced. What a person approved, refused or renamed stays as it is.
             self.conn.execute("DELETE FROM almanac.trip WHERE members=%s AND source=%s AND status='proposed' AND title IS NULL "
                               "AND NOT id = ANY(%s)", (list(group.members), group.source, [r[0] for r in rows]))
             with self.conn.cursor() as cur:
-                cur.executemany("INSERT INTO almanac.trip (id, members, source, first_day, last_day, facts) VALUES (%s,%s,%s,%s,%s,%s) "
-                                "ON CONFLICT (id) DO UPDATE SET first_day=excluded.first_day, last_day=excluded.last_day, "
-                                "facts=excluded.facts, updated_at=now() WHERE trip.status='proposed'", rows)
+                cur.executemany("INSERT INTO almanac.trip (id, members, source, first_day, last_day, facts, kind, parent) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) "
+                                "ON CONFLICT (id) DO UPDATE SET first_day=excluded.first_day, last_day=excluded.last_day, kind=excluded.kind, "
+                                "parent=excluded.parent, facts=excluded.facts, updated_at=now() WHERE trip.status='proposed'", rows)
                 for tid, assets, moments, _ in covers:
                     if cur.execute("SELECT status FROM almanac.trip WHERE id=%s", (tid,)).fetchone()[0] != "proposed":
                         continue
@@ -297,7 +358,7 @@ class Pipeline:
         with self.conn.cursor() as cur:
             cur.executemany("UPDATE almanac.trip SET cover=%s::uuid[], cover_sha=%s WHERE id=%s",
                             [(tiles, drawn.get(f"trip-{tid}"), tid) for tid, _, _, tiles in covers if tid in open_now])
-        return len(rows)
+        return sum(r[6] in ("trip", "journey") for r in rows)
 
     def _draw(self, jobs) -> dict[str, str]:
         """{name: hash} for each sheet that could be made. A sheet of the same photos is not drawn again."""
@@ -319,17 +380,39 @@ class Pipeline:
         listing.write_text(json.dumps(drawn))
         return done | made
 
+    def withdraw_unlisted(self, user: UUID) -> int:
+        """After an update: go-aheads of this person for moments that are in none of their trips any more. Nothing is
+        spent on what they would not see."""
+        return self.conn.execute(
+            "UPDATE almanac.moment m SET upload='waiting', allowed_sha=NULL WHERE upload='allowed' AND allowed_by=%s "
+            "AND NOT EXISTS (SELECT 1 FROM almanac.answer a WHERE a.moment_id = m.id) AND NOT EXISTS (SELECT 1 FROM almanac.trip_moment x "
+            "JOIN almanac.trip t ON t.id = x.trip_id WHERE x.moment_id = m.id AND %s = ANY(t.members))", (user, user)).rowcount
+
     def health(self, owner: UUID) -> dict:
         since = self.settings.date_floor
         library, names, sharing = self.library(owner), self.db.user_names(), set(self.db.partners())
         out = health.check(library, self.db.faces(owner, since), self.db.people(owner))
         both = [(b, names.get(b, "")) for a, b in sorted(sharing) if a == owner and (b, a) in sharing and names.get(b, "").strip()]
-        out["lives"] = household.ask(library, self.db.named_faces(owner, since), both, names.get(owner, ""))
+        named = self.db.named_faces(owner, since)
+        out["lives"] = household.ask(library, named, both, names.get(owner, ""))
+        # Sharing starts later than living together does: ask from when, with a guess and the day Immich knows.
+        shared, out["together"] = self.db.sharing_since(), {}
+        at = {i: n for n, i in enumerate(library.rows["id"])}
+        for user, name in both:
+            theirs = self.library(user, vectors=False)
+            days = {int(library.day[at[a]]) for a, _, who in named if a in at and library.counts(at[a]) and who.split()[:1]
+                    and who.split()[0].casefold() == name.split()[0].casefold()}
+            for d in np.intersect1d(library.day, theirs.day):
+                x, y = (trips.spots_by_day(p, d, d).get(int(d)) for p in (library, theirs))
+                if x is not None and y is not None and trips.km(x[:, None], y[None]).min() <= 2:
+                    days.add(int(d))
+            out["together"][str(user)] = {"guess": household.first_together(days), "shared": f"{max(shared[owner, user], shared[user, owner]):%Y-%m}"}
         return out
 
     def build(self, group: groups.Group, sets: int = 0, report=lambda *_: None) -> dict:
         """Everything that is free. sets: how many contact sheets to offer for detection; 0: what the budget allows."""
-        for o in group.contributors if not group.pool else ():
+        alone = group.source == "own" and len(self.pool_members(group.members[0])) > 1  # built with their partners' already
+        for o in group.contributors if not group.pool and not alone else ():
             report("  moments:", self.build_moments(o))
         n = self.build_trips(group)
         report("  trips:", n)
@@ -474,33 +557,33 @@ class Pipeline:
 
     def trip(self, tid: str, as_typed=True) -> dict | None:
         """One proposal as a person sees it: their own words if they typed any, else made from the facts so far."""
-        row = self.conn.execute("SELECT id, members, source, first_day, last_day, facts, title, description, status "
+        row = self.conn.execute("SELECT id, members, source, first_day, last_day, facts, title, description, status, kind, parent "
                                 "FROM almanac.trip WHERE id=%s", (tid,)).fetchone()
         if row and not as_typed:
-            row = (*row[:6], None, None, row[8])
+            row = (*row[:6], None, None, *row[8:])
         return self._view(row, *self.own(row[1])) if row else None
 
     def trips(self, members, source="own") -> list[dict]:
         ours = self.own(members)
-        rows = self.conn.execute("SELECT id, members, source, first_day, last_day, facts, title, description, status FROM almanac.trip "
+        rows = self.conn.execute("SELECT id, members, source, first_day, last_day, facts, title, description, status, kind, parent FROM almanac.trip "
                                  "WHERE members=%s AND source=%s ORDER BY last_day DESC, id", (sorted(members), source)).fetchall()
         return [self._view(r, *ours) for r in rows]
 
-    def _view(self, row, own, hobbies, at_home) -> dict:
-        tid, members, source, first, last, saved, title, text, status = row
+    def _view(self, row, own, hobbies, profiles) -> dict:
+        tid, members, source, first, last, saved, title, text, status, kind, parent = row
         answers = defaultdict(dict)
         for m, model, answer, photos in self.conn.execute("SELECT a.moment_id, a.source, a.answer, a.photos FROM almanac.answer a "
                                                   "JOIN almanac.trip_moment x USING (moment_id) WHERE x.trip_id=%s", (tid,)):
             # In an album, an answer counts only while every member can open every photo it was made from.
             if source != "album" or photos and all(set(photos) <= self.db.visible_to(who, photos) for who in members):
                 answers[m][model] = answer
-        live_here = self.db.names_of(at_home)  # as marked now, which may be after the trip was built
-        saved = {**saved, "people": [x for x in saved["people"] if x.casefold() not in live_here]}
+        live_here = self.db.names_of({x for p in profiles for x in profile.lived_with(p, f"{first:%Y-%m}")})  # as marked now, which may be after the trip was built
+        saved = {**saved, **{k: [x for x in saved.get(k, []) if x.casefold() not in live_here] for k in ("people", "maybe")}}
         seen = [{a for a in detect.labels(v, hobbies).get("activity", {"yes": []})["yes"] if a != "other/other" and not a.endswith("/")}
                 for v in answers.values()]
-        f = describe.facts(saved["stops"], seen, saved["people"], saved["home"])
+        f = describe.facts(saved["stops"], seen, saved["people"], saved["home"], kind, saved.get("land"))
         dates = describe.when((first - EPOCH).days, (last - EPOCH).days)
-        return {"id": tid, "members": [str(m) for m in members], "source": source, "status": status, "dates": dates,
+        return {"id": tid, "kind": kind, "parent": parent, "maybe": saved["maybe"], "titled": saved.get("titled", []), "first": str(first), "members": [str(m) for m in members], "source": source, "status": status, "dates": dates,
                 "title": title or f"{describe.title(f)}, {dates}", "typed": title is not None,
                 "description": text if text is not None else describe.description(f, own),
                 "ideas": describe.ideas(f), "looked_at": len(seen),

@@ -10,6 +10,7 @@ import numpy as np
 from almanac.moments.timeline import AWAY_KM, DAY, NIGHT, fill, from_home, homes, km, outings, trips
 from almanac.source.db import LIBRARY
 
+SAME_DAY_KM = 200  # people on one trip may be this far apart for part of a day
 ALIKE, BURST = 0.95, 10  # near-identical shots within ten seconds: one is enough for an album
 
 
@@ -26,6 +27,8 @@ class Photos:
     guest: np.ndarray | None = None  # why a received picture is in no trip, or None; see almanac.moments.origin
     home: dict | None = None  # known already, when these are only some of the person's photos
     every_place: np.ndarray | None = None  # as stored in the files, received pictures too: only for deciding what to hide
+    sure: np.ndarray | None = None   # from their own camera; None: all are
+    _bases: tuple | None = None
 
     @classmethod
     def of(cls, rows, vectors=()):
@@ -41,7 +44,11 @@ class Photos:
         return cls(cols, when, raw, fill(when, raw) if len(when) else raw, ((when - NIGHT) // DAY).astype(int), vecs)
 
     def bases(self):
-        return self.home if self.home is not None else homes(self.day, self.place) if len(self) else {}
+        if self.home is not None or not len(self):
+            return self.home or {}
+        if self._bases is None or self._bases[0] is not self.place:  # places are replaced once, by origin.sort_out
+            self._bases = self.place, homes(self.day, self.place)
+        return self._bases[1]
 
     def within(self, ids: set) -> Photos:
         """Only these photos, with no place borrowed from the others."""
@@ -158,6 +165,101 @@ def together(libraries: dict, others: Photos | None = None) -> list[Trip]:
     return sorted(out, key=lambda t: -t.first)
 
 
+def there(found: list[Trip], libraries: dict, seen=frozenset(), others: Photos | None = None) -> list[Trip]:
+    """Each trip only for the people who were on it, day by day. Sharing a library does not put two people in one place.
+
+    Together: photos within reach of each other on that day, except at a home of both, or one is in the other's photo.
+    Days without evidence follow the nearest day that has some. Days apart become a trip of each person alone.
+    seen: {(frozenset of two owners, day)}: one took a photo of the other, away from a home of both.
+    """
+    out = []
+    for t in found:
+        people = sorted({o for o, _ in t.photos if o in libraries}, key=str)
+        if len(people) < 2:
+            out.append(t)
+            continue
+        spots = {o: spots_by_day(libraries[o], t.first, t.last) for o in people}
+        state: dict = {o: {} for o in people}
+        for d in range(t.first, t.last + 1):
+            for n, a in enumerate(people):
+                for b in people[n + 1:]:
+                    now = True if (frozenset((a, b)), d) in seen else None
+                    x, y = (spots[o].get(d) for o in (a, b))
+                    x = around(spots[a], d) if x is None and y is not None else x
+                    y = around(spots[b], d) if y is None and x is not None else y
+                    if x is not None and y is not None:
+                        close = (km(x[:, None], y[None]) <= AWAY_KM).any(1)
+                        homely = at_home(libraries[a], x, d) & at_home(libraries[b], x, d)
+                        if (close & ~homely).any():
+                            now = True
+                        elif not close.any() and km(x[:, None], y[None]).min() > (SAME_DAY_KM if now else AWAY_KM):
+                            now = False  # too far apart: the face is on a screen or a mistake
+                    if now is not None:
+                        state[a][d] = state[a].get(d, False) or now
+                        state[b][d] = state[b].get(d, False) or now
+        joined = [o for o in people if any(state[o].values())]
+        full = {}
+        for o in people:
+            known = sorted(state[o])
+            full[o] = {d: o in joined and state[o][min(known, key=lambda k: (abs(k - d), k))] for d in range(t.first, t.last + 1)}
+            for a, b in runs([d for d, x in full[o].items() if not x]):
+                if o in joined and a == b:
+                    full[o][a] = True  # one day on different paths is still one trip
+        day = lambda o, i: int((libraries[o] if o in libraries else others).day[i])
+        for a, b in runs([d for d in range(t.first, t.last + 1) if sum(full[o][d] for o in people) > 1]):
+            proof = max(sum(state[o].get(d, False) for d in range(a, b + 1)) for o in people)
+            on = [o for o in people if any(full[o][d] for d in range(a, b + 1))]
+            if a == b or proof < 2 and b - a > 1:  # one meeting does not make days together
+                for o in people:
+                    full[o].update({d: False for d in range(a, b + 1)})
+                continue
+            photos = [(o, i) for o, i in t.photos if a <= day(o, i) <= b and (o not in libraries or full[o][day(o, i)])]
+            out.append(Trip(a, b, {o: (a, b) for o in on}, photos))
+        sent = {(o, i) for o, i in t.photos if o in libraries and libraries[o].sure is not None and not libraries[o].sure[i] and any(
+            near(libraries[o].own_place[i], spots[x].get(day(o, i))) for x in people if x != o)}  # theirs, passed on
+        for o in people:
+            if o in t.travellers:
+                a0, b0 = t.travellers[o]
+                for a, b in runs([d for d, x in full[o].items() if not x and a0 <= d <= b0]):
+                    photos = [(x, i) for x, i in t.photos if a <= day(x, i) <= b and (x, i) not in sent and (
+                        x == o or x not in libraries and near(others.place[i], spots[o].get(day(x, i))))]
+                    if b > a and any(x == o for x, _ in photos):
+                        out.append(Trip(a, b, {o: (a, b)}, photos))
+    return sorted(out, key=lambda t: -t.first)
+
+
+def near(place, spots) -> bool:
+    return spots is not None and not np.isnan(place[0]) and bool((km(place, spots) <= AWAY_KM).any())
+
+
+def around(spots: dict, d: int):
+    """Where somebody was on a day without a photo: the same place the day before and the day after."""
+    x, y = spots.get(d - 1), spots.get(d + 1)
+    return x if x is not None and y is not None and km(x[-1], y[0]) <= AWAY_KM else None
+
+
+def spots_by_day(p: Photos, first, last) -> dict:
+    """Where this person's own camera was. A picture from another camera may have been sent by the very person asked about."""
+    ix = np.flatnonzero((p.day >= first) & (p.day <= last) & ~np.isnan(p.own_place[:, 0]) & (True if p.sure is None else p.sure))
+    return {int(d): p.own_place[ix[p.day[ix] == d]] for d in np.unique(p.day[ix])}
+
+
+def at_home(p: Photos, places, d) -> np.ndarray:
+    base = p.bases().get(int(d // 182))
+    return np.zeros(len(places), bool) if base is None else from_home(places, base) <= AWAY_KM
+
+
+def runs(days: list[int]) -> list[tuple[int, int]]:
+    """[(first, last)] of consecutive days."""
+    out: list[list[int]] = []
+    for d in days:
+        if out and d == out[-1][1] + 1:
+            out[-1][1] = d
+        else:
+            out.append([d, d])
+    return [(a, b) for a, b in out]
+
+
 def for_album(photos, lib):
     """Photos worth showing: no strays, no private ones, one of each burst, stack or shared copy."""
     kept, checksums = [], {}
@@ -209,4 +311,4 @@ def same(decided: dict, found: list) -> dict:
 
 def trip_id(members, first_photo):
     """Stable while the first photo stays: a person's title and decision survive a rebuild."""
-    return hashlib.sha256("|".join([*map(str, sorted(members)), first_photo]).encode()).hexdigest()[:16]
+    return hashlib.sha256("|".join([*sorted(map(str, members)), first_photo]).encode()).hexdigest()[:16]

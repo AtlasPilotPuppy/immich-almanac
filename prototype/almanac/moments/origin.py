@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
+from datetime import date
 
 import numpy as np
 
@@ -12,6 +13,68 @@ from almanac.moments.timeline import AWAY_KM, fill, km
 RARE = 0.1        # a camera with less than this share of the photos around that time is somebody else's
 KMH = 900         # faster than this between two photos, nobody was at both
 ELSEWHERE, UNPLACED = "received, taken somewhere else", "received, place unknown"
+MISDATED = "dated when the file was copied"
+SCANNED = "scan of an old photo"  # dated the day it was scanned, so it belongs to no day here
+_SCAN = re.compile(r"(?i)^(photo_?)?scan[ _-]?\d"), re.compile(r"(?i)shoebox|photoscan|scansnap|canoscan|perfection v|epson (ff|v)\d")
+
+
+def scanned(file, camera) -> bool:
+    return bool(_SCAN[0].search(file) or _SCAN[1].search(camera or ""))
+
+
+_NAMED = re.compile(r"(?<!\d)((?:19|20)\d\d)[-_]?(0[1-9]|1[0-2])[-_]?(0[1-9]|[12]\d|3[01])(?!\d)")
+EARLIER, COPIED = 3, 50  # days a name may differ; files stamped with their copying time on one day
+
+
+def day_in_name(file) -> int | None:
+    """The day a file name gives, such as IMG-20180612-WA0003.jpg, in days since 1970."""
+    m = _NAMED.search(file)
+    try:
+        return (date(*map(int, m.groups())) - date(1970, 1, 1)).days if m else None
+    except ValueError:
+        return None
+
+
+def misdated(rows, day) -> np.ndarray:
+    """Photos dated when their file was copied or unpacked, such as an export from Google Photos: the name or folder gives
+    an earlier date. When many files of one day do, the others stamped the same way are not believed either."""
+    n = len(day)
+    named = [day_in_name(f) for f in rows["file"]]
+    year = [date(1970, 1, 1).toordinal() + int(d) for d in day]
+    year = [date.fromordinal(y).year for y in year]
+    out = np.array([d is not None and d < day[i] - EARLIER or bool(y) and y < year[i] for i, (d, y) in enumerate(zip(named, rows["folder_year"]))], bool)
+    stamped = np.array([bool(x) for x in rows["filetime"]], bool)
+    tells = np.array([d is not None or bool(y) for d, y in zip(named, rows["folder_year"])], bool)
+    minute = np.array([int(t // 60) for t in rows["when"]])
+    for d in np.unique(day[stamped]) if n else ():
+        ix = np.flatnonzero(stamped & (day == d))
+        if len(ix) < COPIED:
+            continue
+        known = ix[tells[ix]]
+        nameless = np.mean([not rows["camera"][i] for i in ix])
+        if len(known) >= 10 and out[known].mean() >= 0.5 or nameless >= 0.9 and len(ix) >= 15 * len(np.unique(minute[ix])):
+            out[ix[~tells[ix] | out[ix]]] = True
+    return out
+
+
+def impossible(place, utc) -> list[int]:
+    """Of places in time order, those of a short stretch that cannot lie between the longer ones around it."""
+    runs: list[list[int]] = []
+    for i in range(len(utc)):
+        if runs and km(place[i], place[runs[-1][-1]]) <= AWAY_KM:
+            runs[-1].append(i)
+        else:
+            runs.append([i])
+    ok = lambda i, j: km(place[i], place[j]) <= AWAY_KM + KMH * abs(utc[j] - utc[i]) / 3600
+    out, n = [], 1
+    while n < len(runs) - 1:
+        a, b, c = runs[n - 1:n + 2]
+        against = [len(x) for x, fits in ((a, ok(a[-1], b[0])), (c, ok(b[-1], c[0]))) if not fits]
+        if against and ok(a[-1], c[0]) and len(b) < min(against):
+            out += runs.pop(n)
+        else:
+            n += 1
+    return out
 
 
 def kinds(files, cameras, day) -> np.ndarray:
@@ -35,11 +98,22 @@ def sort_out(p) -> None:
     """Take the place away from pictures that cannot say where this person was, and note in p.guest why they are in no trip."""
     r, n, p.every_place = p.rows, len(p), p.own_place
     p.guest = np.full(n, None, object)
+    scan = np.array([scanned(f, c) for f, c in zip(r["file"], r["camera"])], bool)
+    p.guest[misdated(r, p.day)] = MISDATED
+    p.guest[scan] = SCANNED
+    scan = p.guest != None  # noqa: E711  neither says anything about the day it is filed under
+    if scan.any():
+        p.own_place = p.own_place.copy()
+        p.own_place[scan] = np.nan
+        p.place = np.full_like(p.own_place, np.nan)
+        p.place[~scan] = fill(p.when[~scan], p.own_place[~scan])
     has = ~np.isnan(p.own_place[:, 0])
     if not n or np.mean([bool(c) for c, h in zip(r["camera"], has) if h] or [0]) < 0.5:
         return  # a library whose files lost their camera details: nothing to tell them apart by
-    kind = kinds(r["file"], r["camera"], p.day)
-    own = kind == "own"
+    kind = np.full(n, "scan", object)
+    ok = np.flatnonzero(~scan)
+    kind[ok] = kinds([r["file"][i] for i in ok], [r["camera"][i] for i in ok], p.day[ok])
+    own = p.sure = kind == "own"
     anchors = np.flatnonzero(own & has)
     utc = np.array(r["utc"], float)
     order = anchors[np.argsort(utc[anchors], kind="stable")]
@@ -51,7 +125,13 @@ def sort_out(p) -> None:
         at = np.searchsorted(utc[order], utc[i])
         return all(km(p.own_place[i], p.own_place[j]) <= AWAY_KM + KMH * abs(utc[i] - utc[j]) / 3600 for j in order[max(0, at - 1):at + 1])
 
-    for i in np.flatnonzero(~own):
+    # The same camera model in somebody else's hand: a place nobody could have come from and gone to in that time.
+    for i in impossible(p.own_place[order], utc[order]):
+        p.guest[order[i]] = ELSEWHERE
+        on_day[int(p.day[order[i]])].remove(order[i])
+    order = order[[p.guest[i] is None for i in order]] if len(order) else order
+
+    for i in np.flatnonzero(~own & ~scan):
         d = int(p.day[i])
         if not has[i]:
             if kind[i] == "sent":

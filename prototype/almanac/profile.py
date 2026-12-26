@@ -1,6 +1,7 @@
 """What a person tells Almanac about themselves, and what is still worth telling it."""
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, field
 from uuid import UUID
 
@@ -18,6 +19,7 @@ class Profile:
     household: list[str] = field(default_factory=list)  # person ids seen all the time: never named in a title
     apart: list[str] = field(default_factory=list)      # asked about, and does not live here: not asked again
     relations: dict[str, str] = field(default_factory=dict)  # person or user id -> "mother"; only this person sees them
+    periods: dict[str, list] = field(default_factory=dict)   # same ids -> ["2024-07", None]: from when, until when
     route: str | None = None                            # which models to use; None: the instance default
     places: str | None = None                           # what a model may be told about places
     done: bool = False                                  # the person has been through the setup page
@@ -68,8 +70,30 @@ def clean(body: dict, settings: Settings) -> Profile:
                    household=[str(UUID(x)) for x in body.get("household") or []][:100],
                    apart=[str(UUID(x)) for x in body.get("apart") or []][:100],
                    relations={str(UUID(k)): v for k, x in list(dict(body.get("relations") or {}).items())[:200]
-                              if (v := taxonomy.tidy(str(x)).casefold()[:30])}, route=route, places=places,
+                              if (v := taxonomy.tidy(str(x)).casefold()[:30])},
+                   periods={str(UUID(k)): months for k, x in list(dict(body.get("periods") or {}).items())[:200] if any(months := _months(x))}, route=route, places=places,
                    done=True, consent=consent)
+
+
+def _months(x) -> list:
+    """[from, until], each "2024-07" or None."""
+    since, until = (str(m) if m else None for m in x)
+    for m in (since, until):
+        if m and not re.fullmatch(r"(19|20)\d\d-(0[1-9]|1[0-2])", m):
+            raise ValueError("a month looks like 2024-07")
+    if since and until and until < since:
+        raise ValueError("the end is before the start")
+    return [since, until]
+
+
+def lived_with(p: Profile, month: str) -> set[str]:
+    """Who lived with this person in that month. Without dates: always."""
+    out = set()
+    for x in p.household:
+        since, until = p.periods.get(x) or (None, None)
+        if (since or "") <= month <= (until or "9999"):
+            out.add(x)
+    return out
 
 
 def alerts(p: Profile, settings: Settings, allowed: bool) -> list[str]:

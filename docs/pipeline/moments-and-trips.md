@@ -10,7 +10,9 @@
 | Moment | minutes to an hour or two | time, scene, place | launching the paraglider |
 | Outing | part of a day, one area | moments, pauses <= 3 h, jumps <= 25 km, day ends at 04:00 | a flying day |
 | Trip | nights away from every home | days whose photos are > 50 km from home | a week of bush flying |
-| Chapter | some days of a trip | nights around one base | three days at one strip |
+| Journey | several stays away | a trip with two or more chapters | a month abroad |
+| Chapter | some days of a journey | nights around one base | three days at one strip |
+| Big day | one day of a journey | far more photos than its usual day | a wedding, a first flight |
 | Multi-day event | neighbouring days near home | outings that share an occasion or people | a wedding, a holiday, a visit |
 | Series | months or years | outings or trips with the same activity | a ski season, a yearly reunion |
 
@@ -51,6 +53,19 @@ On a day with own places, a received picture belongs only within 50 km of one. O
 a place settled within two days. All others lose their place, and are in no trip, title, contact sheet or list of companions.
 Ignoring every received picture would be wrong: phones with location switched off are placed only by friends' originals.
 
+Three kinds of picture say nothing about the day they are filed under. They are in no trip, on any day:
+
+| Kind | Known by |
+|---|---|
+| Scan of an old photo | a file named `scan...`, or a scanning app or scanner as the camera |
+| Dated when it was copied | the date in the file name is over 3 days earlier, or an export folder ("Photos from 2018") names an earlier year |
+| Came with those | at least 50 files of one day are stamped with their file's time, and most of those that can be checked are wrong, or nearly all have no camera and came 15 or more a minute |
+
+The date in the name or folder is the starting point for the later history correction; nothing in Immich is changed now.
+
+**The same camera model** in somebody else's hand looks like an own camera. A short stretch of places that nobody could have reached
+and left in the time between the longer stretches around it is taken as received.
+
 Exclude from moments: screenshots and documents, always; forwarded media and suspected scans of old photos.
 Received or saved pictures are found by file name (`-WA1234`, `Screenshot...`) or by having no camera
 make in a moment where most photos have one. Say why a photo was left out and let the user put it
@@ -88,6 +103,34 @@ against albums they made earlier: hand-made names and groupings are inconsistent
 Each person's trips are found first, then joined when they overlap and the people were together: the middles of
 a shared day lie within 50 km, or their closest photos do on at least half of the shorter trip's days. Meeting
 on one day of two long journeys does not join them. Photos others took beside the travellers count too.
+
+**Who was really there** (`trips.there`). Sharing a library does not put two people on one trip, so every joint trip is checked day
+by day, using each person's own camera only:
+
+| That day | Counts as |
+|---|---|
+| photos within 50 km of each other, away from a home of both | together |
+| one took a photo of the other, and they were less than 200 km apart or one has no place | together |
+| photos further apart | apart |
+| no photo, but the same place the day before and after | there on that day too |
+| no evidence | like the nearest day that has some; one day apart does not end a trip |
+
+Days apart become a trip of each person alone, listed and offered only to them. One meeting does not make a longer stretch joint.
+So partners need no start date for trips: before they knew each other there is nothing that shows them together.
+
+### Journeys and chapters
+
+Code: `moments/chapters.py`. A **stay** is consecutive nights within 50 km of each other, by the last photo of each day. Two or more
+stays of two nights make a trip a journey, and each stay a chapter. Three or more single nights in a row are a chapter on the road.
+The way to a new place belongs to that place. The way back to somewhere they stayed before belongs to the outing, so two trips to the
+hills from one city are: city, hills, city, hills, city.
+
+- **Who was there**, per chapter: seen on two days or in five photos, or gave two photos to a shared album. People in only a photo or
+  two are offered as a question, never assumed.
+- **Big days**: at least 40 photos and 2.5 times the journey's usual day, five at most.
+- **Names**: albums the group already has that lie mostly inside a part are offered as a name to tap. They are never used by themselves.
+- A journey abroad is called after its country, since its chapters say where in it.
+- Journey, chapters and big days are proposals of their own: one album for all, one for each part, or both.
 
 Left out of the album: near-identical shots within ten seconds, hidden stack members, a second copy of the same
 file, received pictures, screenshots and photos that look private. A trip needs 10 photos, or 20 inside a shared

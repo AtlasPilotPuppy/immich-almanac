@@ -8,7 +8,7 @@ can already see in Immich:
 
 | Sharing in Immich | Treated as |
 |---|---|
-| Partners who share both ways, each shown in the other's timeline | one library: trips use both people's photos |
+| Partners who share both ways, each shown in the other's timeline | one library: a trip both were on uses both people's photos. A trip one of them took alone is theirs alone, by day-by-day evidence |
 | Sharing one way | not merged: the result would show the receiver's photos to the other person |
 | Albums with the same members | one pool for exactly those people, when two or more of them contributed |
 | An album whose members include a whole partner group | its photos also join that group's trips |

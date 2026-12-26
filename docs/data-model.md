@@ -5,6 +5,7 @@ Implemented in `contracts/migrations`:
 | Migration | Tables |
 |---|---|
 | `0001_init` | `user_setting`, `job`, `run`, `change`, `model_call` |
+| `0007_chapters` | a trip's kind (trip, journey, chapter, day) and the journey it is part of |
 | `0006_typed_words` | whether a person wrote a trip's words; accepted words are let go when an approval is undone |
 | `0005_answer_photos` | which photos an answer was made from; checked before an answer is used in a shared album |
 | `0004_go_ahead` | who allowed a set, and when that was last checked |

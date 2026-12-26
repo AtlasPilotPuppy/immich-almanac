@@ -67,6 +67,7 @@ def main(argv=None) -> None:
         elif a.command == "build":
             for g in pipe.groups_of(user):
                 print(g.source, "+".join(names[m] for m in g.members), pipe.build(g, a.sets, report=print), flush=True)
+            print("no longer in a trip, not to be sent:", pipe.withdraw_unlisted(user), flush=True)
         else:
             from almanac.web import serve
             serve(pipe, user, a.port, build=[sys.executable, "-m", "almanac", "--config", a.config, "build", "--user", str(user)])

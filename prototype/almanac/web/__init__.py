@@ -61,17 +61,17 @@ class Site:
     def sets(self) -> list[dict]:
         rows = self.pipe.conn.execute("""
             SELECT m.id, m.sheet_sha, m.owner_id, m.context, m.upload = 'allowed' AND m.allowed_sha = m.sheet_sha
-                     AND m.id IN (SELECT payload->>'moment' FROM almanac.job WHERE kind='detect' AND state IN ('queued','running')), min(x.trip_id)
-            FROM almanac.moment m LEFT JOIN almanac.trip_moment x ON x.moment_id = m.id
+                     AND m.id IN (SELECT payload->>'moment' FROM almanac.job WHERE kind='detect' AND state IN ('queued','running')), (array_agg(x.trip_id ORDER BY t.kind))[1]
+            FROM almanac.moment m JOIN almanac.trip_moment x ON x.moment_id = m.id JOIN almanac.trip t ON t.id = x.trip_id AND %s = ANY(t.members)
             WHERE m.sheet_sha IS NOT NULL AND m.upload <> 'refused' AND m.owner_id = ANY(%s)
               AND NOT EXISTS (SELECT 1 FROM almanac.answer a WHERE a.moment_id = m.id)
-            GROUP BY m.id ORDER BY m.starts_at DESC""", (sorted(self.may_send()),)).fetchall()
+            GROUP BY m.id ORDER BY m.starts_at DESC""", (self.user, sorted(self.may_send()))).fetchall()
         ok_to_see = self.pipe.viewable(self.user, [r[0] for r in rows])
         return [{"id": i, "sha": sha, "owner": str(o), "about": c.get("taken", ""), "towns": c.get("towns", []),
                  "allowed": ok, "trip": t} for i, sha, o, c, ok, t in rows if i in ok_to_see]
 
     def trips(self) -> list[dict]:
-        return [t for g in self.groups for t in self.pipe.trips(g.members, g.source)]
+        return sorted((t for g in self.groups for t in self.pipe.trips(g.members, g.source)), key=lambda t: t["first"], reverse=True)
 
     def progress(self) -> dict:
         self.pipe.recheck(self.user)
@@ -91,7 +91,7 @@ class Site:
         route = self.pipe.route(self.user)
         return {"version": VERSION, "user": str(self.user), "names": self.names, "groups": [
                     {"source": g.source, "members": [str(m) for m in g.members]} for g in self.groups],
-                "profile": {k: getattr(p, k) for k in ("hobbies", "own", "household", "apart", "relations", "route", "places", "done", "consent")},
+                "profile": {k: getattr(p, k) for k in ("hobbies", "own", "household", "apart", "relations", "periods", "route", "places", "done", "consent")},
                 "alerts": profile.alerts(p, s, self.pipe.cloud_allowed(self.user)), "consent_default": s.consent_mode.value,
                 "activities": taxonomy.activities(own), "facets": taxonomy.facets(own, for_provider=True),
                 "routes": {k: {"about": r.about, "models": r.models, "how": r.how, "usd": s.usd_per_set(k)} for k, r in s.routes.items()},
@@ -136,7 +136,7 @@ class Site:
     def post(self, path: str, body: dict) -> dict:
         if path == "profile":
             now = profile.load(self.pipe.conn, self.user)
-            p = profile.clean({"apart": now.apart, "relations": now.relations} | body, self.pipe.settings)
+            p = profile.clean({"apart": now.apart, "relations": now.relations, "periods": now.periods} | body, self.pipe.settings)
             profile.save(self.pipe.conn, self.user, p)
             return self.state()
         if path == "look":

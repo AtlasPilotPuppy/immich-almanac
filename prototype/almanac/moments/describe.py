@@ -42,7 +42,11 @@ def short(key, own=None):
     return SHORT.get(key) or taxonomy.names(own).get(key, key).split(":")[0].split(" or ")[0].split(",")[0]
 
 
-def facts(stops, activities=(), people=(), home=()):
+CITIES = {"Delhi", "Berlin", "Hamburg", "Vienna", "Singapore", "Hong Kong", "Macau", "Beijing", "Shanghai", "Tokyo", "Seoul", "Chandigarh",
+          "Mexico City", "Buenos Aires F.D.", "Bogota D.C.", "Brussels Capital", "Greater London", "Washington, D.C.", "Dubai"}  # regions that are one city
+
+
+def facts(stops, activities=(), people=(), home=(), kind="trip", land=None):
     """stops: [(day, photos, city, state, country, [places], middle)], one per outing with a location.
 
     activities: [{ids}] seen in the photos, one set per moment that was looked at.
@@ -52,7 +56,7 @@ def facts(stops, activities=(), people=(), home=()):
     seen, regions, towns, countries = defaultdict(set), defaultdict(set), defaultdict(set), defaultdict(set)
     kinds, weight = {}, Counter()
     for day, photos, city, state, country, places, *_ in stops:
-        for group, name in ((towns, city), (regions, state), (countries, country)):
+        for group, name in ((towns, state if state in CITIES else city), (regions, state), (countries, country)):
             if name:
                 group[name].add(day)
         strips = sorted((p for p in places if p["kind"] in RUNWAYS), key=lambda p: p["km"])
@@ -65,7 +69,7 @@ def facts(stops, activities=(), people=(), home=()):
     share = lambda group: sorted(((len(v) / len(days), k) for k, v in group.items()), reverse=True)
     strips = [n for n in seen if kinds[n] in RUNWAYS]
     sights = sorted((n for n in seen if kinds[n] not in MINOR | RUNWAYS and kinds[n] not in AREAS), key=lambda n: -weight[n])
-    return {"days": len(days), "countries": share(countries), "regions": share(regions), "towns": share(towns),
+    return {"days": len(days), "countries": share(countries), "kind": kind, "land": land, "regions": share(regions), "towns": share(towns),
             "route": route(stops, home), "home": list(home),
             "areas": [(s, n) for s, n in share(seen) if kinds[n] in AREAS],
             "strips": strips, "sights": sights[:6], "kinds": kinds, "people": list(people),
@@ -96,6 +100,8 @@ def seen_in(f, test):
 def title(f):
     """The smallest area that still covers the trip, or its route; who it was with, when it was a visit."""
     places, way = [n for s, n in f["areas"] if s >= 0.3][:2], None
+    if f["kind"] == "journey" and f["countries"] and f["countries"][0][0] >= 0.7 and f["countries"][0][1] != f["land"]:
+        return f["countries"][0][1]  # its chapters say where in the country
     if not places and f["towns"] and f["towns"][0][0] >= 0.6:
         places = [f["towns"][0][1]]
     if not places:
@@ -122,6 +128,8 @@ def title(f):
 
 def when(first, last):
     a, b = (date(1970, 1, 1) + timedelta(days=int(d)) for d in (first, last))
+    if a == b:
+        return f"{a.day} {a:%b %Y}"
     if a.year != b.year:
         return f"{a.day} {a:%b %Y} to {b.day} {b:%b %Y}"
     return f"{a.day} {a:%b} to {b.day} {b:%b %Y}" if a.month != b.month else f"{a.day}-{b.day} {b:%b %Y}"

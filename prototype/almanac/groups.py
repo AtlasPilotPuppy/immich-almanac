@@ -3,6 +3,7 @@
 One rule: a group's pool holds only photos that every member can already see in Immich. An album made from the pool
 and shared with the group therefore shows nobody anything new.
 - partners who share both ways, each showing the other in their timeline, are one library;
+- a trip belongs to those who were on it: what one of them did alone is in a group of their own (`trips.there`);
 - one-way sharing is not merged: the other person would learn things they were not shown;
 - the photos of an album count for exactly that album's members. Albums of the same people are one pool.
 """
@@ -44,6 +45,10 @@ def find(users, partners, albums, share_partners=True, share_albums=True) -> lis
     for members in cliques(users, partners if share_partners else []):
         seen = tuple(a for a, _, who, _ in albums if set(members) <= set(who)) if share_albums else ()
         out.append(Group("partners" if len(members) > 1 else "own", members, members, seen))
+        for one in members if len(members) > 1 and not any(g.source == "own" and g.members == (members[0],) for g in out) else ():
+            if not any(g.source == "own" and g.members == (one,) for g in out):  # trips they took without the others
+                mine = tuple(a for a, _, who, _ in albums if one in who) if share_albums else ()
+                out.append(Group("own", (one,), (one,), mine))
     if share_albums:
         by_members: dict[tuple, list] = {}
         for album, _, who, contributors in albums:
