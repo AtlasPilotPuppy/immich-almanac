@@ -379,19 +379,22 @@ class Composer:
 
     def _save(self, root, rows, sheets, level) -> None:
         with self.conn.transaction():
-            was = {r[0]: r[1:] for r in self.conn.execute("SELECT id, card, sha FROM almanac.caption WHERE trip_id=%s", (root,))}
+            was = {r[0]: r[1:] for r in self.conn.execute("SELECT id, card, sha, sheets FROM almanac.caption WHERE trip_id=%s", (root,))}
             gone = [i for i in was if i not in {r["id"] for r in rows}]
             self.conn.execute("DELETE FROM almanac.caption WHERE id = ANY(%s)", (gone,))
             for r in rows:
                 if r["kind"] != "album" and not r["sha"]:
                     continue
-                card = r["card"]
-                if r["id"] in was and was[r["id"]] != (card, r["sha"]):
+                card, basis = r["card"], {m: sheets[m] for m in sorted(r["basis"])}
+                # A text stays only while its card, its picture and every set it was written from are the same. The sheets of an album
+                # are those of all it builds on, so what was written from a text that goes is gone too.
+                old_card, old_sha, old_sheets = was.get(r["id"], (card, r["sha"], {}))
+                if (old_card, old_sha) != (card, r["sha"]) or any(basis.get(m) != sha for m, sha in old_sheets.items()):
                     self.conn.execute("DELETE FROM almanac.caption_text WHERE caption_id=%s", (r["id"],))
                 self.conn.execute("INSERT INTO almanac.caption (id, trip_id, part_id, kind, position, moments, photos, owners, builds_on, card, people, sha, sheets, level, names, signs) "
                                   "VALUES (%s,%s,%s,%s,%s,%s,%s::uuid[],%s::uuid[],%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (id) DO UPDATE SET part_id=excluded.part_id, position=excluded.position, "
                                   "moments=excluded.moments, photos=excluded.photos, owners=excluded.owners, builds_on=excluded.builds_on, card=excluded.card, people=excluded.people, sha=excluded.sha, sheets=excluded.sheets, level=excluded.level, names=excluded.names, signs=excluded.signs, stopped=NULL",
-                                  (r["id"], root, r["part"], r["kind"], r["position"], r["moments"], r["photos"], r["owners"], r["on"], Jsonb(card), Jsonb(r["names"]), r["sha"], Jsonb({m: sheets[m] for m in sorted(r["basis"])}), level, self.names, self.signs))
+                                  (r["id"], root, r["part"], r["kind"], r["position"], r["moments"], r["photos"], r["owners"], r["on"], Jsonb(card), Jsonb(r["names"]), r["sha"], Jsonb(basis), level, self.names, self.signs))
 
     def ask(self, root: str, voice: str, prompt: str, sample: dict[str, int] | None = None) -> int:
         """Queue the writing in one voice. sample: how many of each kind, spread over the trip; then albums are built on what is written already."""

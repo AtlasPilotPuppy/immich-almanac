@@ -316,6 +316,26 @@ def test_words_about_a_photo_that_was_taken_out_are_not_used_again(world):
     assert "purple kite" not in str(world.conn.execute("SELECT card FROM almanac.caption WHERE trip_id=%s", (tid,)).fetchall())
 
 
+def test_a_text_goes_with_the_set_it_was_written_from_even_if_its_card_stays_the_same(world):
+    tid, writer = written(world), Writer()
+    run(world, writer)
+    made = compose.Composer(world.pipe)
+    made.compose(tid)
+    made.ask(tid, "plain", "")
+    run(world, writer)
+    texts = lambda: {r[0] for r in world.conn.execute("SELECT caption_id FROM almanac.caption_text")}
+    cards = lambda: dict(world.conn.execute("SELECT id, card FROM almanac.caption").fetchall())
+    before, had = cards(), texts()
+    made.compose(tid)
+    assert had and texts() == had                                                    # nothing changed, nothing is written again
+    mid = world.conn.execute("SELECT moments[1] FROM almanac.caption WHERE kind='occasion' ORDER BY position LIMIT 1").fetchone()[0]
+    resting = {r[0] for r in world.conn.execute("SELECT id FROM almanac.caption WHERE sheets ? %s", (mid,))}
+    assert {r[0] for r in world.conn.execute("SELECT kind FROM almanac.caption WHERE id = ANY(%s)", (list(resting),))} == {"occasion", "photo", "album"}
+    world.pipe._void([mid])
+    made.compose(tid)
+    assert cards() == before and texts() == had - resting
+
+
 def test_medical_care_is_held_back_and_never_written_about(world):
     tid, writer = written(world), Writer()
     run(world, writer)
