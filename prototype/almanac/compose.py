@@ -93,7 +93,7 @@ class Composer:
             raise ValueError("captions are written for whole trips of a person or of partners")
         members, source, facts = row
         private = source == "own"  # whoever they share with now or later may read these texts
-        parts = c.execute("SELECT id, kind, first_day, last_day, facts, title, typed, typed_by FROM almanac.trip WHERE id=%s OR parent=%s ORDER BY first_day, last_day DESC", (root, root)).fetchall()
+        parts = c.execute("SELECT id, kind, first_day, last_day, facts, title, typed FROM almanac.trip WHERE id=%s OR parent=%s ORDER BY first_day, last_day DESC", (root, root)).fetchall()
         in_part = defaultdict(set)
         for tid, m in c.execute("SELECT trip_id, moment_id FROM almanac.trip_moment WHERE trip_id = ANY(%s)", ([p[0] for p in parts],)):
             in_part[tid].add(m)
@@ -179,15 +179,16 @@ class Composer:
             card = self._photo_card(base["card"], a, on, texts, shots, who, level)
             rows.append({**base, "id": pid, "kind": "photo", "photos": [a], "on": [cid], "card": card, "sha": self._draw(pid, [a], one=True)})  # it rests on all its occasion does
         occ = [r for r in rows if r["kind"] == "occasion"]
-        for k, (tid, kind, first, last, saved, title, typed, typed_by) in enumerate(parts):
+        for k, (tid, kind, first, last, saved, title, typed) in enumerate(parts):
             inside = [r for r in occ if set(r["moments"]) & in_part[tid]]
             if not inside:
                 continue
-            wrote = {typed_by} if typed_by else set(members)
-            tell = typed and not private and wrote <= set(agreed)  # what somebody typed about a trip of their own stays theirs
+            # What somebody typed about a trip of their own stays theirs. Any of the others may have written a title, or a part of it: typed_by
+            # only knows who saved it last. So it is sent with everybody's yes.
+            tell = typed and not private and set(members) <= set(agreed)
             card = self._album_card(kind, first, last, saved, inside, who, title if tell else None, sets, in_part[tid], own, tid == root and len(parts) > 1)
             rows.append({"basis": {m for r in inside for m in r["basis"]}, "id": self._id(root, "album", [tid]), "part": tid, "kind": "album", "position": k, "photos": [], "card": card, "sha": None, "names": names,
-                         "moments": sorted({m for r in inside for m in r["moments"]}), "owners": sorted({o for r in inside for o in r["owners"]} | (wrote if tell else set())), "on": [r["id"] for r in inside]})
+                         "moments": sorted({m for r in inside for m in r["moments"]}), "owners": sorted({o for r in inside for o in r["owners"]} | (set(members) if tell else set())), "on": [r["id"] for r in inside]})
         self._save(root, rows, {m: sha for _, _, old, _ in back.values() for m, sha in old.items()} | {s["id"]: s["sha"] for s in sets}, level)
         return dict(Counter(r["kind"] for r in rows))
 

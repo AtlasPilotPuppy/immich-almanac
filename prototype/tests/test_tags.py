@@ -201,13 +201,13 @@ def test_typed_words_are_sent_only_while_their_author_agrees(world):  # noqa: F8
     agree = lambda yes: profile.save(conn, other, profile.Profile(consent=yes, own=own))
     agree(True)
     tags.correct(world.pipe, mid, {"activity": ["own_x/meet"]})
-    conn.execute("UPDATE almanac.trip SET title='Grandest outing', typed=true, typed_by=%s WHERE id=%s", (other, tid))
+    conn.execute("UPDATE almanac.trip SET title='Grandest outing', typed=true, typed_by=%s WHERE id=%s", (owner, tid))  # saved last by one, but the other may have written it
     made = compose.Composer(world.pipe)
     rows = lambda: conn.execute("SELECT card::text, owners, moments, kind FROM almanac.caption WHERE trip_id=%s", (tid,)).fetchall()
     made.compose(tid)
     told = [r for r in rows() if "secret meeting" in r[0]]
     assert told and all(other in r[1] for r in told)  # their yes is needed for the text as well
-    assert any("Grandest outing" in r[0] and other in r[1] for r in rows() if r[3] == "album")
+    assert any("Grandest outing" in r[0] and {owner, other} <= set(r[1]) for r in rows() if r[3] == "album")
     # Taken back after the card was laid out: it is not sent. Laid out again, it does not hold the words.
     agree(False)
     made.ask(tid, *TRAVEL)
