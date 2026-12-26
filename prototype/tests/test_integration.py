@@ -14,9 +14,9 @@ from almanac.source.db import ImmichDB, UnsupportedImmichVersion
 
 def test_migrations_apply_once_and_roll_back(conn):
     assert store.migrate(conn) == []
-    assert store.rollback(conn) == "0001_init"
+    assert store.rollback(conn) == "0002_pipeline" and store.rollback(conn) == "0001_init"
     assert conn.execute("select to_regclass('almanac.job')").fetchone()[0] is None
-    assert store.migrate(conn) == ["0001_init"]
+    assert store.migrate(conn) == ["0001_init", "0002_pipeline"]
 
 
 def test_source_reads_in_pages_and_is_read_only(dsn, conn, make):
@@ -125,7 +125,7 @@ def test_cross_user_and_malformed_changes_are_refused(dsn, conn, make):
 def test_refusal_holds_when_ids_arrive_as_strings(conn):
     owner, provider = uuid.uuid4(), FakeProvider()
     _consent(conn, owner, False)
-    gw = Gateway(Settings(budget_usd=1.0, consent_mode=ConsentMode.OPT_OUT), conn, provider)
+    gw = Gateway(Settings(budget_usd=1.0, consent_mode=ConsentMode.OPT_OUT), conn, {"fireworks": provider})
     with pytest.raises(ConsentDenied):
         gw.run(MODEL, REQ, [str(owner)])
     assert provider.calls == 0
@@ -156,11 +156,11 @@ REQ = Request("t1", "p", {"type": "object", "required": ["ok"]}, images=(b"img",
 
 
 def _gateway(conn, provider, budget=1.0):
-    return Gateway(Settings(budget_usd=budget), conn, provider)
+    return Gateway(Settings(budget_usd=budget), conn, {"fireworks": provider})
 
 
 def _consent(conn, owner, value):
-    conn.execute("insert into almanac.user_setting values (%s,%s) on conflict (owner_id) "
+    conn.execute("insert into almanac.user_setting (owner_id, cloud_consent) values (%s,%s) on conflict (owner_id) "
                  "do update set cloud_consent=excluded.cloud_consent", (owner, value))
 
 

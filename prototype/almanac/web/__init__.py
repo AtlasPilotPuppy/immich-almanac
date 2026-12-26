@@ -1,0 +1,188 @@
+"""A local page for one person: library check, setup, quick look before anything is sent, and trips to approve.
+
+The JSON here is what the later web app will speak. This process holds no provider or Immich keys: it only writes
+decisions to the almanac schema, and almanac.worker acts on them.
+"""
+from __future__ import annotations
+
+import json
+import re
+import secrets
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from uuid import UUID
+
+import psycopg
+
+from almanac import profile, taxonomy
+from almanac.jobs import Queue
+from almanac.ledger import Ledger
+from almanac.pipeline import Pipeline
+from almanac.source.paths import map_path
+
+PAGE = Path(__file__).with_name("page.html")
+VERSION = 1
+
+
+class Site:
+    """What one person may see and do. Every answer is limited to the groups they belong to."""
+
+    def __init__(self, pipe: Pipeline, user: UUID):
+        self.pipe, self.user, self.lock = pipe, user, threading.RLock()
+        self.names = {str(k): v for k, v in pipe.db.user_names().items()}
+        self._groups, self._read = [], 0.0
+        self.health_file = pipe.settings.data_dir / f"health-{user}.json"
+
+    @property
+    def groups(self):
+        """Read again every half minute: sharing in Immich can end while the page is open."""
+        if time.monotonic() - self._read > 30 or not self._groups:
+            self._groups, self._read = self.pipe.groups_of(self.user), time.monotonic()
+        return self._groups
+
+    def health(self, again=False) -> dict | None:
+        if again:
+            data = self.pipe.health(self.user)
+            data["known"] = [{"person": p, "name": n, "photos": c} for p, n, c, _ in self.pipe.db.people(self.user) if n][:60]
+            self.health_file.touch(mode=0o600)
+            self.health_file.write_text(json.dumps(data))
+        return json.loads(self.health_file.read_text()) if self.health_file.exists() else None
+
+    def may_send(self) -> set[UUID]:
+        """People in the same groups who agreed to cloud detection. Their photos are already visible to this person."""
+        members = {m for g in self.groups if g.source != "album" for m in g.members}
+        return {m for m in members if self.pipe.cloud_allowed(m)}
+
+    def sets(self) -> list[dict]:
+        rows = self.pipe.conn.execute("""
+            SELECT m.id, m.sheet_sha, m.owner_id, m.context, m.upload = 'allowed' AND m.allowed_sha = m.sheet_sha
+                     AND m.id IN (SELECT payload->>'moment' FROM almanac.job WHERE kind='detect' AND state IN ('queued','running')), min(x.trip_id)
+            FROM almanac.moment m LEFT JOIN almanac.trip_moment x ON x.moment_id = m.id
+            WHERE m.sheet_sha IS NOT NULL AND m.upload <> 'refused' AND m.owner_id = ANY(%s)
+              AND NOT EXISTS (SELECT 1 FROM almanac.answer a WHERE a.moment_id = m.id)
+            GROUP BY m.id ORDER BY m.starts_at DESC""", (sorted(self.may_send()),)).fetchall()
+        return [{"id": i, "sha": sha, "owner": str(o), "about": c.get("taken", ""), "towns": c.get("towns", []),
+                 "allowed": ok, "trip": t} for i, sha, o, c, ok, t in rows]
+
+    def trips(self) -> list[dict]:
+        return [t for g in self.groups for t in self.pipe.trips(g.members, g.source)]
+
+    def progress(self) -> dict:
+        self.pipe.recheck(self.user)
+        s, queue = self.pipe.settings, Queue(self.pipe.conn)
+        problem = self.pipe.conn.execute("SELECT last_error FROM almanac.job WHERE state IN ('queued','dead') AND last_error IS NOT NULL "
+                                         "ORDER BY id DESC LIMIT 1").fetchone()
+        return {"detect": queue.counts("detect"), "publish": queue.counts("publish"), "budget": s.budget_usd,
+                "spent": round(Ledger(self.pipe.conn).spent(), 4), "problem": problem[0] if problem else None}
+
+    def state(self) -> dict:
+        s, p = self.pipe.settings, profile.load(self.pipe.conn, self.user)
+        own = self.pipe.own([self.user])[0]
+        route = self.pipe.route(self.user)
+        return {"version": VERSION, "user": str(self.user), "names": self.names, "groups": [
+                    {"source": g.source, "members": [str(m) for m in g.members]} for g in self.groups],
+                "profile": {k: getattr(p, k) for k in ("hobbies", "own", "household", "route", "places", "done", "consent")},
+                "alerts": profile.alerts(p, s, self.pipe.cloud_allowed(self.user)), "consent_default": s.consent_mode.value,
+                "activities": taxonomy.activities(own), "facets": taxonomy.facets(own, for_provider=True),
+                "routes": {k: {"about": r.about, "models": r.models, "how": r.how, "usd": s.usd_per_set(k)} for k, r in s.routes.items()},
+                "providers": sorted({s.models[m].provider for m in s.routes[route].models}) if route else [],
+                "route": route, "places": p.places or s.places_level, "health": self.health(), "sets": self.sets(),
+                "trips": self.trips(), "progress": self.progress()}
+
+    def picture(self, name: str) -> bytes | None:
+        """A contact sheet of this person's groups, or the face of someone in their own library."""
+        kind, _, key = name.removesuffix(".jpg").partition("/")
+        if kind == "people":
+            h = self.health() or {"people": {"name_next": []}}
+            path = next((x["picture"] for x in h["people"]["name_next"] if x["person"] == key), None)
+            path = path and map_path(path, self.pipe.settings.path_map)
+            return Path(path).read_bytes() if path and Path(path).is_file() else None
+        if kind != "sheets" or not re.fullmatch(r"(trip-)?[0-9a-f]{16}", key):
+            return None
+        c = self.pipe.conn
+        if key.startswith("trip-"):
+            row = c.execute("SELECT members FROM almanac.trip WHERE id=%s", (key[5:],)).fetchone()
+            ok = bool(row) and any(g.members == tuple(sorted(row[0])) for g in self.groups) and not self.pipe.unseen(key[5:], [self.user])
+        else:
+            row = c.execute("SELECT owner_id FROM almanac.moment WHERE id=%s", (key,)).fetchone()
+            ids = [r[0] for r in c.execute("SELECT asset_id FROM almanac.moment_asset WHERE moment_id=%s AND left_out IS NULL", (key,))]
+            ok = bool(row) and row[0] in self.may_send() and set(ids) <= self.pipe.db.visible_to(self.user, ids)
+        path = self.pipe.sheets / f"{key}.jpg"
+        return path.read_bytes() if ok and path.is_file() else None
+
+    def post(self, path: str, body: dict) -> dict:
+        if path == "profile":
+            p = profile.clean(body, self.pipe.settings)
+            profile.save(self.pipe.conn, self.user, p)
+            return self.state()
+        if path == "look":
+            allow, refuse = dict(body["allow"]), list(body["refuse"])
+            if not all(isinstance(x, str) for x in [*allow, *allow.values(), *refuse]):
+                raise ValueError("ids are text")
+            return {"queued": self.pipe.look(self.may_send(), allow, refuse), **self.progress()}
+        if path == "trip":
+            for g in self.groups:
+                if self.pipe.decide(str(body["id"]), g.members, body["action"], body.get("title"), body.get("description")):
+                    return {"trip": self.pipe.trip(str(body["id"]))}
+            raise ValueError("not an open proposal of yours")
+        if path == "health":
+            return self.health(again=True)
+        raise KeyError(path)
+
+
+def serve(pipe: Pipeline, user: UUID, port: int = 8766, ready=print) -> None:
+    site, token = Site(pipe, user), secrets.token_urlsafe(16)
+    if site.health() is None:
+        site.health(again=True)
+
+    class Handler(BaseHTTPRequestHandler):
+        def reply(self, code, kind="text/plain", data=b""):
+            self.send_response(code)
+            for k, v in (("Content-Type", kind), ("Content-Length", str(len(data))), ("Cache-Control", "no-store"),
+                         ("Referrer-Policy", "no-referrer"), ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY")):
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def inside(self):
+            got = self.path.split("?")[0].removeprefix("/").split("/", 1)
+            ok = len(got) == 2 and secrets.compare_digest(got[0].encode(), token.encode())
+            return got[1] if ok else None
+
+        def answer(self, make):
+            try:
+                with site.lock:
+                    self.reply(200, "application/json", json.dumps(make()).encode())
+            except (ValueError, KeyError, TypeError, AttributeError) as e:
+                self.reply(400, data=str(e).encode())
+            except psycopg.Error:
+                self.reply(503, data=b"The database did not answer. Please try again.")
+
+        def do_GET(self):
+            path = self.inside()
+            if path == "":
+                self.reply(200, "text/html; charset=utf-8", PAGE.read_bytes())
+            elif path in ("state", "progress", "trips"):
+                self.answer(getattr(site, path))
+            elif path and path.endswith(".jpg"):
+                with site.lock:
+                    data = site.picture(path)
+                self.reply(200, "image/jpeg", data) if data else self.reply(404)
+            else:
+                self.reply(404)
+
+        def do_POST(self):
+            size, path = int(self.headers.get("Content-Length") or 0), self.inside()
+            if path not in ("profile", "look", "trip", "health") or not 0 < size < 400_000:
+                return self.reply(404)
+            body = self.rfile.read(size)
+            self.answer(lambda: site.post(path, json.loads(body)))
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    ready(f"http://127.0.0.1:{port}/{token}/", flush=True)
+    server.serve_forever()

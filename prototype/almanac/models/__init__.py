@@ -4,13 +4,15 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
+from collections.abc import Mapping
 from typing import Protocol
 from uuid import UUID
 
 import jsonschema
 import psycopg
 
-from almanac.config import Settings, cloud_allowed
+from almanac.config import ModelSpec, Settings, cloud_allowed
+from almanac.jobs import NotReady
 from almanac.ledger import Ledger
 
 
@@ -27,17 +29,6 @@ class RequestRejected(RuntimeError):
 
 
 @dataclass(frozen=True)
-class ModelSpec:
-    id: str
-    usd_per_mtok_in: float
-    usd_per_mtok_out: float
-    tokens_per_image: int  # upper estimate, for budget reservation
-
-    def cost(self, input_tokens: int, output_tokens: int) -> float:
-        return (input_tokens * self.usd_per_mtok_in + output_tokens * self.usd_per_mtok_out) / 1e6
-
-
-@dataclass(frozen=True)
 class Request:
     tier: str
     prompt: str
@@ -51,6 +42,7 @@ class Reply:
     text: str
     input_tokens: int
     output_tokens: int
+    cost: float | None = None  # what the provider says it charged, if it does
 
 
 class Provider(Protocol):
@@ -59,7 +51,7 @@ class Provider(Protocol):
 
 def cache_key(model: ModelSpec, r: Request) -> str:
     h = hashlib.sha256()
-    for part in (model.id, r.tier, r.prompt, json.dumps(r.schema, sort_keys=True), str(r.max_tokens)):
+    for part in (model.provider, model.id, json.dumps(model.extra, sort_keys=True), r.tier, r.prompt, json.dumps(r.schema, sort_keys=True), str(r.max_tokens)):
         h.update(hashlib.sha256(part.encode()).digest())
     for image in r.images:
         h.update(hashlib.sha256(image).digest())
@@ -67,8 +59,8 @@ def cache_key(model: ModelSpec, r: Request) -> str:
 
 
 class Gateway:
-    def __init__(self, settings: Settings, conn: psycopg.Connection, provider: Provider):
-        self.settings, self.conn, self.provider = settings, conn, provider
+    def __init__(self, settings: Settings, conn: psycopg.Connection, providers: Mapping[str, Provider]):
+        self.settings, self.conn, self.providers = settings, conn, providers
         self.ledger = Ledger(conn)
 
     def _require_consent(self, owner_ids: list[UUID]) -> None:
@@ -88,20 +80,23 @@ class Gateway:
         key = cache_key(model, request)
         if (hit := self.ledger.cached(key)) is not None:
             return hit
+        if model.provider not in self.providers:
+            raise NotReady(f"no key for {model.provider}")
         # ~3 characters per token over-counts English, which is the safe direction.
         estimate_in = (len(request.prompt) + 2 * len(json.dumps(request.schema))) // 3 \
             + model.tokens_per_image * len(request.images)
         call = self.ledger.reserve(self.settings.budget_usd, model.cost(estimate_in, request.max_tokens),
                                    cache_key=key, tier=request.tier, model=model.id, owner_ids=owner_ids)
         try:
-            reply = self.provider.complete(model, request)
+            reply = self.providers[model.provider].complete(model, request)
         except RequestRejected:
             self.ledger.settle(call, "failed", cost=0)
             raise
         except BaseException:
             self.ledger.settle(call, "unknown")  # may have been billed: keep the reservation
             raise
-        usage = {"cost": model.cost(reply.input_tokens, reply.output_tokens),
+        billed = model.cost(reply.input_tokens, reply.output_tokens) if reply.cost is None else reply.cost
+        usage = {"cost": billed,
                  "input_tokens": reply.input_tokens, "output_tokens": reply.output_tokens}
         try:
             data = json.loads(reply.text)

@@ -1,7 +1,83 @@
 consent_mode = "opt_in"      # or "opt_out"
 date_floor = 2022-01-01
-budget_usd = 50.0
+budget_usd = 50.0            # for all model calls together, ever
 immich_url = "http://immich-server:2283"
+ml_url = "http://immich-machine-learning:3003"  # local; needed to look for private photos
+data_dir = "data"            # contact sheets; relative to this file
+places_dir = "places"        # open map data: python -m almanac.places places
+places_level = "kind"        # what models may know about places: off, kind, name, coordinates. Users can change theirs
+look_first = true            # a person looks at every contact sheet before it is sent
+share_partners = true        # partners who share both ways are one library
+share_albums = true          # photos in an album that everyone in the group is in count too
+default_route = "thorough"   # users can pick another
 
 [path_map]
 "/usr/src/app/upload" = "/immich"
+
+# Any service that speaks the OpenAI chat format works, including routers such as LiteLLM or OpenRouter.
+# Keys come from the environment; key_env is the variable's name.
+[providers.fireworks]
+url = "https://api.fireworks.ai/inference/v1/chat/completions"
+key_env = "FIREWORKS_API_KEY"
+extra = { temperature = 0, context_length_exceeded_behavior = "error" }
+
+[providers.openai]
+url = "https://api.openai.com/v1/chat/completions"
+key_env = "OPENAI_API_KEY"
+max_tokens_field = "max_completion_tokens"
+
+# Prices are USD per million tokens, checked 2026-12-25. typical_tokens: in and out for one contact sheet.
+[models.glm-flash]
+provider = "fireworks"
+id = "accounts/fireworks/models/glm-5p3-flash"
+usd_per_mtok_in = 0.15
+usd_per_mtok_out = 0.5
+tokens_per_image = 1500
+typical_tokens = [5500, 70]
+extra = { reasoning_effort = "low" }
+
+[models.hy4-flash]
+provider = "fireworks"
+id = "accounts/fireworks/models/hy4-flash"
+usd_per_mtok_in = 0.07
+usd_per_mtok_out = 0.281
+tokens_per_image = 1500
+typical_tokens = [5500, 50]
+extra = { reasoning_effort = "none" }
+
+[models.luna]
+provider = "openai"
+id = "gpt-6-luna"
+usd_per_mtok_in = 0.10
+usd_per_mtok_out = 0.5
+tokens_per_image = 2500
+typical_tokens = [6500, 135]
+extra = { reasoning_effort = "low" }
+
+# A router picks the model itself: give it the highest price it may charge, so the budget holds.
+# [providers.router]
+# url = "https://router.example/v1/chat/completions"
+# key_env = "ROUTER_API_KEY"
+# [models.auto]
+# provider = "router"
+# id = "auto"
+# usd_per_mtok_in = 2.0
+# usd_per_mtok_out = 10.0
+# tokens_per_image = 2500
+
+[routes.thorough]
+models = ["glm-flash", "luna", "hy4-flash"]
+how = "vote"
+about = "Three small models. The most dependable choice."
+[routes.balanced]
+models = ["hy4-flash", "glm-flash"]
+how = "cascade"
+about = "One model, and a second opinion where the first was unsure."
+[routes.cheapest]
+models = ["hy4-flash"]
+how = "first"
+about = "One small model."
+
+# Whose Immich API key makes the albums: user id = environment variable. Permissions:
+# server.about, user.read, album.create, album.read, album.delete, albumAsset.create, albumUser.create, asset.read, asset.share, activity.statistics
+[immich_keys]

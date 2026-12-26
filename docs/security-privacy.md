@@ -6,7 +6,12 @@ per user. The gateway checks every owner whose data a request carries, before th
 withdrawing applies at once. One refusal blocks a shared contact sheet.
 
 ## What may leave the server
-Previews or smaller, and the context block. Never originals, emails, or face embeddings.
+Previews or smaller, and the context block: date, place at the level the user chose, local tags, and the names
+of activities they added. Never originals, emails, people's names, or face embeddings.
+
+By default a person first looks at each contact sheet. Their go-ahead is tied to the hash of that exact file, and the
+worker checks the hash, the consent and the budget again just before sending. A set held back stays back: the refusal is
+kept per photo, so it survives a rebuild. If a moment's photos change, it needs a new look.
 
 ## Local sensitivity gate
 Before any upload, a local check holds back likely nude, bathing, or medical images and documents
@@ -16,8 +21,8 @@ say so to users. Providers may flag innocent family photos of children and retai
 even under zero data retention.
 
 ## Family sharing
-Adding one user's photos to an album another can see discloses them. Cross-user event albums are
-therefore off unless the instance enables them, and each contributor can opt out.
+Adding one user's photos to an album another can see discloses them. A pool therefore holds only photos every
+member already sees in Immich ([decision 0005](decisions/0005-shared-pools.md)), checked again at approval.
 
 ## Sensitive events
 Births, accidents, illness, bereavement: stored as sensitive, shown only to the owner, never put
@@ -26,7 +31,14 @@ in shared albums or titles automatically.
 ## Secrets and roles
 Keys come from the environment (a secrets manager), never from config files or the repo.
 `almanac_ro` cannot read password hashes or write. `almanac_app` cannot touch `public`.
-The SQL writer, when built, gets its own role limited to the columns it changes.
+The SQL writer, when built, gets its own role limited to the columns it changes. An Immich API key needs only the
+permissions listed in `deploy/almanac.example.toml`; never `asset.delete`.
+
+Provider and Immich keys live only in the worker's container. It cannot read Immich's tables or photos, so a
+stolen worker sees the contact sheets, and whatever its Immich key allows.
+
+The web page listens on 127.0.0.1 with a random address per start. It is for one person on a trusted machine: serving
+several people needs real logins, planned with the Node UI.
 
 ## Untrusted content
 OCR text, filenames and descriptions are data. Model output is validated against a schema, and

@@ -1,7 +1,17 @@
 # Data model (`almanac` schema)
 
-Implemented in `contracts/migrations/0001_init`: `user_setting`, `job`, `run`, `change`,
-`model_call`.
+Implemented in `contracts/migrations`:
+
+| Migration | Tables |
+|---|---|
+| `0001_init` | `user_setting`, `job`, `run`, `change`, `model_call` |
+| `0002_pipeline` | `user_setting.profile`, `moment`, `moment_asset`, `refused_asset`, `answer`, `trip`, `trip_asset`, `trip_moment` |
+
+`moment` belongs to one owner, `trip` to a group (`members`). `answer` holds one row per moment and model, and
+`person` for a correction, which always wins. Ids are hashes of the owner or group and the first photo, so a
+rebuild keeps them; a trip a person renamed or decided keeps its id even when earlier photos arrive.
+
+Planned:
 
 Each stage adds its tables in its own migration. No foreign keys into `public`.
 
@@ -10,9 +20,7 @@ Each stage adds its tables in its own migration. No foreign keys into `public`.
 | `asset_feature` | asset_id | owner_id, source checksum, PDQ hash and quality, blur, exposure, flags (screenshot, document, scan, sensitive), aesthetic score, model versions | quality |
 | `hash_band` | (band, value, asset_id) | banded PDQ lookup | similarity |
 | `group_stack` / `group_stack_asset` | id | owner_id, kind, primary, score, published Immich stack id | similarity |
-| `moment` / `moment_asset` | id (stable hash of owner and first asset) | start, end, centroid, place, significance, title | moments |
-| `event` / `event_moment` | id | family-wide grouping of moments from several owners | moments |
-| `trip` / `trip_moment` | id | dates, places, distance from home | moments |
+| `event` / `event_moment` | id | multi-day events near home, across a group | moments |
 | `home_location` | (owner_id, from_date) | inferred home cell | moments |
 | `inferred_location` | asset_id | lat, lon, source asset, confidence. EXIF is never changed | moments |
 | `score` | (asset_id, kind) | value, producer, run_id | ratings |

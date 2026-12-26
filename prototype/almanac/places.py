@@ -1,7 +1,6 @@
 """Optional knowledge layer: named public places around a moment, from downloaded open data.
 
-    python -m benchkit.places build     # download open data (whole world) and build the local index
-    python -m benchkit.places hints     # BENCH_DSN: places for each chosen moment -> hints.json
+    python -m almanac.places <folder>   # download open data (whole world) and build the local index
 
 Every lookup is local: no coordinates are sent to a map service. What a model sees is chosen per task with a
 level: "off", "kind" (small airfield), "name" (and its name) or "coordinates" (and where the photos were taken,
@@ -12,18 +11,14 @@ from __future__ import annotations
 
 import csv
 import json
-import os
 import re
 import sys
 import zipfile
-from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import numpy as np
 
-from benchkit import DATA
-
-FOLDER = DATA / "places"
 LEVELS = ("off", "kind", "name", "coordinates")
 NE = ("https://raw.githubusercontent.com/nvkelso/natural-earth-vector/"
       "ca96624a56bd078437bca8184e78163e5039ad19/geojson/ne_10m_{}.geojson")
@@ -47,7 +42,6 @@ GEONAMES = {"H.FLLS": ("waterfall", 1), "H.GYSR": ("geyser", 1), "H.SPNT": ("hot
 OUTLINES = {"National Park Service": ("national park area", 0), "Lake": ("lake", 1), "Reservoir": ("reservoir", 1),
             "Alkaline Lake": ("lake", 1), "Glaciated areas": ("glacier", 2), "Range/mtn": ("mountain range", 0),
             "Desert": ("desert", 0), "Island": ("island", 0)}
-MANY_DAYS = 21
 # Accident and crime sites are mapped as "ruins" or "monuments". They never belong in a family album.
 TRAGIC = re.compile(r"(?i)\b(flight \w*\d|air ?crash|crash(es)?|collision|disaster|derailment|massacre|murders?|killings?|"
                     r"shootings?|bombings?|attacks?|execution|genocide|concentration camp|extermination|suicide|"
@@ -111,7 +105,7 @@ def clean(name):
     return " ".join("".join(c for c in str(name or "") if c.isprintable()).split())[:60]
 
 
-def load(folder=FOLDER):
+def load(folder):
     points, outlines = [], []
     for r in csv.DictReader((folder / "airports.csv").open()):
         if r["type"] in AIRPORTS:
@@ -139,30 +133,30 @@ def load(folder=FOLDER):
     return Index(points, outlines)
 
 
-def build():
+def build(folder):
     import httpx
-    FOLDER.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
 
     def fetch(item):
         name, url = item
-        if not (FOLDER / name).exists() and not (name == "geonames.zip" and (FOLDER / "geonames.tsv").exists()):
-            part = FOLDER / f"{name}.part"
+        if not (folder / name).exists() and not (name == "geonames.zip" and (folder / "geonames.tsv").exists()):
+            part = folder / f"{name}.part"
             with httpx.stream("GET", url, follow_redirects=True, timeout=60) as r, part.open("wb") as f:
                 r.raise_for_status()
                 for chunk in r.iter_bytes():
                     f.write(chunk)
-            part.rename(FOLDER / name)
+            part.rename(folder / name)
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(fetch, SOURCES.items()))
-    if not (FOLDER / "geonames.tsv").exists():
-        with zipfile.ZipFile(FOLDER / "geonames.zip") as z, z.open("allCountries.txt") as f, \
-                (FOLDER / "geonames.part").open("w") as out:
+    if not (folder / "geonames.tsv").exists():
+        with zipfile.ZipFile(folder / "geonames.zip") as z, z.open("allCountries.txt") as f, \
+                (folder / "geonames.part").open("w") as out:
             for line in f:
                 c = line.decode().split("\t")
                 if f"{c[6]}.{c[7]}" in GEONAMES:
                     out.write(f"{c[1]}\t{c[4]}\t{c[5]}\t{c[6]}.{c[7]}\n")
-        (FOLDER / "geonames.part").rename(FOLDER / "geonames.tsv")
-        (FOLDER / "geonames.zip").unlink()
+        (folder / "geonames.part").rename(folder / "geonames.tsv")
+        (folder / "geonames.zip").unlink()
     index = load()
     print(len(index.points), "points,", len(index.outlines), "outlines")
 
@@ -184,36 +178,5 @@ def text(hint, level):
     return "".join("\n" + x for x in lines)
 
 
-def hints():
-    import psycopg
-
-    from benchkit.family import LOCAL, _write
-    from benchkit.tasks import FAMILY, SAMPLE
-    chosen = json.loads((LOCAL / f"{SAMPLE}-map.json").read_text())
-    with psycopg.connect(os.environ["BENCH_DSN"]) as conn:
-        rows = conn.execute("""
-            select a.id::text, a."ownerId"::text, a."localDateTime"::date, e.latitude, e.longitude
-            from asset a join asset_exif e on e."assetId" = a.id
-            where a.type = 'IMAGE' and a."deletedAt" is null and e.latitude is not null
-              and a."localDateTime" >= '2022-01-01'""").fetchall()
-    where, days = {}, defaultdict(set)
-    cell = lambda lat, lon: (round(lat / 0.005), round(lon / 0.005))
-    for i, owner, day, lat, lon in rows:
-        where[i] = (lat, lon)
-        days[cell(lat, lon)].add((day.year, day))
-    often = {c for c, seen in days.items() if max(sum(y == year for y, _ in seen) for year, _ in seen) >= MANY_DAYS}
-    index, out = load(), {}
-    for m, ids in chosen.items():
-        got = np.array([where[i] for i in ids if i in where])
-        if len(got):
-            lat, lon = np.median(got, 0)
-            a, b = cell(lat, lon)
-            private = any((a + i, b + j) in often for i in (-1, 0, 1) for j in (-1, 0, 1))
-            out[m] = {"places": index.near(lat, lon), "spot": None if private else [round(lat, 2), round(lon, 2)]}
-    _write(FAMILY / "hints.json", out)
-    print(f"{len(out)} of {len(chosen)} moments have a location, {sum(bool(h['places']) for h in out.values())} have a "
-          f"named place, {sum(h['spot'] is None for h in out.values())} are at an often-visited spot (coordinates withheld)")
-
-
 if __name__ == "__main__":
-    {"build": build, "hints": hints}[sys.argv[1]]()
+    build(Path(sys.argv[1]))

@@ -14,6 +14,41 @@ class ConsentMode(StrEnum):
     OPT_OUT = "opt_out"  # everything may, unless the user says no
 
 
+PLACE_LEVELS = ("off", "kind", "name", "coordinates")  # what a model may be told about a place
+
+
+@dataclass(frozen=True)
+class ModelSpec:
+    id: str
+    usd_per_mtok_in: float
+    usd_per_mtok_out: float
+    tokens_per_image: int  # upper estimate, for budget reservation
+    provider: str = "fireworks"
+    extra: dict = field(default_factory=dict)      # more request fields, such as reasoning_effort
+    typical_tokens: tuple[int, int] = (6000, 150)  # in and out for one detection, for the cost shown beforehand
+
+    def cost(self, input_tokens: int, output_tokens: int) -> float:
+        return (input_tokens * self.usd_per_mtok_in + output_tokens * self.usd_per_mtok_out) / 1e6
+
+
+@dataclass(frozen=True)
+class ProviderSpec:
+    """Any service that speaks the OpenAI chat format: a model host, or a router in front of several."""
+    url: str
+    key_env: str
+    extra: dict = field(default_factory=dict)
+    max_tokens_field: str = "max_tokens"
+
+
+@dataclass(frozen=True)
+class Route:
+    """How a task uses models. vote: ask all, trust what two agree on. cascade: ask the next only when the
+    last was unsure. first: ask the next only when the last failed."""
+    models: tuple[str, ...]
+    how: str = "vote"
+    about: str = ""
+
+
 @dataclass(frozen=True)
 class Settings:
     consent_mode: ConsentMode = ConsentMode.OPT_IN
@@ -22,16 +57,54 @@ class Settings:
     # container path prefix -> host path prefix
     path_map: dict[str, str] = field(default_factory=dict)
     immich_url: str | None = None
+    ml_url: str | None = None          # Immich's machine-learning service, for local text matching
+    data_dir: Path = Path("data")      # contact sheets, as a person sees them and a model gets them
+    places_dir: Path | None = None     # open map data, see almanac.places
+    places_level: str = "kind"         # default for users who chose nothing
+    look_first: bool = True            # a person looks at every set before it is sent
+    share_partners: bool = True        # partners who share both ways are one library
+    share_albums: bool = True          # photos in an album everyone in the group can see count too
+    providers: dict[str, ProviderSpec] = field(default_factory=dict)
+    models: dict[str, ModelSpec] = field(default_factory=dict)
+    routes: dict[str, Route] = field(default_factory=dict)
+    default_route: str | None = None
+    immich_keys: dict[str, str] = field(default_factory=dict)  # user id -> environment variable with their API key
 
     @classmethod
     def load(cls, path: Path) -> "Settings":
-        raw = tomllib.loads(Path(path).read_text())
+        path = Path(path)
+        raw = tomllib.loads(path.read_text())
         unknown = set(raw) - set(cls.__dataclass_fields__)
         if unknown:
             raise ValueError(f"unknown settings: {sorted(unknown)}")
         if "consent_mode" in raw:
             raw["consent_mode"] = ConsentMode(raw["consent_mode"])
-        return cls(**raw)
+        for name in ("data_dir", "places_dir"):
+            if name in raw:
+                raw[name] = (path.parent / raw[name]).resolve()
+        raw["providers"] = {k: ProviderSpec(**v) for k, v in raw.get("providers", {}).items()}
+        raw["models"] = {k: ModelSpec(**{**v, "typical_tokens": tuple(v.get("typical_tokens", (6000, 150)))})
+                         for k, v in raw.get("models", {}).items()}
+        raw["routes"] = {k: Route(**{**v, "models": tuple(v["models"])}) for k, v in raw.get("routes", {}).items()}
+        out = cls(**raw)
+        out.check()
+        return out
+
+    def check(self) -> None:
+        if self.places_level not in PLACE_LEVELS:
+            raise ValueError(f"places_level must be one of {PLACE_LEVELS}")
+        for name, m in self.models.items():
+            if m.provider not in self.providers:
+                raise ValueError(f"model {name} names an unknown provider {m.provider}")
+        for name, r in self.routes.items():
+            if not r.models or set(r.models) - set(self.models) or r.how not in ("vote", "cascade", "first"):
+                raise ValueError(f"route {name} names an unknown model or method")
+        if self.default_route is not None and self.default_route not in self.routes:
+            raise ValueError("default_route is not a route")
+
+    def usd_per_set(self, route: str) -> float:
+        """Expected cost of one detection. For a cascade or fallback it is the most it normally costs."""
+        return sum(self.models[m].cost(*self.models[m].typical_tokens) for m in self.routes[route].models)
 
 
 def cloud_allowed(mode: ConsentMode, user_choice: bool | None) -> bool:

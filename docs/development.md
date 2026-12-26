@@ -31,8 +31,20 @@ export ALMANAC_TEST_DSN=postgresql://postgres:$TEST_DB_PASSWORD@<db ip>:5432/alm
 A restored dump holds real people's data, including password hashes. Keep it on the machine it
 came from and remove it with `testbed.sh down` when done.
 
+## Running the pipeline
+```sh
+cp deploy/almanac.example.toml local/almanac.toml             # providers, models, budget, folders
+export ALMANAC_CONFIG=local/almanac.toml ALMANAC_DSN=... IMMICH_DSN=...
+python -m almanac migrate
+python -m almanac check --user NAME                            # free
+python -m almanac build --user NAME                            # free
+python -m almanac serve --user NAME                            # prints the page's address
+```
+The worker holds the keys and runs in `deploy/bench/compose.yml`; `python -m almanac work --once` runs it by
+hand. `deploy/testbed/probe_albums.sh` recreates the throwaway Immich and checks publishing, crash recovery and undo.
+
 ## Probing a new Immich version
-Set `IMMICH_VERSION`, recreate the testbed, run `deploy/testbed/probe_sql_writes.py`, check the web
+Set `IMMICH_VERSION`, recreate the testbed, run `deploy/testbed/probe_sql_writes.py` and `probe_albums.sh`, check the web
 and mobile apps, then add the version to `SUPPORTED_VERSIONS` in `prototype/almanac/source/db.py`.
 
 ## Rules

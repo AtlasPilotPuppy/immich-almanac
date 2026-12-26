@@ -68,15 +68,27 @@ Consecutive moments more than 50 km from home, spanning at least one night. Brid
 location if the days on both sides are away; split when more than 2 calendar days are missing.
 Start from `trip_detection.py` in immich-memories (MIT, research/prior-art.md).
 
-Prototype: `eval/benchkit/timeline.py`. It is checked by people accepting or correcting trips, never
+Code: `prototype/almanac/moments/timeline.py` (one person), `trips.py` (a group). It is checked by people accepting or correcting trips, never
 against albums they made earlier: hand-made names and groupings are inconsistent.
+
+### Trips of a group
+Each person's trips are found first, then joined when they overlap and the people were together: the middles of
+a shared day lie within 50 km, or their closest photos do on at least half of the shorter trip's days. Meeting
+on one day of two long journeys does not join them. Photos others took beside the travellers count too.
+
+Left out of the album: near-identical shots within ten seconds, hidden stack members, a second copy of the same
+file, received pictures, screenshots and photos that look private. A trip needs 10 photos, or 20 inside a shared
+album. If one album already holds most of a trip, the page says so and lists it apart.
 
 ### Titles and descriptions
 
-Prototype: `eval/benchkit/triptext.py`, from the place layer (research/knowledge-graphs.md) and the
+Code: `prototype/almanac/moments/describe.py`, from the place layer (research/knowledge-graphs.md) and the
 moments' answers, with no image sent.
 - **Title:** the smallest area that covers the trip: a park, desert or island on at least 30% of its days,
-  else a town on at least 60%, else regions, else countries.
+  else a town on at least 60%, else regions, else countries. Home regions are skipped if the trip went beyond them.
+- **Route** ("X to Y") when it ended far from where it began, with no stay of three days or more in one region.
+- **With whom** ("With A and B in Place") when at least half of the moments looked at are home, meals, holidays or
+  celebrations, and named people are there who are not seen all the time. A person can change any title.
 - **Activity in the title** ("Flying in ...") only when at least half of the moments looked at show it.
   A nearby airfield is not evidence of flying.
 - **Visited** means photos were taken there. Anything else is "near, to confirm".
@@ -92,12 +104,12 @@ Needs activity labels and faces, so it runs after detection. Use busy days only 
 ## Family events
 
 Moments from different owners merge into an `event` when their times overlap or are within 30 min
-and they share a place (< 1 km) or recognised people. An event becomes a shared album only if
-family sharing is enabled (see security-privacy.md). Album owner: the contributor with most photos.
+and they share a place (< 1 km) or recognised people. Only inside a group, by the rule in
+[decision 0005](../decisions/0005-shared-pools.md). Not built yet.
 
 ## Publishing
 
-An album per trip, and per moment rated significant. Not one album per moment: that would bury the
+An album per trip once a person approves it, and later per moment rated significant. Not one album per moment: that would bury the
 user's own albums. Album titles come from place and date until a model supplies a better one.
 
 **Accept:** moment boundaries agree with the gold set (boundary F1 >= 0.8); every trip on a

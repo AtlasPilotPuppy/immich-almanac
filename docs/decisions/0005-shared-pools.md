@@ -1,0 +1,24 @@
+# 0005: A shared pool holds only what every member already sees
+
+**Status:** accepted (2026-12-25)
+
+People who share their photos want one album of a trip, from everyone's photos, visible to all of them.
+Merging libraries must not show anybody something new. So a group's pool holds only photos that every member
+can already see in Immich:
+
+| Sharing in Immich | Treated as |
+|---|---|
+| Partners who share both ways, each shown in the other's timeline | one library: trips use both people's photos |
+| Sharing one way | not merged: the result would show the receiver's photos to the other person |
+| Albums with the same members | one pool for exactly those people, when two or more of them contributed |
+| An album whose members include a whole partner group | its photos also join that group's trips |
+
+- The album is made with one member's API key and shared with the other members as editors.
+- Sharing is checked again at approval and until the album is made: the worker makes it only within ten minutes of
+  the last check, which the open page renews. Immich then checks every photo against the key's owner.
+- Immich shows the names a person gave to faces only to that person. Inside an album's pool a name is used only when
+  every member has named somebody so. Partners who share both ways do see each other's names in trip titles.
+- Consent stays personal: a partner's photos go to a model only if that partner agreed.
+- An admin can turn off either kind of sharing (`share_partners`, `share_albums`).
+
+**Not covered:** sharing withdrawn after the album exists. Immich's own album rules apply then.

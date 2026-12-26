@@ -53,6 +53,10 @@ class Ledger:
             (run_id, change.owner_id, change.op, Jsonb(change.target), j(change.before),
              j(change.after), status)).fetchone()[0]
 
+    def applied(self, change_id: int, target: dict) -> None:
+        """The change happened. target now says where, such as the new album's id."""
+        self.conn.execute("UPDATE almanac.change SET status='applied', target=%s WHERE id=%s", (Jsonb(target), change_id))
+
     def changes(self, run_id: UUID, status: str | None = None) -> list[Change]:
         rows = self.conn.execute(
             "SELECT op, owner_id, target, before, after FROM almanac.change "

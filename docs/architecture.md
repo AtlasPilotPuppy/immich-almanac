@@ -1,55 +1,82 @@
 # Architecture
 
 ```
-Immich Postgres ──read (almanac_ro)──┐          ┌── almanac schema: features, groups, jobs, ledger
-previews (read-only mount) ──────────┼─> workers┤
-immich-machine-learning (text embed) ┘          ├── model Gateway ──> Fireworks / others
-                                                └── Publisher ──> Immich (API, else SQL)
+Immich Postgres --read only--> build, serve (host) --> almanac schema <-- worker (container, holds the keys)
+Immich thumbnails --read only-->   |      ^                                 |            |
+local tagger (Immich's CLIP) ------+      | decisions                       v            v
+open map data ---------------------+      web page (one person)        model providers   Immich REST API (albums)
 ```
+
+## Two processes, split by what they may touch
+
+| Process | Reads | Never has |
+|---|---|---|
+| `build`, `serve` | Immich's database through `almanac_ro`, thumbnails, map data | provider or Immich keys |
+| `work` | the `almanac` schema through `almanac_app`, contact sheets | Immich's tables or photo folders |
+
+The page only writes decisions. The worker acts on them, and checks each one again first.
 
 ## Components
 
-| Component | Code | State |
+| Component | Code (`prototype/almanac`) | State |
 |---|---|---|
-| Immich source | `prototype/almanac/source` | built |
-| Store and migrations | `store`, `contracts/migrations` | built |
-| Job queue | `jobs` | built |
-| Ledger and budget | `ledger` | built |
-| Model gateway, Fireworks client | `models` | built; client not yet exercised against the live API |
-| Publisher | `publish` | dry run only |
-| Similarity, moments, quality | stubs | see `pipeline/` |
+| Immich source, REST client | `source` | built |
+| Store, queue, ledger and budget | `store`, `jobs`, `ledger` | built |
+| Who shares a pool of photos | `groups` | built, [decision 0005](decisions/0005-shared-pools.md) |
+| Library check | `health` | built |
+| Profile: hobbies, own names, household, models, consent | `profile`, `taxonomy` | built |
+| Moments and trips | `moments`, `pipeline` | built |
+| Place layer from open data | `places` | built |
+| Detection: one question, several models | `detect`, `models` | built; checked live only through `eval/benchkit` so far |
+| Trip albums | `publish/albums` | built, probed on Immich 4.0.0 |
+| Web page | `web` | built, for one person on the same machine |
+| Stacks, ratings, archive | `publish`, `similarity`, `quality` | dry run or stub, see `pipeline/` |
 
-## Data flow
+## Steps for a user
 
-1. **Scan** pages through each owner's assets from the date floor and enqueues work.
-2. **Local stages** compute hashes, scores, stacks, moments and trips into `almanac`.
-3. **Cloud tiers** read those groups and write decisions back into `almanac`.
-4. **Publish** turns decisions into `Change` records, validates them against live Immich state,
-   and applies them. Nothing else writes to Immich.
+1. **Library check** (free): places, cameras, names by year, and what to improve first.
+2. **About you:** hobbies, own activities and tags, household, model choice, consent. The page says what is missing.
+3. **Build** (free): moments, trips, and contact sheets for as many moments as the budget covers, trips first.
+4. **Quick look:** the person sees each sheet exactly as it would be sent, and allows or holds it.
+5. **Detection** by the worker. Titles and descriptions are made from facts and answers whenever they are shown.
+6. **Trips:** edit the words, approve, and the worker makes an album shared with the whole group.
 
 Stages communicate only through the database, so each can be rerun or rewritten alone.
 
+## Models and providers
+
+Everything is in the settings file (`deploy/almanac.example.toml`): providers that speak the OpenAI chat
+format, models with prices, and routes a user can choose from.
+
+| Route `how` | Asks |
+|---|---|
+| `vote` | every model; two must agree |
+| `cascade` | the next model only when the last one was unsure |
+| `first` | the next model only when the last one failed |
+
+A router service is a provider like any other: give it its highest price, and the price it reports is what gets booked.
+
 ## Rules every component keeps
 
-- Read originals never, previews only, except the print check.
-- Never delete an asset. Never overwrite a rating, stack, name, album or date a person set.
-- Every write is in the ledger before it happens and can be inverted.
+- Never read originals, except for the print check. Never delete a photo.
+- Never overwrite a rating, stack, name, album or date a person set.
+- Every write to Immich is in the ledger before it happens and can be undone.
 - A short transaction per logical change: Immich's sync can skip rows from long transactions.
-- A missing or corrupt file is reported and skipped, never fatal.
+- A missing or corrupt file is skipped, never fatal.
 
 ## Failure and resume
 
 Jobs are idempotent by `(kind, key)` and leased. A killed worker's lease expires and another
 picks the job up; after five attempts it is marked `dead` for a person to look at. Model calls are
 cached by content hash, so a rerun does not pay twice. A call whose billing outcome is unknown
-keeps its cost reservation.
+keeps its cost reservation. A spent budget or a missing key leaves the job waiting without using up attempts.
 
 ## Prototype to production
 
 Python now; Rust workers and a Node web UI later. Shared and language-neutral: SQL migrations,
-JSON schemas, prompts and golden fixtures under `contracts/`. A Rust stage replaces a Python one
-when it reproduces the fixtures. Because stages meet only in the database, they can move one at
-a time.
+JSON schemas, the activity lists, prompts and golden fixtures under `contracts/`, and the JSON the page
+exchanges with the server. A Rust stage replaces a Python one when it reproduces the fixtures. Because stages
+meet only in the database, they can move one at a time.
 
 ## Resource limits
 

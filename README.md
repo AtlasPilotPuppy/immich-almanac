@@ -3,13 +3,14 @@
 Tiered photo curation for [Immich](https://immich.app): stack similar shots, build moments and
 trips, rate images and produce recaps, using local computation first and paid models sparingly.
 
-**Status: design and foundations.** No pipeline stage is implemented yet.
+**Status: early prototype.** Trips work from library check to a shared album; stacks, ratings and recaps are
+still design.
 
 | Read | For |
 |---|---|
 | [Architecture](docs/architecture.md) | components and rules |
 | [Roadmap](docs/roadmap.md) | phases and exit criteria |
-| [Requirements](docs/requirements.md) | two-layer activities; albums, books and calendars |
+| [Requirements](docs/requirements.md) | two-layer activities; setup; albums, books and calendars |
 | [Pipeline specs](docs/pipeline/) | what each stage does |
 | [Research](docs/research/) | Immich, providers, prior art, quality signals |
 | [Security and privacy](docs/security-privacy.md) | consent and what leaves the server |

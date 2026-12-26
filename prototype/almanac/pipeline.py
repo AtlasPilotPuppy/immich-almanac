@@ -1,0 +1,458 @@
+"""The stages from an Immich library to proposed albums. Each reads and writes the almanac schema, so any can be
+run again or replaced alone. Nothing here calls a cloud model or writes to Immich: see almanac.worker."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from collections import defaultdict
+from concurrent.futures import ProcessPoolExecutor
+from datetime import date, datetime, timedelta, timezone
+from uuid import UUID
+
+import numpy as np
+import psycopg
+from psycopg.types.json import Jsonb
+
+from almanac import detect, groups, health, places, profile, taxonomy
+from almanac.config import Settings, cloud_allowed
+from almanac.jobs import Queue
+from almanac.ledger import Ledger
+from almanac.moments import describe, segment, trips
+from almanac.moments.trips import Photos
+from almanac.sheets import sheet
+from almanac.source.db import ImmichDB
+from almanac.source.paths import map_path
+from almanac.tagger import Tagger
+
+FEWEST = 10     # photos a trip needs to be worth an album
+FEW = 20        # an album made by several people is worth splitting into trips only when a trip has this many photos
+OFTEN = 21      # days in a year at one spot: probably somebody's home, so its coordinates stay here
+ENOUGH = 4      # photos a moment needs to be worth looking at
+SHEET = 12
+DRAWERS = 10    # mostly waiting for the disks
+EPOCH = date(1970, 1, 1)
+
+
+def day(n: int) -> date:
+    return EPOCH + timedelta(days=int(n))
+
+
+def _render(job):
+    """(name, hash) of a contact sheet written to disk, or None if a preview cannot be read."""
+    name, folder, paths, columns = job
+    try:
+        data = sheet(paths, columns, 256)
+        path = folder / f"{name}.jpg"
+        with open(os.open(path.with_suffix(".part"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+            f.write(data)
+        path.with_suffix(".part").rename(path)
+        return name, hashlib.sha256(data).hexdigest()
+    except Exception:
+        return None
+
+
+class Pipeline:
+    def __init__(self, settings: Settings, db: ImmichDB, conn: psycopg.Connection, index=None):
+        self.settings, self.db, self.conn = settings, db, conn
+        self.sheets = settings.data_dir / "sheets"
+        self.sheets.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.tagger = Tagger(settings.ml_url, settings.data_dir / "text-vectors")
+        self._index, self._libraries = index, {}
+
+    @property
+    def index(self):
+        if self._index is None:
+            self._index = places.load(self.settings.places_dir) if self.settings.places_dir else places.Index([], [])
+        return self._index
+
+    # --- who ------------------------------------------------------------------------------------------------
+
+    def groups(self) -> list[groups.Group]:
+        return groups.find(self.db.owners(), self.db.partners(), self.db.albums(),
+                           self.settings.share_partners, self.settings.share_albums)
+
+    def groups_of(self, user: UUID) -> list[groups.Group]:
+        return [g for g in self.groups() if user in g.members]
+
+    def own(self, members) -> tuple[dict, list[str], set[str]]:
+        """Added names, hobbies and household of everyone in a group, together."""
+        people = [profile.load(self.conn, m) for m in members]
+        return (taxonomy.merge([p.own for p in people]), [h for p in people for h in p.hobbies],
+                {x for p in people for x in p.household})
+
+    def pool_members(self, owner: UUID) -> tuple[UUID, ...]:
+        """The person and the partners they form one library with."""
+        return next((g.members for g in self.groups() if g.source == "partners" and owner in g.members), (owner,))
+
+    # --- photos and moments ---------------------------------------------------------------------------------
+
+    def library(self, owner: UUID, vectors: bool = True) -> Photos:
+        if owner not in self._libraries or vectors and self._libraries[owner].vecs is None:
+            since = self.settings.date_floor
+            self._libraries[owner] = Photos.of(self.db.library(owner, since), self.db.vectors(owner, since) if vectors else ())
+            self._libraries[owner].left_out = {str(a): why for a, why in self.conn.execute(
+                "SELECT asset_id, left_out FROM almanac.moment_asset JOIN almanac.moment m ON m.id = moment_id "
+                "WHERE m.owner_id=%s AND left_out IS NOT NULL", (owner,))}
+        return self._libraries[owner]
+
+    def build_moments(self, owner: UUID) -> int:
+        p = self.library(owner)
+        if not len(p):
+            return 0
+        if p.vecs is None:
+            p.vecs = np.zeros((len(p), 512), np.float32)
+        r, ids = p.rows, p.rows["id"]
+        private = self.tagger.private(p.vecs)
+        cell = lambda spot: tuple(np.round(spot / 0.005).astype(int))
+        days = defaultdict(set)
+        for i in np.flatnonzero(~np.isnan(p.own_place[:, 0])):
+            d = day(p.day[i])
+            days[cell(p.own_place[i])].add(d)
+        often = set()
+        for c, seen in days.items():
+            years = [d.year for d in seen]
+            if max(years.count(y) for y in set(years)) >= OFTEN:
+                often.add(c)
+        agreed = [m for m in self.pool_members(owner) if m == owner or self.cloud_allowed(m)]  # these words may be sent
+        names = {k: v for k, v in taxonomy.names(self.own(agreed)[0]).items() if k != "other/other"}
+        rows, assets, found = [], [], {}
+        for photos, odd in segment.moments(p.when, p.vecs, list(zip(r["file"], r["make"]))):
+            left = {ids[i]: why for i, why in odd.items()} | {ids[i]: "maybe private" for i in photos if private[i]}
+            found.update(left)
+            good = [i for i in photos if not private[i]]
+            mid = hashlib.sha256(f"{owner}|{ids[photos[0]]}".encode()).hexdigest()[:16]
+            t0, t1 = p.when[photos[0]], p.when[photos[-1]]
+            context = {"photos": len(good)}
+            if len(good) >= ENOUGH:
+                start = datetime.fromtimestamp(t0, timezone.utc)
+                spots = p.place[good][~np.isnan(p.place[good, 0])]
+                spot = np.median(spots, 0) if len(spots) else None
+                hidden = spot is not None and any((cell(spot)[0] + a, cell(spot)[1] + b) in often for a in (-1, 0, 1) for b in (-1, 0, 1))
+                context |= {
+                    "taken": f"Taken: {start:%A}, {start:%B}, from {start:%H}:00, over {(t1 - t0) / 60:.0f} minutes; {len(good)} photos.",
+                    "towns": sorted({", ".join(filter(None, (r["city"][i], r["country"][i]))) for i in good} - {""})[:3],
+                    "tags": self.tagger.tags(segment.unit(p.vecs[good].mean(0)), names),
+                    "places": self.index.near(*spot) if spot is not None else [],
+                    "spot": None if spot is None or hidden else [round(float(x), 2) for x in spot]}
+            stamp = lambda t: datetime.fromtimestamp(t, timezone.utc)
+            rows.append((mid, owner, stamp(t0), stamp(t1), Jsonb(context)))
+            assets += [(mid, ids[i], n, left.get(ids[i])) for n, i in enumerate(sorted([*photos, *odd]))]
+        p.left_out = found
+        counted = defaultdict(set)
+        for mid, asset, _, why in assets:
+            if not why:
+                counted[mid].add(asset)
+        with self.conn.transaction():
+            before = {m: set(ids) for m, ids in self.conn.execute(
+                "SELECT m.id, array_agg(a.asset_id::text) FROM almanac.moment m JOIN almanac.moment_asset a ON a.moment_id = m.id "
+                "WHERE m.owner_id=%s AND a.left_out IS NULL GROUP BY 1", (owner,))}
+            gone = [r[0] for r in self.conn.execute("SELECT id FROM almanac.moment WHERE owner_id=%s", (owner,))]
+            gone = list(set(gone) - {r[0] for r in rows})
+            self.conn.execute("DELETE FROM almanac.moment WHERE id = ANY(%s)", (gone,))
+            with self.conn.cursor() as cur:
+                cur.executemany("INSERT INTO almanac.moment (id, owner_id, starts_at, ends_at, context) VALUES (%s,%s,%s,%s,%s) "
+                                "ON CONFLICT (id) DO UPDATE SET ends_at=excluded.ends_at, context=excluded.context", rows)
+                cur.execute("DELETE FROM almanac.moment_asset USING almanac.moment m WHERE m.id = moment_id AND m.owner_id=%s", (owner,))
+                with cur.copy("COPY almanac.moment_asset (moment_id, asset_id, position, left_out) FROM STDIN") as copy:
+                    for row in assets:
+                        copy.write_row(row)
+            # Other photos than before: the old sheet and the go-ahead for it no longer count.
+            self.conn.execute("UPDATE almanac.moment SET sheet_sha=NULL, allowed_sha=NULL, upload='waiting' WHERE id = ANY(%s)",
+                              ([m for m, ids in before.items() if m in counted.keys() | {r[0] for r in rows} and counted[m] != ids],))
+            # Kept here once, kept here always: in whatever moment the photo is now.
+            self.conn.execute("UPDATE almanac.moment SET upload='refused', allowed_sha=NULL WHERE owner_id=%s AND id IN (SELECT moment_id "
+                              "FROM almanac.moment_asset JOIN almanac.refused_asset USING (asset_id) WHERE left_out IS NULL)", (owner,))
+        return len(rows)
+
+    # --- trips ----------------------------------------------------------------------------------------------
+
+    def _others(self, group: groups.Group) -> Photos | None:
+        rows = [r for r in self.db.album_photos(list(group.shared_albums), self.settings.date_floor)
+                if UUID(r[1]) not in group.contributors] if group.shared_albums else []
+        if not rows:
+            return None
+        p = Photos.of(rows)
+        p.place = p.own_place  # several people's photos: a neighbour in time may have been elsewhere
+        return p
+
+    def build_trips(self, group: groups.Group) -> int:
+        # An album's photos were chosen by people and are already shared, so nothing needs comparing or filtering.
+        libraries = {o: self.library(o, vectors=not group.pool) for o in group.contributors}
+        others = self._others(group)
+        lib = lambda o: libraries.get(o, others)
+        inside = [self.db.album_members_of(a) for a in group.pool]
+        only = set().union(*inside) if group.pool else None
+        found = trips.together(libraries, others, only)
+        moment_of = {}
+        for o in group.contributors:
+            moment_of.update({str(a): m for a, m in self.conn.execute(
+                "SELECT asset_id, moment_id FROM almanac.moment_asset JOIN almanac.moment m ON m.id = moment_id "
+                "WHERE m.owner_id=%s AND left_out IS NULL", (o,))})
+        away = set()
+        for o, p in libraries.items():
+            away |= {(o, d) for a, b in trips.own_trips(p)[0] for d in range(a, b + 1)}
+        usual, usual_days, names_on = defaultdict(set), set(), defaultdict(list)
+        for o, p in libraries.items():
+            at = dict(zip(p.rows["id"], p.day))
+            usual_days |= {int(d) for d in np.unique(p.day) if (o, int(d)) not in away}
+            for asset, person, name in self.db.named_faces(o, self.settings.date_floor):
+                if asset in at:
+                    names_on[asset].append((person, name))
+                    if (o, int(at[asset])) not in away:
+                        usual[person, name].add(int(at[asset]))
+        household = self.own(group.members)[2]
+        users = self.db.user_names()
+        selves = {users[m].split()[0].casefold() for m in group.members if users.get(m, "").strip()}
+        if group.pool:  # Immich shows a person's names only to whoever gave them, so all must know a name before it is used
+            known = [{name.casefold() for _, name, *_ in self.db.people(m) if name} for m in group.members]
+            names_on = {a: [x for x in v if all(x[1].casefold() in k for k in known)] for a, v in names_on.items()}
+            usual = {k: v for k, v in usual.items() if all(k[1].casefold() in x for x in known)}
+        household |= {who for found in names_on.values() for who, name in found if name.split()[0].casefold() in selves}
+        home = sorted({r for o, p in libraries.items() for r in trips.home_regions(p)})
+        albums = [(name, self.db.album_members_of(a)) for a, name, who, _ in self.db.albums()
+                  if a not in group.pool and set(group.members) <= set(who)]
+        decided = {r[0]: set(map(str, r[1])) for r in self.conn.execute(
+            "SELECT t.id, array_agg(a.asset_id) FROM almanac.trip t JOIN almanac.trip_asset a ON a.trip_id = t.id "
+            "WHERE t.members=%s AND (t.status <> 'proposed' OR t.title IS NOT NULL) GROUP BY 1", (list(group.members),))}
+        rows, covers, wanted = [], [], []
+        for t in found:
+            kept = trips.for_album(t.photos, lib)
+            assets = [lib(o).rows["id"][i] for o, i in kept]
+            if len(kept) < (FEWEST if only is None else FEW) or any(  # an album is this trip already
+                    len(ids & set(assets)) >= max(0.8 * len(ids), 0.5 * len(assets)) for ids in inside):
+                continue
+            wanted.append((t, kept, assets))
+        same = trips.same(decided, [set(a) for _, _, a in wanted])
+        for n, (t, kept, assets) in enumerate(wanted):
+            mine = set(assets)
+            tid = same.get(n) or trips.trip_id(group.members, assets[0])
+            if n not in same and tid in decided:  # starts like a trip a person decided on, but is another one
+                tid = trips.trip_id(group.members, "|".join((assets[0], assets[-1], str(len(assets)))))
+            faces, on = defaultdict(set), set()
+            for o, i in t.photos:
+                d = int(lib(o).day[i])
+                on.add(d)
+                for who in names_on.get(lib(o).rows["id"][i], ()):
+                    faces[who].add(d)
+            album = max(((len(mine & ids) / len(mine), name) for name, ids in albums), default=(0, ""))
+            left = len(t.photos) - len(kept)
+            facts = {"stops": trips.stops(t.photos, lib, self.index), "home": home, "photos": len(kept), "left_out": left,
+                     "by": {str(o): sum(x == o for x, _ in kept) for o in {x for x, _ in kept}},
+                     "people": describe.companions(len(on), faces, len(usual_days), usual, household),
+                     "album": {"name": album[1], "share": round(album[0], 2)} if album[0] >= 0.5 else None}
+            rows.append((tid, list(group.members), group.source, day(t.first), day(t.last), Jsonb(facts)))
+            moments = {moment_of[a] for a in (lib(o).rows["id"][i] for o, i in t.photos) if a in moment_of}
+            covers.append((tid, assets, moments, self.db.thumbnails([lib(o).rows["id"][i] for o, i in segment.even(kept, SHEET)])))
+        with self.conn.transaction():
+            # Only undecided proposals are replaced. What a person approved, refused or renamed stays as it is.
+            self.conn.execute("DELETE FROM almanac.trip WHERE members=%s AND source=%s AND status='proposed' AND title IS NULL "
+                              "AND NOT id = ANY(%s)", (list(group.members), group.source, [r[0] for r in rows]))
+            with self.conn.cursor() as cur:
+                cur.executemany("INSERT INTO almanac.trip (id, members, source, first_day, last_day, facts) VALUES (%s,%s,%s,%s,%s,%s) "
+                                "ON CONFLICT (id) DO UPDATE SET first_day=excluded.first_day, last_day=excluded.last_day, "
+                                "facts=excluded.facts, updated_at=now() WHERE trip.status='proposed'", rows)
+                for tid, assets, moments, _ in covers:
+                    if cur.execute("SELECT status FROM almanac.trip WHERE id=%s", (tid,)).fetchone()[0] != "proposed":
+                        continue
+                    cur.execute("DELETE FROM almanac.trip_asset WHERE trip_id=%s", (tid,))
+                    cur.execute("DELETE FROM almanac.trip_moment WHERE trip_id=%s", (tid,))
+                    cur.execute("INSERT INTO almanac.trip_asset SELECT %s, a, n FROM unnest(%s::uuid[]) WITH ORDINALITY x(a, n)", (tid, assets))
+                    cur.execute("INSERT INTO almanac.trip_moment SELECT %s, m FROM unnest(%s::text[]) m", (tid, sorted(moments)))
+        self._draw([(f"trip-{tid}", paths, 6) for tid, _, _, paths in covers])
+        return len(rows)
+
+    def _draw(self, jobs) -> dict[str, str]:
+        """{name: hash} for each sheet that could be made. A sheet of the same photos is not drawn again."""
+        todo, done, listing = [], {}, self.settings.data_dir / "sheets.json"
+        drawn = json.loads(listing.read_text()) if listing.exists() else {}
+        for name, paths, columns in jobs:
+            host = [map_path(x, self.settings.path_map) for x in paths if x]
+            if host and all(host):
+                key = hashlib.sha256(json.dumps([host, columns]).encode()).hexdigest()
+                if drawn.get(name, {}).get("of") == key and (self.sheets / f"{name}.jpg").exists():
+                    done[name] = drawn[name]["sha"]
+                else:
+                    drawn[name] = {"of": key}
+                    todo.append((name, self.sheets, host, columns))
+        with ProcessPoolExecutor(DRAWERS) as pool:
+            made = dict(filter(None, pool.map(_render, todo, chunksize=2)))
+        for name, *_ in todo:
+            drawn[name] = {**drawn[name], "sha": made[name]} if name in made else {}
+        listing.write_text(json.dumps(drawn))
+        return done | made
+
+    def health(self, owner: UUID) -> dict:
+        since = self.settings.date_floor
+        return health.check(self.library(owner), self.db.faces(owner, since), self.db.people(owner))
+
+    def build(self, group: groups.Group, sets: int = 0, report=lambda *_: None) -> dict:
+        """Everything that is free. sets: how many contact sheets to offer for detection; 0: what the budget allows."""
+        for o in group.contributors if not group.pool else ():
+            report("  moments:", self.build_moments(o))
+        n = self.build_trips(group)
+        report("  trips:", n)
+        route = self.route(group.members[0])
+        if not group.pool and not sets and route:
+            left = self.settings.budget_usd - Ledger(self.conn).spent()
+            sets = int(max(0.0, left) * 0.97 / max(1e-9, self.settings.usd_per_set(route)))
+        made = self.prepare(self.choose(group, sets)) if sets else 0
+        return {"trips": n, "sets": made}
+
+    # --- choosing what to look at -----------------------------------------------------------------------------
+
+    def choose(self, group: groups.Group, limit: int) -> list[str]:
+        """Moments worth a paid look: trips first, newest first, spread over each trip's days."""
+        rows = self.conn.execute("""
+            SELECT t.id, m.id, m.starts_at::date, (m.context->>'photos')::int,
+                   m.upload = 'refused' OR EXISTS (SELECT 1 FROM almanac.answer a WHERE a.moment_id = m.id)
+            FROM almanac.trip t JOIN almanac.trip_moment x ON x.trip_id = t.id JOIN almanac.moment m ON m.id = x.moment_id
+            WHERE t.members=%s AND t.source=%s AND t.status='proposed' AND m.owner_id = ANY(%s) AND (m.context->>'photos')::int >= %s
+            ORDER BY t.last_day DESC, t.id, m.starts_at""",
+                                 (list(group.members), group.source, list(group.contributors), ENOUGH)).fetchall()
+        queues: dict[str, list] = {}
+        for tid in dict.fromkeys(r[0] for r in rows):
+            by_day = defaultdict(list)
+            for _, m, d, n, done in (r for r in rows if r[0] == tid):
+                by_day[d].append((-n, m, done))
+            ranked = [(rank, x[0], x[1], x[2]) for v in by_day.values() for rank, x in enumerate(sorted(v))]
+            queues[tid] = [(m, done) for _, _, m, done in sorted(ranked)]
+        out: list[str] = []
+        while any(queues.values()):  # one more per trip each round, so short trips are not crowded out
+            for q in queues.values():
+                if q:
+                    m, done = q.pop(0)
+                    if not done and m not in out:
+                        out.append(m)
+                        if len(out) >= limit:
+                            return out
+        return out
+
+    def prepare(self, chosen: list[str]) -> int:
+        """Draw the contact sheets. Only what is drawn here can be allowed, and only what is allowed can be sent."""
+        jobs = []
+        for m in chosen:
+            rows = [r[0] for r in self.conn.execute(
+                "SELECT asset_id FROM almanac.moment_asset WHERE moment_id=%s AND left_out IS NULL ORDER BY position", (m,))]
+            jobs.append((m, self.db.thumbnails(segment.even(rows, SHEET)), 4))
+        made = self._draw(jobs)
+        with self.conn.transaction(), self.conn.cursor() as cur:
+            cur.executemany("UPDATE almanac.moment SET sheet_sha=%s, upload=CASE WHEN upload='allowed' AND allowed_sha=%s "
+                            "THEN 'allowed' WHEN upload='refused' THEN 'refused' ELSE 'waiting' END WHERE id=%s",
+                            [(sha, sha, m) for m, sha in made.items()])
+        if not self.settings.look_first:
+            by_owner = defaultdict(dict)
+            for m, owner in self.conn.execute("SELECT id, owner_id FROM almanac.moment WHERE id = ANY(%s)", (list(made),)):
+                by_owner[owner][m] = made[m]
+            for owner, allow in by_owner.items():
+                if self.cloud_allowed(owner):
+                    self.look({owner}, allow, [])
+        return len(made)
+
+    # --- a person's answers -------------------------------------------------------------------------------------
+
+    def cloud_allowed(self, owner: UUID) -> bool:
+        return cloud_allowed(self.settings.consent_mode, profile.load(self.conn, owner).consent)
+
+    def route(self, owner: UUID) -> str:
+        chosen = profile.load(self.conn, owner).route
+        return chosen if chosen in self.settings.routes else self.settings.default_route
+
+    def look(self, owners: set[UUID], allow: dict[str, str], refuse: list[str]) -> int:
+        """Record which sets may be sent. A go-ahead counts only for the exact sheet that was on the page."""
+        sent = 0
+        with self.conn.transaction():
+            self.conn.execute("UPDATE almanac.moment SET upload='refused', allowed_sha=NULL WHERE id = ANY(%s) AND owner_id = ANY(%s)",
+                              (list(refuse), list(owners)))
+            self.conn.execute("INSERT INTO almanac.refused_asset SELECT a.asset_id, m.owner_id FROM almanac.moment_asset a "
+                              "JOIN almanac.moment m ON m.id = a.moment_id WHERE m.id = ANY(%s) AND m.owner_id = ANY(%s) "
+                              "AND a.left_out IS NULL ON CONFLICT DO NOTHING", (list(refuse), list(owners)))
+            for m, sha in allow.items():
+                if m in refuse:
+                    continue
+                row = self.conn.execute("UPDATE almanac.moment SET upload='allowed', allowed_sha=%s WHERE id=%s AND sheet_sha=%s "
+                                        "AND owner_id = ANY(%s) AND upload <> 'refused' RETURNING owner_id", (sha, m, sha, list(owners))).fetchone()
+                if row:
+                    route = self.route(row[0])
+                    sent += Queue(self.conn).enqueue("detect", f"{m}:{sha[:16]}:{route}", {"moment": m, "sha": sha, "route": route}, again=True)
+        return sent
+
+    def trip(self, tid: str) -> dict | None:
+        """One proposal as a person sees it: their own words if they typed any, else made from the facts so far."""
+        row = self.conn.execute("SELECT id, members, source, first_day, last_day, facts, title, description, status "
+                                "FROM almanac.trip WHERE id=%s", (tid,)).fetchone()
+        return self._view(row, *self.own(row[1])[:2]) if row else None
+
+    def trips(self, members, source="own") -> list[dict]:
+        own, hobbies, _ = self.own(members)
+        rows = self.conn.execute("SELECT id, members, source, first_day, last_day, facts, title, description, status FROM almanac.trip "
+                                 "WHERE members=%s AND source=%s ORDER BY last_day DESC, id", (sorted(members), source)).fetchall()
+        return [self._view(r, own, hobbies) for r in rows]
+
+    def _view(self, row, own, hobbies) -> dict:
+        tid, members, source, first, last, saved, title, text, status = row
+        answers = defaultdict(dict)
+        for m, model, answer in self.conn.execute("SELECT a.moment_id, a.source, a.answer FROM almanac.answer a "
+                                                  "JOIN almanac.trip_moment x USING (moment_id) WHERE x.trip_id=%s", (tid,)):
+            answers[m][model] = answer
+        seen = [{a for a in detect.labels(v, hobbies).get("activity", {"yes": []})["yes"] if a != "other/other" and not a.endswith("/")}
+                for v in answers.values()]
+        f = describe.facts(saved["stops"], seen, saved["people"], saved["home"])
+        dates = describe.when((first - EPOCH).days, (last - EPOCH).days)
+        return {"id": tid, "members": [str(m) for m in members], "source": source, "status": status, "dates": dates,
+                "title": title or f"{describe.title(f)}, {dates}", "typed": title is not None,
+                "description": text if text is not None else describe.description(f, own),
+                "ideas": describe.ideas(f), "looked_at": len(seen),
+                "activities": [describe.short(a, own) for a, _ in f["activities"][:8]],
+                **{k: saved[k] for k in ("photos", "left_out", "by", "people", "album")}}
+
+    def decide(self, tid: str, members, action: str, title=None, text=None) -> bool:
+        """save, approve or refuse a proposal. Approving freezes the words and queues the album."""
+        if action not in ("save", "approve", "refuse", "reopen"):
+            raise ValueError("unknown action")
+        with self.conn.transaction():
+            row = self.conn.execute("SELECT status, members FROM almanac.trip WHERE id=%s FOR UPDATE", (tid,)).fetchone()
+            if not row or set(row[1]) != set(members) or row[0] == "published" or row[0] == "approved" and action != "reopen":
+                return False
+            if action == "reopen" and self.conn.execute("SELECT 1 FROM almanac.job WHERE kind='publish' AND state='running' "
+                                                        "AND payload->>'trip'=%s", (tid,)).fetchone():
+                return False  # the album is being made right now
+            if title is not None:
+                title = "".join(c for c in " ".join(title.split()) if c.isprintable())[:200]
+                text = "".join(c for c in (text or "") if c.isprintable() or c == "\n").strip()[:2000]
+                if not title:
+                    raise ValueError("an album needs a name")
+                self.conn.execute("UPDATE almanac.trip SET title=%s, description=%s, updated_at=now() WHERE id=%s", (title, text, tid))
+            if action == "approve":
+                if title is None:
+                    raise ValueError("approve the words that were shown")
+                hidden = self.unseen(tid, row[1])
+                if hidden:  # sharing in Immich changed since the proposal was made
+                    self.conn.execute("DELETE FROM almanac.trip_asset WHERE trip_id=%s AND asset_id = ANY(%s)", (tid, hidden))
+                n = self.conn.execute("SELECT count(*) FROM almanac.job WHERE kind='publish' AND payload->>'trip'=%s", (tid,)).fetchone()[0]
+                Queue(self.conn).enqueue("publish", f"{tid}:{n}", {"trip": tid})
+            status = {"approve": "approved", "refuse": "refused", "reopen": "proposed"}.get(action)
+            if status:
+                self.conn.execute("UPDATE almanac.trip SET status=%s, checked_at=CASE WHEN %s THEN now() END, updated_at=now() "
+                                  "WHERE id=%s", (status, status == "approved", tid))
+        return True
+
+    def recheck(self, user: UUID) -> None:
+        """For approved trips whose album is not made yet: is everything still shared with everyone? The worker makes an
+        album only soon after this, because it cannot look at Immich's sharing itself."""
+        due = self.conn.execute("SELECT id, members FROM almanac.trip WHERE %s = ANY(members) AND status='approved' "
+                                "AND (checked_at IS NULL OR checked_at < now() - interval '2 minutes')", (user,)).fetchall()
+        groups = {g.members for g in self.groups_of(user)} if due else set()
+        for tid, members in due:
+            with self.conn.transaction():
+                hidden = self.unseen(tid, members)
+                self.conn.execute("DELETE FROM almanac.trip_asset WHERE trip_id=%s AND asset_id = ANY(%s)", (tid, hidden))
+                left = self.conn.execute("SELECT count(*) FROM almanac.trip_asset WHERE trip_id=%s", (tid,)).fetchone()[0]
+                still = tuple(sorted(members)) in groups and left > 0
+                self.conn.execute("UPDATE almanac.trip SET checked_at=now(), status=CASE WHEN %s THEN status ELSE 'proposed' END "
+                                  "WHERE id=%s AND status='approved'", (still, tid))
+
+    def unseen(self, tid: str, members) -> list[UUID]:
+        """Photos of a proposal that some member cannot see in Immich now."""
+        ids = [r[0] for r in self.conn.execute("SELECT asset_id FROM almanac.trip_asset WHERE trip_id=%s", (tid,))]
+        return sorted({a for m in members for a in set(ids) - self.db.visible_to(m, ids)})

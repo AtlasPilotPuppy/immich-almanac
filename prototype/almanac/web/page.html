@@ -1,0 +1,129 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Almanac</title>
+<style>
+:root{color-scheme:light dark;--line:#8884;--soft:#8881;--a:#2563eb;--warn:#b45309;--no:#dc2626;--ok:#15803d}
+@media(prefers-color-scheme:dark){:root{--a:#3b82f6;--warn:#f59e0b;--no:#f87171;--ok:#4ade80}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{font:16px/1.45 system-ui;margin:0 auto;padding:0 18px 90px;max-width:1240px}
+nav{position:sticky;top:0;background:Canvas;z-index:2;display:flex;gap:4px;padding:10px 0;border-bottom:1px solid var(--line);flex-wrap:wrap;align-items:center}
+nav b{margin-right:12px;font-size:18px}nav .muted{margin-left:auto}
+h1{font-size:24px;margin:22px 0 4px}h2{font-size:17px;margin:26px 0 8px}h3{font-size:15px;margin:14px 0 6px}p{margin:6px 0;max-width:75ch}
+button,input,select,textarea{font:inherit;max-width:100%;color:inherit;border:1px solid var(--line);border-radius:8px;background:transparent;padding:7px 12px}
+button{cursor:pointer}button:hover{background:var(--soft)}button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:2px solid var(--a);outline-offset:1px}
+nav button{border-color:transparent}nav button[aria-current=page]{background:var(--soft);font-weight:600}
+.go{background:var(--a);border-color:var(--a);color:#fff}.go:hover{background:var(--a);filter:brightness(1.1)}
+.muted{opacity:.72;font-size:14px}.warn{color:var(--warn)}.bad{color:var(--no)}.good{color:var(--ok)}
+.scroll{overflow-x:auto}table{border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{padding:6px 14px 6px 0;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}th:first-child,td:first-child{text-align:left}th{font-weight:500;font-size:14px;opacity:.75}
+.tips{list-style:none;padding:0;margin:0}.tips li{padding:10px 0;border-bottom:1px solid var(--line)}.tips p{margin:2px 0}
+.faces{display:flex;flex-wrap:wrap;gap:12px}.faces figure{margin:0;width:92px;text-align:center;font-size:13px}.faces img{width:92px;height:92px;object-fit:cover;border-radius:50%;background:var(--soft)}
+.chips{display:flex;flex-wrap:wrap;gap:6px}.chips button{padding:3px 11px;border-radius:99px;font-size:14px}.chips button[aria-pressed=true]{background:var(--a);border-color:var(--a);color:#fff}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}label.pick{display:flex;gap:9px;align-items:start;padding:7px 0}label.pick input{margin-top:5px}label.pick small{display:block;opacity:.72}
+.sets{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:10px}
+.sets button{padding:4px;text-align:left}.sets img{width:100%;display:block;border-radius:5px;background:#000;aspect-ratio:4/3;object-fit:contain}.sets small{display:block;padding:4px 3px 1px;opacity:.75}
+.sets button[aria-pressed=true]{border-color:var(--no)}.sets button[aria-pressed=true] img{opacity:.2}.sets button[aria-pressed=true] small{color:var(--no);opacity:1}
+.bar{position:fixed;inset:auto 0 0 0;background:Canvas;border-top:1px solid var(--line);padding:11px 18px;display:flex;gap:14px;align-items:center;justify-content:center;flex-wrap:wrap;z-index:2}
+article{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;padding:18px 0;border-bottom:1px solid var(--line)}article img{width:100%;border-radius:8px;display:block;background:#000}
+article input,article textarea{width:100%}article input{font-weight:600}article textarea{min-height:92px;margin-top:8px;resize:vertical}
+@media(max-width:800px){article{grid-template-columns:minmax(0,1fr)}}
+</style>
+<nav><b>Almanac</b><button data-to="check">Library check</button><button data-to="you">About you</button><button data-to="look">Quick look</button><button data-to="trips">Trips</button><span class="muted" id="who"></span></nav>
+<main id="main"><p>Loading…</p></main>
+<script>
+const $=q=>document.querySelector(q),el=(t,p={},...c)=>{const e=document.createElement(t);for(const[k,v]of Object.entries(p))k.startsWith('aria-')||k==='for'?e.setAttribute(k,v):e[k]=v;e.append(...c.filter(x=>x!==null&&x!==undefined&&x!==false));return e};
+let S,tab,draft,hold=new Set(),only='open',timer;
+const pct=x=>x===null?'–':Math.round(x*100)+'%',num=x=>x.toLocaleString(),usd=x=>'$'+x.toFixed(2),p=(t,c)=>el('p',{className:c||''},t),plural=(n,w)=>`${num(n)} ${w}${n===1?'':'s'}`;
+const post=async(path,body={})=>{let r;try{r=await fetch(path,{method:'POST',body:JSON.stringify(body)})}catch{alert('Not saved: this page has lost its connection. Is it still running?');return null}if(!r.ok){alert('Not saved: '+(await r.text()||'please try again.'));return null}return r.json()};
+const shade=(x,low,mid)=>x===null?'':x<low?'bad':x<mid?'warn':'';
+const pool=()=>S.groups.find(g=>g.source==='partners');
+
+function check(){const h=S.health,out=[el('h1',{},'How ready is your library?')];
+  if(!h)return[...out,p('Not checked yet.')];
+  const y=h.years.map(r=>el('tr',{},el('td',{},r.period),el('td',{},num(r.photos)),el('td',{className:shade(r.place,.3,.6)},pct(r.place)),el('td',{className:shade(r.place_after_filling,.4,.6)},pct(r.place_after_filling)),el('td',{className:shade(r.camera,.5,.7)},pct(r.camera)),el('td',{},num(r.received)),el('td',{},num(r.screenshots))));
+  out.push(p(`${plural(h.photos,'photo')} since ${h.years[0]?.period||'the start'}. Better places and names give better trips, titles and albums. This check is free and nothing leaves the server.`),
+    el('div',{className:'scroll'},el('table',{},el('thead',{},el('tr',{},...['Year','Photos','With a place','After filling gaps','Camera known','Received','Screenshots'].map(t=>el('th',{scope:'col'},t)))),el('tbody',{},...y))),
+    p('"After filling gaps" borrows the place from a photo taken within half an hour. Received pictures and screenshots stay out of trips.','muted'),
+    el('h2',{},'Worth doing first'),h.advice.length?el('ul',{className:'tips'},...h.advice.map(a=>el('li',{},p(a.what),p(a.do,'muted')))):p('Nothing important is missing.'));
+  const w=h.people;out.push(el('h2',{},'People'),p(`You have named ${plural(w.named,'person').replace('persons','people')}. ${pct(w.photos_with_a_name)} of your ${num(w.photos_with_faces)} photos with faces show somebody you named.`));
+  if(w.name_next.length)out.push(p('Naming these people in Immich helps most:','muted'),el('div',{className:'faces'},...w.name_next.map(x=>el('figure',{},el('img',{src:`people/${x.person}.jpg`,alt:'Unnamed person',loading:'lazy'}),el('figcaption',{},plural(x.photos,'photo'))))));
+  const again=el('button',{onclick:async()=>{again.disabled=true;again.textContent='Checking, this takes a moment…';const r=await post('health');if(r)S.health=r;show()}},'Check again');
+  out.push(el('p',{},again,' ',el('button',{className:'go',onclick:()=>go('you')},'Next: about you')));return out}
+
+function you(){const P=draft,out=[el('h1',{},'About you')];
+  if(S.alerts.length)out.push(el('ul',{className:'tips'},...S.alerts.map(a=>el('li',{className:'warn'},a))));
+  const names=k=>{const[g,a]=k.split('/');return P.own[g]?.activities[a]||S.activities[g]?.activities[a]||a},tidy=t=>t.split(':')[0];
+  // hobbies
+  const box=el('input',{placeholder:'Search, or type something new',ariaLabel:'Search activities',size:34}),list=el('div'),mine=el('div',{className:'chips'});
+  const flip=k=>{P.hobbies.includes(k)?P.hobbies=P.hobbies.filter(x=>x!==k):P.hobbies.push(k);paint()};
+  const chip=k=>{const on=P.hobbies.includes(k),b=el('button',{type:'button',title:names(k),onclick:()=>flip(k)},tidy(names(k)));b.setAttribute('aria-pressed',on);return b};
+  const groups=()=>{const G=structuredClone(S.activities);for(const[g,v]of Object.entries(P.own))if(g[0]!=='@'){G[g]??={name:v.name,activities:{}};Object.assign(G[g].activities,v.activities)}return G};
+  const paint=()=>{const t=box.value.trim().toLowerCase(),G=groups();mine.replaceChildren(...(P.hobbies.length?P.hobbies.map(chip):[el('span',{className:'muted'},'None yet')]));list.replaceChildren();
+    for(const[g,v]of Object.entries(G)){if(['other','reference','work'].includes(g)&&!t)continue;const hit=Object.keys(v.activities).filter(a=>!t||(v.name+' '+v.activities[a]).toLowerCase().includes(t));if(hit.length)list.append(el('details',{open:!!t},el('summary',{},v.name),el('div',{className:'chips'},...hit.map(a=>chip(g+'/'+a)))))}
+    if(t){const where=el('select',{ariaLabel:'Group'},...Object.entries(G).filter(([g])=>g!=='other').map(([g,v])=>el('option',{value:g},v.name)),el('option',{value:'+'},'A new group')),fresh=el('input',{placeholder:'Name of the new group',hidden:true});where.onchange=()=>fresh.hidden=where.value!=='+';
+      list.append(el('div',{className:'row',style:'margin-top:10px'},el('span',{},`Add “${box.value.trim()}” to`),where,fresh,el('button',{type:'button',onclick:()=>{let g=where.value,name=G[g]?.name;if(g==='+'){name=fresh.value.trim();if(!name)return fresh.focus();g='own_'+slug(name)}const id=slug(box.value);if(!id)return;P.own[g]??={name,activities:{}};P.own[g].activities[id]=box.value.trim();if(!P.hobbies.includes(g+'/'+id))P.hobbies.push(g+'/'+id);box.value='';paint()}},'Add')))}};
+  const slug=t=>[...t.trim().toLowerCase()].map(c=>/[\p{L}\p{N}]/u.test(c)?c:'_').join('').replace(/^_+|_+$/g,'');
+  box.oninput=paint;paint();
+  out.push(el('h2',{},'What do you do often?'),p('Your hobbies settle close calls: when only one model sees paragliding, that is enough if you paraglide. Add anything that is missing, as exactly as you like.','muted'),mine,el('p',{},box),list);
+  // extra tags for the other lists
+  out.push(el('h2',{},'Your own tags'),p('Scenes, subjects or light you want to find later, such as “bush strip” or “our cabin”.','muted'));
+  for(const[f,v]of Object.entries(S.facets)){if(v.max===1)continue;const row=el('div',{className:'chips'}),add=el('input',{placeholder:'add',size:16,ariaLabel:'Add to '+v.name}),key='@'+f;
+    const draw=()=>row.replaceChildren(...Object.entries(P.own[key]?.activities||{}).map(([k,t])=>el('button',{type:'button',title:'Remove',onclick:()=>{delete P.own[key].activities[k];draw()}},t+' ×')),add);
+    add.onkeydown=e=>{if(e.key==='Enter'&&slug(add.value)){e.preventDefault();P.own[key]??={name:null,activities:{}};P.own[key].activities[slug(add.value)]=add.value.trim();add.value='';draw();add.focus()}};draw();out.push(el('h3',{},v.name),row)}
+  // people
+  const known=S.health?.known||[];if(known.length)out.push(el('h2',{},'Who is always there?'),p('People you live with. Titles never name them, only those who made the trip special.','muted'),el('div',{className:'chips'},...known.map(k=>{const b=el('button',{type:'button',onclick:()=>{P.household.includes(k.person)?P.household=P.household.filter(x=>x!==k.person):P.household.push(k.person);b.setAttribute('aria-pressed',P.household.includes(k.person))}},k.name);b.setAttribute('aria-pressed',P.household.includes(k.person));return b})));
+  // models
+  const radio=(group,value,title,about)=>{const i=el('input',{type:'radio',name:group,checked:P[group]===value,onchange:()=>{P[group]=value}});return el('label',{className:'pick'},i,el('span',{},title,el('small',{},about)))};
+  P.route??=S.route;P.places??=S.places;
+  const how={vote:'all are asked, and two must agree',cascade:'the next is asked only when the last was unsure',first:'the next is asked only when the last failed'};
+  out.push(el('h2',{},'Which models look at your photos?'),...Object.entries(S.routes).map(([k,r])=>radio('route',k,k[0].toUpperCase()+k.slice(1).replaceAll('_',' '),`${r.about} ${r.models.join(', ')}${r.models.length>1?': '+how[r.how]:''}. About ${usd(r.usd*1000)} per 1,000 sets.`)),
+    el('h2',{},'What may they know about places?'),radio('places','off','Nothing','Only the photos and the date.'),radio('places','kind','The country and the kind of place','“Small airfield nearby”, without its name.'),radio('places','name','Names','Town, park or airfield by name.'),radio('places','coordinates','Names and rough coordinates','To about 1 km. Never for spots you are at often, such as home.'),
+    el('h2',{},'May photos leave this server?'),radio('consent',true,'Yes','Small contact sheets only, after your quick look. Never originals, names of people or faces.'),radio('consent',false,'No','Trips are still found, from dates and places.'));
+  out.push(el('div',{className:'bar'},el('button',{className:'go',onclick:async()=>{const r=await post('profile',P);if(r){S=r;draft=structuredClone(S.profile);go(S.sets.some(x=>!x.allowed)?'look':'trips')}}},'Save'),el('span',{className:'muted'},'Names you add here are sent to the models as answer options.')));return out}
+
+function look(){const left=S.sets.filter(s=>!s.allowed),out=[el('h1',{},'A quick look before anything is sent')],g=S.progress.detect,running=(g.queued||0)+(g.running||0);
+  if(running||g.done)out.push(p(running?`Looking at your photos: ${num(g.done||0)} sets done, ${num(running)} to go. ${usd(S.progress.spent)} spent.`:`${num(g.done)} sets done, ${usd(S.progress.spent)} spent. The results are under Trips.`,running?'warn':'good'));
+  if(S.progress.problem&&running)out.push(p('Last problem: '+S.progress.problem,'muted'));
+  if(!left.length)return[...out,p('There is nothing waiting for you here.'),el('button',{className:'go',onclick:()=>go('trips')},'Go to trips')];
+  if(S.alerts.length&&!S.profile.done)out.push(el('p',{className:'warn'},'You have not told Almanac about yourself yet. Doing that first gives better answers for the same money. ',el('button',{onclick:()=>go('you')},'About you')));
+  out.push(p(`Each picture below is exactly what would be sent, to ${S.providers.join(' and ')}, with the date, place and your own tag names. Received pictures, screenshots and photos that look private are already left out, but please check. Tap any set that should stay here.`));
+  const title=Object.fromEntries(S.trips.map(t=>[t.id,t.title])),by=new Map;for(const s of left){const k=s.trip||'';by.has(k)?by.get(k).push(s):by.set(k,[s])}
+  const allow=el('button',{className:'go'}),cost=el('span',{className:'muted'});
+  const label=()=>{const n=left.filter(s=>!hold.has(s.id)).length;allow.textContent=`Allow ${plural(n,'set')}`+(hold.size?`, keep ${num(hold.size)} here`:'');cost.textContent=`About ${usd(n*S.routes[S.route].usd)}, never more than ${usd(Math.max(0,S.progress.budget-S.progress.spent))}.`};
+  for(const[k,sets]of by){const buttons=sets.map(s=>{const small=el('small'),b=el('button',{type:'button'},el('img',{src:`sheets/${s.id}.jpg?${s.sha.slice(0,8)}`,loading:'lazy',alt:'Contact sheet'}),small);
+      b.paint=()=>{const h=hold.has(s.id);b.setAttribute('aria-pressed',h);small.textContent=h?'Stays here':[S.names[s.owner],s.towns[0],s.about.replace(/^Taken: /,'').split(',').slice(0,2).join(',')].filter(Boolean).join(' · ')};b.onclick=()=>{hold.has(s.id)?hold.delete(s.id):hold.add(s.id);b.paint();label()};b.paint();return b});
+    const all=el('button',{type:'button',onclick:()=>{const every=sets.every(s=>hold.has(s.id));sets.forEach(s=>every?hold.delete(s.id):hold.add(s.id));buttons.forEach(b=>b.paint());label()}},'Keep all of these here');
+    out.push(el('div',{className:'row',style:'margin:24px 0 8px'},el('h2',{style:'margin:0'},title[k]||'Other moments'),all),el('div',{className:'sets'},...buttons))}
+  allow.onclick=async()=>{allow.disabled=true;const r=await post('look',{allow:Object.fromEntries(left.filter(s=>!hold.has(s.id)).map(s=>[s.id,s.sha])),refuse:left.filter(s=>hold.has(s.id)).map(s=>s.id)});allow.disabled=false;if(r){hold.clear();await load();go('look')}};
+  label();out.push(el('div',{className:'bar'},allow,cost));return out}
+
+function card(t){const name=el('input',{value:t.title,ariaLabel:'Album name',maxLength:200}),text=el('textarea',{value:t.description,ariaLabel:'Description',maxLength:2000}),A=el('article'),open=t.status==='proposed';name.disabled=text.disabled=!open;
+  const act=async action=>{const r=await post('trip',{id:t.id,action,...(open?{title:name.value,description:text.value}:{})});if(r){Object.assign(t,r.trip);A.replaceWith(card(t))}};
+  const who=Object.entries(t.by).map(([o,n])=>`${num(n)} by ${S.names[o]||'others, from a shared album'}`).join(', ');
+  const status={approved:'Album is being made…',published:'Album made. Everyone on this trip can see it in Immich.',refused:'Not an album.'}[t.status];
+  const side=el('div',{},name,text,
+    t.ideas.length&&open?el('p',{className:'muted'},'Nearby, if you were there: ',...t.ideas.flatMap(([n,why])=>[el('button',{type:'button',title:why,style:'padding:1px 9px;font-size:13px;margin:2px',onclick:e=>{text.value=(text.value.trim()+' '+n+'.').trim();e.target.remove()}},'+ '+n),' '])):null,
+    p(`${plural(t.photos,'photo')}: ${who}. Left out: ${num(t.left_out)} near-duplicates, received or private-looking.`,'muted'),
+    p(t.looked_at?`Based on ${plural(t.looked_at,'moment')} looked at: ${t.activities.join(', ')||'nothing clear'}.`:'Not looked at yet: named from dates and places only.','muted'),
+    t.people.length?null:t.activities.some(a=>/children|family|meals|birthday/.test(a))&&open?p('This looks like a visit. Name the people in Immich, or write who it was with.','warn'):null,
+    t.album?p(`Your album “${t.album.name}” already holds ${pct(t.album.share)} of these.`,'warn'):null,
+    status?p(status,t.status==='published'?'good':'muted'):null,
+    el('div',{className:'row'},...(open?[el('button',{className:'go',onclick:()=>act('approve')},t.members.length>1?'Make the shared album':'Make the album'),el('button',{onclick:()=>act('save')},'Save words'),el('button',{onclick:()=>act('refuse')},'Not an album')]:t.status!=='published'?[el('button',{onclick:()=>act('reopen')},'Undo')]:[])));
+  A.append(el('img',{src:`sheets/trip-${t.id}.jpg`,loading:'lazy',alt:'Photos from this trip'}),side);return A}
+function trips(){const T=S.trips,open=T.filter(t=>t.status==='proposed'),P=pool(),out=[el('h1',{},'Trips')];
+  out.push(p(P?`Photos of ${P.members.map(m=>S.names[m]).join(' and ')} are treated as one library, because you share everything with each other. Each album is shared with both.`:'Change any word, then make the album.'));
+  const waiting=S.sets.filter(s=>!s.allowed).length;if(waiting)out.push(el('p',{className:'warn'},`${plural(waiting,'set')} still wait for your quick look. Until then most titles come from dates and places only. `,el('button',{onclick:()=>go('look')},'Quick look')));
+  const views={open:['To decide',open],album:['Already in an album',open.filter(t=>t.album)],done:['Decided',T.filter(t=>t.status!=='proposed')]};views.open[1]=open.filter(t=>!t.album);
+  out.push(el('div',{className:'chips'},...Object.entries(views).map(([k,[n,l]])=>{const b=el('button',{onclick:()=>{only=k;show()}},`${n} (${l.length})`);b.setAttribute('aria-pressed',only===k);return b})));
+  const list=views[only][1];return[...out,...(list.length?list.map(card):[p('Nothing here.')])]}
+
+const pages={check,you,look,trips};
+function show(){for(const b of document.querySelectorAll('nav button'))b.dataset.to===tab?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current');$('#who').textContent=S.names[S.user];$('#main').replaceChildren(...pages[tab]().filter(Boolean))}
+function go(t){tab=t;location.hash=t;show();scrollTo(0,0)}
+async function load(){const r=await fetch('state');if(!r.ok)throw 0;S=await r.json();draft=structuredClone(S.profile)}
+async function poll(){clearTimeout(timer);const g=S.progress,before=(g.detect.queued||0)+(g.detect.running||0)+(g.publish.queued||0)+(g.publish.running||0);
+  if(before)try{S.progress=await(await fetch('progress')).json();const f=document.activeElement;if(!(f&&['INPUT','TEXTAREA'].includes(f.tagName))&&(tab==='look'||tab==='trips')){const y=scrollY;if(tab==='trips'){const n=await(await fetch('trips')).json();const same=JSON.stringify(n.map(t=>[t.id,t.status,t.looked_at]))===JSON.stringify(S.trips.map(t=>[t.id,t.status,t.looked_at]));if(!same&&!edited()){S.trips=n;show();scrollTo(0,y)}}else if(!S.sets.some(s=>!s.allowed)){show();scrollTo(0,y)}}}catch{}
+  timer=setTimeout(poll,5000)}
+const edited=()=>[...document.querySelectorAll('article input,article textarea')].some(x=>x.value!==x.defaultValue&&!S.trips.some(t=>t.title===x.value||t.description===x.value));
+for(const b of document.querySelectorAll('nav button'))b.onclick=()=>go(b.dataset.to);
+load().then(()=>{if(S.version!==1){document.body.textContent='This page was updated. Please start it again.';return}const h=location.hash.slice(1);go(pages[h]?h:S.profile.done?(S.sets.some(s=>!s.allowed)?'look':'trips'):'check');poll()}).catch(()=>$('#main').textContent='Could not load. Is the page still running?');
+</script></html>

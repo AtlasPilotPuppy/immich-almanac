@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from benchkit import places
+from almanac import places
 
 SQUARE = np.array([[-110.0, 44.0], [-109.0, 44.0], [-109.0, 45.0], [-110.0, 45.0], [-110.0, 44.0]])
 HOLE = np.array([[-109.6, 44.4], [-109.4, 44.4], [-109.4, 44.6], [-109.6, 44.6], [-109.6, 44.4]])

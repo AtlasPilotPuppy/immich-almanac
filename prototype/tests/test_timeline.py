@@ -1,6 +1,6 @@
 import numpy as np
 
-from benchkit import timeline as t
+from almanac.moments import timeline as t
 
 HOME, FAR, FARTHER = (40.0, -100.0), (42.0, -100.0), (44.0, -100.0)
 

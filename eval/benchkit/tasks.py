@@ -12,9 +12,12 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image
 
+from almanac.sheets import jpeg, sheet
 from benchkit import DATA
+
+CONTRACTS = Path(__file__).resolve().parents[2] / "contracts" / "taxonomy"
 
 EVENTS = {
     "Architecture": "photographing buildings", "BeachTrip": "beach trip", "Birthday": "birthday party",
@@ -53,30 +56,6 @@ IMPORTANCE = Question("importance", "score", "How much would the album's owner w
 QUALITY = Question("quality", "score", "Rate the technical quality: focus, noise, exposure, colour.",
                    levels=("bad", "poor", "fair", "good", "excellent"))
 EVENT = Question("event", "choice", "What event do these photos from one album show?", options=tuple(EVENTS.items()))
-
-def jpeg(path, side=768) -> bytes:
-    image = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
-    image.thumbnail((side, side))
-    out = io.BytesIO()
-    image.save(out, "JPEG", quality=85)
-    return out.getvalue()
-
-
-def sheet(paths, columns, tile, numbered=False) -> bytes:
-    rows = -(-len(paths) // columns)
-    canvas = Image.new("RGB", (columns * tile, rows * tile), "black")
-    for i, path in enumerate(paths):
-        image = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
-        image.thumbnail((tile - 6, tile - 6))
-        x, y = i % columns * tile, i // columns * tile
-        canvas.paste(image, (x + (tile - image.width) // 2, y + (tile - image.height) // 2))
-        if numbered:
-            draw = ImageDraw.Draw(canvas)
-            draw.rectangle((x, y, x + 44, y + 40), fill="white")
-            draw.text((x + 8, y + 2), str(i + 1), fill="black", font_size=32)
-    out = io.BytesIO()
-    canvas.save(out, "JPEG", quality=85)
-    return out.getvalue()
 
 
 def _load(name):
@@ -189,7 +168,7 @@ def _family_photo(key):
 
 def taxonomy():
     """{group: {"name", "activities": {id: text}}}: the defaults plus whatever the family added."""
-    groups = tomllib.loads((Path(__file__).resolve().parents[1] / "activities.toml").read_text())
+    groups = tomllib.loads((CONTRACTS / "activities.toml").read_text())
     for g, added in own_names().items():
         if g.startswith("@"):  # an own option of a facet, see facets()
             continue
@@ -199,7 +178,7 @@ def taxonomy():
 
 def facets(for_provider=False):
     """{facet: {"name", "ask", "min", "options"}} with own options, which providers see only once approved."""
-    out = tomllib.loads((Path(__file__).resolve().parents[1] / "facets.toml").read_text())
+    out = tomllib.loads((CONTRACTS / "facets.toml").read_text())
     own = own_names()
     used = {(f, x) for label in allowed_answers() for f, xs in label.get("facets", {}).items()
             for x in xs} if for_provider else set()
@@ -246,9 +225,9 @@ def _hints():
 def family_suggest(places="off", labelled_only=False):
     """Activities and every dimension in one request: a first guess for a person to accept or correct.
 
-    places: how much of the optional place layer the model sees, see benchkit.places.
+    places: how much of the optional place layer the model sees, see almanac.places.
     """
-    from benchkit.places import text
+    from almanac.places import text
     hints = _hints() if places != "off" else {}
     flat = flat_question()
     questions = [Question("activity", "multi", f"What are the people doing, or what is being visited, {ASK}? "
@@ -277,7 +256,7 @@ def refused_ids():
 
 def sendable():
     """What providers may see: the defaults, and own names only if an approved label uses them."""
-    defaults = tomllib.loads((Path(__file__).resolve().parents[1] / "activities.toml").read_text())
+    defaults = tomllib.loads((CONTRACTS / "activities.toml").read_text())
     used = {x for label in allowed_answers() for x in label["labels"]}
     out = {}
     for g, v in taxonomy().items():

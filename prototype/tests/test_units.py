@@ -5,13 +5,14 @@ import httpx
 import jsonschema
 import pytest
 
-from almanac.config import ConsentMode, Settings, cloud_allowed
-from almanac.models import ModelSpec, Request, RequestRejected
-from almanac.models.fireworks import Fireworks
+from almanac.config import ConsentMode, ModelSpec, ProviderSpec, Settings, cloud_allowed
+from almanac.models import Request, RequestRejected
+from almanac.models.chat import Chat
 from almanac.source.paths import map_path
 
 ROOT = Path(__file__).resolve().parents[2]
 MODEL = ModelSpec("m", 1.0, 2.0, 100)
+HOST = ProviderSpec("https://models.test/chat", "KEY")
 REQ = Request("t1", "hi", {"type": "object"}, images=(b"x",))
 
 
@@ -48,10 +49,10 @@ def test_contract_schemas_are_valid():
 
 
 def _client(handler):
-    return Fireworks("k", transport=httpx.MockTransport(handler), sleep=lambda s: None)
+    return Chat(HOST, "k", transport=httpx.MockTransport(handler), sleep=lambda s: None)
 
 
-def test_fireworks_retries_then_parses():
+def test_chat_retries_then_parses():
     seen = []
 
     def handler(request):
@@ -66,7 +67,7 @@ def test_fireworks_retries_then_parses():
     assert seen[0]["messages"][0]["content"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
 
 
-def test_fireworks_client_error_is_not_billed():
+def test_chat_client_error_is_not_billed():
     with pytest.raises(RequestRejected):
         _client(lambda r: httpx.Response(400)).complete(MODEL, REQ)
 
@@ -87,5 +88,5 @@ def test_possibly_billed_failures_are_not_retried_or_called_free(status):
 @pytest.mark.parametrize("key", ["sk-se\ncret", "sk se", "sk-\u00e9", "   "])
 def test_bad_key_is_rejected_without_echoing_it(key):
     with pytest.raises(ValueError) as error:
-        Fireworks(key)
+        Chat(HOST, key)
     assert "sk" not in str(error.value)

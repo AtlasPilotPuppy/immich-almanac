@@ -1,6 +1,6 @@
 # Requirements added after the first plan
 
-Agreed scope, not built yet. Each needs a full spec before its phase starts.
+Agreed scope. R5 is built and R1, R3 and R4 in part; R2 needs a full spec before its phase starts.
 
 ## R1. Dimensions
 A moment is described along separate dimensions. Mixing them in one list made people file "lake" and
@@ -18,7 +18,7 @@ A moment is described along separate dimensions. Mixing them in one list made pe
 
 All image dimensions are asked in one request, so the photos are paid for once. Each can filter
 search, albums and books ("desert trips with the dog"). Users can add options to every list except
-how much it matters. Defaults: `eval/facets.toml`.
+how much it matters. Defaults: `contracts/taxonomy/facets.toml`.
 
 ### Two-layer activities
 1. Every moment gets a **group** (snow sports, air sports, celebrations) and, when clear enough, a
@@ -47,7 +47,7 @@ how much it matters. Defaults: `eval/facets.toml`.
    blocked button always says why. The picker is search-first, shows groups before activities, offers recently used ones, and works
    by keyboard and on a phone.
 
-Defaults: `eval/activities.toml` (moves to `contracts/` when Phase 3 starts).
+Defaults: `contracts/taxonomy/activities.toml`.
 
 ## R4. Longer spans of time
 1. Moments build outings, and outings build trips or multi-day events, with series above them
@@ -64,6 +64,16 @@ Defaults: `eval/activities.toml` (moves to `contracts/` when Phase 3 starts).
    undone by a later run, and both are used to calibrate the splitting rules.
 4. Corrections are kept as the truth, and used to measure and tune detection for that library.
 5. Nothing is sent for detection until consent covers it (here: a quick screen of the sets).
+
+## R5. Before the first paid run
+1. **Library check**, free and local: photos with a place by year, before and after borrowing from neighbours;
+   cameras that save no place; people worth naming first; received pictures and photos without camera details.
+   Each finding says what to do in Immich and roughly how many photos it helps.
+2. **Setup:** hobbies, own activities and tags, who lives in the household, which models, what they may know
+   about places, and consent. The page warns about what is missing. Only consent blocks.
+3. The estimated cost and the hard limit are shown beside the button that releases photos.
+4. Providers and models are the admin's list; users pick a route from it. A router can be one of them.
+5. One approval per trip, then an ordinary Immich album that everyone in the group sees.
 
 ## R2. Things people can make
 | Item | Built from |

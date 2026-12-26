@@ -1,7 +1,8 @@
-# Idle container that holds the provider keys for the model bake-off.
-# Start it with your secrets manager, then: docker exec almanac-bench python -m benchkit.run ...
-# Anyone who can use docker on this host can read these keys, so use dedicated ones with a low
-# monthly limit, and stop the container when the bake-off is over.
+# The one container that holds provider and Immich keys. It runs the worker, and the model bake-off:
+#   docker exec almanac-bench python -m benchkit.run ...
+# Start it with your secrets manager. It sees code (read only), contact sheets (read only) and the almanac schema;
+# never Immich's photos or tables. Anyone who can use docker on this host can read these keys, so use dedicated
+# ones with a low monthly limit.
 name: almanac
 services:
   bench:
@@ -13,9 +14,28 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 2g
+    restart: unless-stopped
     environment:
       PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+      ALMANAC_CONFIG: /almanac/local/almanac.toml
       FIREWORKS_API_KEY: ${FIREWORKS_API_KEY:?set by the secrets manager}
       OPENAI_API_KEY: ${OPENAI_API_KEY:?set by the secrets manager}
-    # This container holds keys: the code it runs is read-only, only results are writable.
-    volumes: ["../../eval:/bench:ro", "../../eval/data:/bench/data"]
+      IMMICH_API_KEY: ${IMMICH_API_KEY:-}  # only needed to make albums
+    env_file: [../../local/worker.env]  # ALMANAC_DSN only: the role that owns the almanac schema and nothing else
+    volumes:
+      - ../../eval:/almanac/eval:ro
+      - ../../eval/data:/almanac/eval/data
+      - ../../prototype:/almanac/prototype:ro
+      - ../../contracts:/almanac/contracts:ro
+      - ../../local/almanac.toml:/almanac/local/almanac.toml:ro
+      - ../../local/almanac-data/sheets:/almanac/local/almanac-data/sheets:ro
+    networks: [worker, database]
+networks:
+  worker:  # the way out to the providers and to Immich; pick a subnet your firewall lets reach Immich
+    ipam:
+      config:
+        - subnet: ${ALMANAC_SUBNET:-172.16.128.0/24}
+  database:  # where the almanac schema lives; here the restored copy, which has no way out to the internet
+    external: true
+    name: ${ALMANAC_DB_NETWORK:-almanac-test_isolated}

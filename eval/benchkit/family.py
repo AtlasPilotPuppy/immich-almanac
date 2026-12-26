@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import os
 import random
-import re
 import secrets
 import sys
 import threading
@@ -24,22 +23,14 @@ from pathlib import Path
 
 import numpy as np
 
+from almanac.moments.segment import split, stray
+from almanac.tagger import ORDINARY, PRIVATE
 from benchkit import DATA
 from benchkit.data import SEED, _even
 from benchkit.local import _predict, _save, _unit
 from benchkit.tasks import FAMILY, SAMPLE, best_photos, facets, fingerprint, jpeg, own_names, screened, sheet, taxonomy, tiles
 
 LOCAL = DATA.parents[1] / "local"  # ids and paths stay here, outside the folder the key container sees
-SENSITIVE = ["a nude or partly undressed person", "a baby or child in the bath", "a person in underwear",
-             "a woman breastfeeding", "a childbirth or hospital delivery photo", "a wound, rash or medical photo",
-             "a passport or identity card", "a bank card, bank statement or tax form",
-             "a medical report or prescription", "a screenshot of a private chat"]
-ORDINARY = ["people smiling at the camera", "a landscape", "a group of friends", "a building", "food on a table",
-            "a child playing outdoors", "a street", "people at a party", "an animal", "people in winter clothes",
-            "people at the beach", "a room in a house", "a car", "a portrait of a person",
-            "a screenshot of a website or app", "a computer screen", "a printed document or letter",
-            "a product label", "a receipt"]
-
 
 def vectors():
     import psycopg
@@ -84,15 +75,6 @@ def _share(vecs, wanted, neutral):
     return p[:, :len(wanted)].sum(1) / p.sum(1)
 
 
-def stray(name, camera, own):
-    """Why a photo probably does not belong to the occasion, or None. own: most photos there have a camera."""
-    if re.match(r"(?i)screen", name):
-        return "screenshot"
-    if not camera and own:
-        return "from WhatsApp" if re.search(r"-WA\d", name) else "no camera details, probably received or saved"
-    return None
-
-
 def traits():
     import psycopg
     folder = LOCAL / "family-vectors"
@@ -108,16 +90,6 @@ def without_strays(ids, known):
     return [i for i in ids if not stray(*known[i], own)] or ids
 
 
-def split(ids, when, vecs, gap=600, alike=0.65):
-    """Cut where a pause of `gap` seconds also changes the scene; see docs/pipeline/moments-and-trips.md."""
-    cuts = [(float(_unit(vecs[ids[:c]].mean(0)) @ _unit(vecs[ids[c:]].mean(0))), c)
-            for c in range(2, len(ids) - 1) if when[ids[c]] - when[ids[c - 1]] >= gap]
-    if not cuts or min(cuts)[0] >= alike:
-        return [ids]
-    c = min(cuts)[1]
-    return split(ids[:c], when, vecs, gap, alike) + split(ids[c:], when, vecs, gap, alike)
-
-
 def pick(activities=90, at_random=40, best=30, rounds=1, letter="f"):
     import httpx
     if any((FAMILY / f).exists() for f in ("labels.json", "screened.json", "tiles.json")):
@@ -128,7 +100,7 @@ def pick(activities=90, at_random=40, best=30, rounds=1, letter="f"):
         text = lambda items: np.stack([_unit(_predict(c, "textual", f"a photo of {t}")) for t in items])
         known = {f"{g}/{k}": d for g, v in taxonomy().items() if g != "other" for k, d in v["activities"].items()}
         names = list(known)
-        acts, sensitive, ordinary = text(list(known.values())), text(SENSITIVE), text(ORDINARY)
+        acts, sensitive, ordinary = text(list(known.values())), text(PRIVATE), text(ORDINARY)
     held = _share(vecs, sensitive, ordinary) > 0.3
     maps = [pair.split("=", 1) for pair in os.environ["BENCH_PATHS"].split(";")]  # container=host;...
 

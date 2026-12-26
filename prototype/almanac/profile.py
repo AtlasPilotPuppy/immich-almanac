@@ -1,0 +1,84 @@
+"""What a person tells Almanac about themselves, and what is still worth telling it."""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from uuid import UUID
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+from almanac import taxonomy
+from almanac.config import PLACE_LEVELS, Settings
+
+
+@dataclass
+class Profile:
+    hobbies: list[str] = field(default_factory=list)    # "air/paragliding"
+    own: dict = field(default_factory=dict)             # added activities and options, see almanac.taxonomy
+    household: list[str] = field(default_factory=list)  # person ids seen all the time: never named in a title
+    route: str | None = None                            # which models to use; None: the instance default
+    places: str | None = None                           # what a model may be told about places
+    done: bool = False                                  # the person has been through the setup page
+    consent: bool | None = None                         # stored in its own column, which the gateway checks
+
+
+def load(conn: psycopg.Connection, owner: UUID) -> Profile:
+    row = conn.execute("SELECT profile, cloud_consent FROM almanac.user_setting WHERE owner_id=%s", (owner,)).fetchone()
+    return Profile(**{**row[0], "consent": row[1]}) if row else Profile()
+
+
+def save(conn: psycopg.Connection, owner: UUID, p: Profile) -> None:
+    data = asdict(p)
+    consent = data.pop("consent")
+    conn.execute("INSERT INTO almanac.user_setting (owner_id, cloud_consent, profile) VALUES (%s,%s,%s) "
+                 "ON CONFLICT (owner_id) DO UPDATE SET cloud_consent=excluded.cloud_consent, "
+                 "profile=excluded.profile, updated_at=now()", (owner, consent, Jsonb(data)))
+
+
+def clean(body: dict, settings: Settings) -> Profile:
+    """A profile from the setup page. Raises ValueError on anything that does not fit."""
+    own: dict = {}
+    for g, v in dict(body.get("own") or {}).items():
+        added = {taxonomy.slug(taxonomy.tidy(t)): taxonomy.tidy(t) for t in v["activities"].values()}
+        added.pop("", None)
+        if g.startswith("@"):
+            if g[1:] not in taxonomy.facets():
+                raise ValueError("unknown list")
+            key, name = g, None
+        else:
+            name = taxonomy.tidy(v.get("name") or "")
+            key = g if g in taxonomy.activities() else "own_" + taxonomy.slug(name)
+            if key == "own_":
+                raise ValueError("a group needs a name")
+        if added:
+            own.setdefault(key, {"name": name, "activities": {}})["activities"].update(added)
+    if sum(len(v["activities"]) for v in own.values()) > 200:
+        raise ValueError("too many own entries")  # every entry is sent, and paid for, with every set
+    known = taxonomy.names(own)
+    route, places, consent = body.get("route"), body.get("places"), body.get("consent")
+    if route is not None and route not in settings.routes:
+        raise ValueError("unknown model choice")
+    if places is not None and places not in PLACE_LEVELS:
+        raise ValueError("unknown place level")
+    if consent not in (True, False, None):
+        raise ValueError("consent must be yes, no or unset")
+    return Profile(hobbies=[h for h in dict.fromkeys(body.get("hobbies") or []) if h in known][:60], own=own,
+                   household=[str(UUID(x)) for x in body.get("household") or []][:100], route=route, places=places,
+                   done=True, consent=consent)
+
+
+def alerts(p: Profile, settings: Settings, allowed: bool) -> list[str]:
+    """What to sort out before the first paid run. Shown, never blocking, except consent."""
+    out = []
+    if not allowed:
+        out.append("Cloud detection is off for you, so trips get names from dates and places only.")
+    if not p.hobbies:
+        out.append("No hobbies chosen. Tick what you do often: it settles close calls, such as paragliding or skydiving.")
+    if not p.own:
+        out.append("No own activities added. If something you do is missing from the list, add it before the run: "
+                   "adding it later means paying to look at those photos again.")
+    if not p.household:
+        out.append("Nobody is marked as living with you, so a trip title may name someone who is always there.")
+    if p.route is None and len(settings.routes) > 1:
+        out.append(f"Using the default model choice, '{settings.default_route}'.")
+    return out if not p.done or not allowed else [a for a in out if not a.startswith("No ")]

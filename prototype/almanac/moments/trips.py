@@ -1,0 +1,197 @@
+"""Trips of a group: each person's own trips, joined when they were in the same place on the same day."""
+from __future__ import annotations
+
+import hashlib
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from almanac.moments.timeline import AWAY_KM, DAY, NIGHT, fill, from_home, homes, km, outings, trips
+from almanac.source.db import LIBRARY
+
+ALIKE, BURST = 0.95, 10  # near-identical shots within ten seconds: one is enough for an album
+
+
+@dataclass
+class Photos:
+    """One person's photos in time order, as parallel lists."""
+    rows: dict[str, list]
+    when: np.ndarray
+    own_place: np.ndarray   # NaN without GPS
+    place: np.ndarray       # borrowed from a neighbour where missing
+    day: np.ndarray
+    vecs: np.ndarray | None = None
+    left_out: dict[str, str] = field(default_factory=dict)  # photo id -> why
+
+    @classmethod
+    def of(cls, rows, vectors=()):
+        cols = dict(zip(LIBRARY, map(list, zip(*rows)))) if rows else {c: [] for c in LIBRARY}
+        when = np.array(cols["when"], float)
+        raw = np.array([(np.nan, np.nan) if a is None or b is None else (a, b) for a, b in zip(cols["lat"], cols["lon"])], float).reshape(-1, 2)
+        vecs, at = None, {i: n for n, i in enumerate(cols["id"])}
+        for i, v in vectors:
+            if vecs is None:
+                vecs = np.zeros((len(when), len(v)), np.float32)
+            if i in at:
+                vecs[at[i]] = v
+        return cls(cols, when, raw, fill(when, raw) if len(when) else raw, ((when - NIGHT) // DAY).astype(int), vecs)
+
+    def __len__(self):
+        return len(self.when)
+
+
+@dataclass
+class Trip:
+    first: int
+    last: int
+    travellers: dict   # owner -> (first day, last day)
+    photos: list       # (owner, index), in time order
+
+
+def own_trips(p: Photos):
+    """[(first day, last day)] and the homes they are away from."""
+    if not len(p):
+        return [], {}
+    home = homes(p.day, p.place)
+    return [(a, b) for a, b, _ in trips(p.when, p.place, home)], home
+
+
+def home_regions(p: Photos) -> set[str]:
+    """States someone has a home in, so a trip is not named after them when it went anywhere else."""
+    seen = Counter()
+    for half, bases in (homes(p.day, p.place) if len(p) else {}).items():
+        for i in np.flatnonzero((p.day // 182 == half) & ~np.isnan(p.own_place[:, 0])):
+            if from_home(p.own_place[i], bases[:1]) <= AWAY_KM and p.rows["state"][i]:
+                seen[p.rows["state"][i]] += 1
+    return {s for s, n in seen.items() if n >= 0.2 * sum(seen.values())}
+
+
+def beside(p, q, first, last):
+    """Whether two people were within reach of each other on at least half of these days. Compares their closest
+    photos, because the middle of a day on the road says little."""
+    near = 0
+    for d in range(first, last + 1):
+        a, b = (x.place[(x.day == d) & ~np.isnan(x.place[:, 0])] for x in (p, q))
+        near += len(a) > 0 and len(b) > 0 and bool((km(a[:, None], b[None]) <= AWAY_KM).any())
+    return near * 2 >= last - first + 1
+
+
+def where(p: Photos, first, last):
+    """{day: middle of that day's places}"""
+    out = {}
+    for d in range(first, last + 1):
+        spot = p.place[(p.day == d) & ~np.isnan(p.place[:, 0])]
+        if len(spot):
+            out[d] = np.median(spot, 0)
+    return out
+
+
+def together(libraries: dict, others: Photos | None = None, only: set | None = None) -> list[Trip]:
+    """libraries: owner -> Photos. others: photos of more people that everyone here can see.
+    only: ids the group may use, when that is less than the whole libraries."""
+    single, home = [], {}
+    for owner, p in libraries.items():
+        found, home[owner] = own_trips(p)
+        single += [(owner, a, b, where(p, a, b)) for a, b in found]
+    parent = list(range(len(single)))
+
+    def root(i):
+        while parent[i] != i:
+            i = parent[i]
+        return i
+    for i, (o1, a1, b1, w1) in enumerate(single):
+        for j in range(i):
+            o2, a2, b2, w2 = single[j]
+            if o1 != o2 and a1 <= b2 and a2 <= b1 and (
+                    any(km(w1[d], w2[d]) <= AWAY_KM for d in w1.keys() & w2.keys())
+                    or beside(libraries[o1], libraries[o2], *min((a1, b1), (a2, b2), key=lambda x: x[1] - x[0]))):
+                parent[root(i)] = root(j)
+    joined = defaultdict(list)
+    for i, s in enumerate(single):
+        joined[root(i)].append(s)
+    out = []
+    for parts in joined.values():
+        first, last = min(p[1] for p in parts), max(p[2] for p in parts)
+        path = defaultdict(list)
+        for _, _, _, w in parts:
+            for d, spot in w.items():
+                path[d].append(spot)
+        chosen = {}
+        for owner, a, b, _ in parts:
+            p = libraries[owner]
+            for i in np.flatnonzero((p.day >= a) & (p.day <= b)):
+                base = home[owner].get(int(p.day[i] // 182))
+                known = not np.isnan(p.place[i, 0])
+                if not (known and base is not None and from_home(p.place[i], base) <= AWAY_KM):  # packing at home
+                    chosen[owner, int(i)] = p.when[i]
+        travellers = {}
+        for owner, a, b, _ in parts:
+            x = travellers.get(owner, (a, b))
+            travellers[owner] = (min(a, x[0]), max(b, x[1]))
+        guests = [(o, p) for o, p in libraries.items() if o not in travellers] + ([("", others)] if others is not None else [])
+        for owner, p in guests:  # took photos beside the travellers, without a trip of their own
+            for i in np.flatnonzero((p.day >= first) & (p.day <= last) & ~np.isnan(p.place[:, 0])):
+                if any(km(p.place[i], spot) <= AWAY_KM for spot in path.get(int(p.day[i]), [])):
+                    chosen[owner, int(i)] = p.when[i]
+        photos = [k for k, _ in sorted(chosen.items(), key=lambda x: (x[1], str(x[0][0]), x[0][1]))]
+        lib = lambda o: libraries.get(o, others)
+        if only is not None:
+            photos = [(o, i) for o, i in photos if lib(o).rows["id"][i] in only]
+        if photos:
+            out.append(Trip(first, last, travellers, photos))
+    return sorted(out, key=lambda t: -t.first)
+
+
+def for_album(photos, lib):
+    """Photos worth showing: no strays, no private ones, one of each burst, stack or shared copy."""
+    kept, checksums = [], {}
+    for o, i in photos:
+        p = lib(o)
+        r = p.rows
+        if r["id"][i] in p.left_out or r["spare"][i] or r["checksum"][i] in checksums or not r["preview"][i]:
+            continue
+        checksums[r["checksum"][i]] = True
+        twin = next((k for k in range(len(kept) - 1, max(-1, len(kept) - 6), -1) if kept[k][0] == o
+                     and p.when[i] - p.when[kept[k][1]] <= BURST and p.vecs is not None
+                     and float(p.vecs[i] @ p.vecs[kept[k][1]]) >= ALIKE), None)
+        if twin is None:
+            kept.append((o, i))
+        elif r["liked"][i] > r["liked"][kept[twin][1]]:
+            kept[twin] = (o, i)
+    return kept
+
+
+def stops(photos, lib, index):
+    """[(day, photos, city, state, country, [nearby places], middle)], one per outing with a location."""
+    if not photos:
+        return []
+    when = np.array([lib(o).when[i] for o, i in photos])
+    place = np.array([lib(o).place[i] for o, i in photos])
+    cuts, out = np.r_[outings(when, place), len(photos)], []
+    for a, b in zip(cuts, cuts[1:]):
+        spot = place[a:b][~np.isnan(place[a:b, 0])]
+        if len(spot):
+            text = Counter(tuple(lib(o).rows[c][i] for c in ("city", "state", "country")) for o, i in photos[a:b]
+                           if lib(o).rows["country"][i]).most_common(1)
+            near = index.near(*np.median(spot, 0)) if index else []
+            out.append((int((when[a] - NIGHT) // DAY), int(b - a), *(text[0][0] if text else (None,) * 3), near,
+                        [round(float(x), 3) for x in np.median(spot, 0)]))
+    return out
+
+
+def same(decided: dict, found: list) -> dict:
+    """{index of a trip just found: id of the trip a person decided on}, each used once, best match first. They are the
+    same trip when they share at least half of the larger one, so a refused day does not hide the long trip around it."""
+    pairs = sorted(((len(v & mine) / max(len(v), len(mine)), k, n) for k, v in decided.items()
+                    for n, mine in enumerate(found) if v & mine), reverse=True)
+    out = {}
+    for share, k, n in pairs:
+        if share >= 0.5 and n not in out and k not in out.values():
+            out[n] = k
+    return out
+
+
+def trip_id(members, first_photo):
+    """Stable while the first photo stays: a person's title and decision survive a rebuild."""
+    return hashlib.sha256("|".join([*map(str, sorted(members)), first_photo]).encode()).hexdigest()[:16]

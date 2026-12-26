@@ -72,7 +72,7 @@ The samples are small; treat the numbers as direction, not accuracy.
 
 ## Does it help a model recognise activities? Barely
 
-80 labelled moments, the same model with and without the place layer (`eval/benchkit/places.py`):
+80 labelled moments, the same model with and without the place layer (`prototype/almanac/places.py`):
 
 | Model | Kind only | Names | Names and coordinates |
 |---|---|---|---|

@@ -1,0 +1,275 @@
+"""The stages against a real (schema-only) Immich database, with synthetic people and pictures."""
+import uuid
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from PIL import Image
+
+from almanac import places, profile, worker
+from almanac.config import ModelSpec, ProviderSpec, Route, Settings
+from almanac.jobs import Queue
+from almanac.models import Reply
+from almanac.pipeline import Pipeline
+from almanac.source.db import ImmichDB
+from almanac.web import Site
+
+HOME, FAR = (40.0, -100.0), (44.0, -100.0)
+START = datetime(2023, 5, 1, 12, tzinfo=timezone.utc)
+ANSWER = ('{"activity": ["trail/camping"], "scene": ["lake"], "subject": ["group"], "light": [], "matters": "nice"}')
+
+
+class World:
+    """Two partners who share both ways, a third person who receives but does not give, and a stranger."""
+
+    def __init__(self, conn, dsn, make, folder):
+        self.conn, self.make, self.folder = conn, make, folder
+        self.a, self.b, self.c, self.stranger = (make.user() for _ in range(4))
+        for x, y in ((self.a, self.b), (self.b, self.a), (self.a, self.c)):
+            conn.execute('INSERT INTO public.partner ("sharedById","sharedWithId","inTimeline") VALUES (%s,%s,true)', (x, y))
+        Image.new("RGB", (250, 250), "green").save(folder / "small.jpg")
+        for owner, state in ((self.a, "Home"), (self.b, "Home")):
+            for d in range(30):
+                self.photo(owner, d, HOME, "Hometown", state)
+        for d in (30, 31, 32):
+            for n in range(6):
+                self.photo(self.a, d, FAR, "Faraway", "Beyond", minutes=n)
+        self.theirs = [self.photo(self.b, d, FAR, "Faraway", "Beyond", minutes=n + 30) for d in (31, 32) for n in range(5)]
+        self.settings = Settings(budget_usd=1.0, data_dir=folder / "data", path_map={"/up": str(folder)}, places_level="off",
+                                 providers={"p": ProviderSpec("u", "K")}, models={m: ModelSpec(m, 1, 1, 100, "p") for m in "xy"},
+                                 routes={"both": Route(("x", "y"))}, default_route="both")
+        self.pipe = Pipeline(self.settings, ImmichDB(dsn), conn, places.Index([], []))
+        self.pipe.tagger.private = lambda vecs: ~vecs.any(1) & False
+        self.pipe.tagger.tags = lambda mean, names: "camping 0.9"
+
+    def photo(self, owner, day, place, city, state, minutes=0):
+        i = self.make.asset(owner, taken=START + timedelta(days=day, minutes=minutes))
+        self.conn.execute('UPDATE public.asset_exif SET latitude=%s, longitude=%s, city=%s, state=%s, country=\'X\', make=\'Cam\' '
+                          'WHERE "assetId"=%s', (*place, city, state, i))
+        self.conn.execute('INSERT INTO public.asset_file ("assetId", type, path) VALUES (%s,\'thumbnail\',\'/up/small.jpg\'), '
+                          "(%s,'preview','/up/small.jpg')", (i, i))
+        return i
+
+    def group(self, source="partners"):
+        return next(g for g in self.pipe.groups_of(self.a) if g.source == source)
+
+    def consent(self, *people):
+        for x in people:
+            profile.save(self.conn, x, profile.Profile(consent=True))
+
+
+@pytest.fixture
+def world(conn, dsn, make, tmp_path):
+    return World(conn, dsn, make, tmp_path)
+
+
+class Provider:
+    def __init__(self):
+        self.images = []
+
+    def complete(self, model, request):
+        self.images.append(request.images[0])
+        return Reply(ANSWER, 1000, 10)
+
+
+def work(world, dsn, provider=None):
+    provider = provider or Provider()
+    queue, conn = Queue(world.conn), world.conn
+    while job := queue.claim("detect"):
+        worker.handle(conn, world.settings, {"p": provider}, queue, job)
+    return provider
+
+
+def test_partners_get_one_trip_from_both_libraries(world):
+    pipe, group = world.pipe, world.group()
+    assert set(group.members) == {world.a, world.b}
+    assert pipe.build(group, 10)["trips"] == 1
+    trip, = pipe.trips(group.members, "partners")
+    assert trip["title"] == "Faraway, 31 May to 2 Jun 2023" and trip["photos"] == 28
+    assert trip["by"] == {str(world.a): 18, str(world.b): 10}
+    assert pipe.unseen(trip["id"], group.members) == []
+    # The one who only receives has a library of their own, without the others' trips.
+    assert [g.members for g in pipe.groups_of(world.c)] == [(world.c,)]
+    assert not Site(pipe, world.c).trips()
+
+
+def test_nothing_is_sent_without_consent_a_look_and_the_same_picture(world, dsn):
+    pipe, group = world.pipe, world.group()
+    world.consent(world.a)
+    pipe.build(group, 10)
+    site = Site(pipe, world.a)
+    sets = site.sets()
+    assert sets and {s["owner"] for s in sets} == {str(world.a)}  # the partner has not agreed
+    everything = dict(world.conn.execute("SELECT id, sheet_sha FROM almanac.moment WHERE sheet_sha IS NOT NULL").fetchall())
+    assert len(everything) > len(sets)
+    assert not work(world, dsn).images                              # nobody has looked yet
+    first, second = sets[0], sets[1]
+    assert site.post("look", {"allow": {first["id"]: "0" * 64}, "refuse": []})["queued"] == 0  # not the picture shown
+    assert site.post("look", {"allow": {m: s for m, s in everything.items() if m != second["id"]}, "refuse": [second["id"]]})["queued"] == len(sets) - 1
+    (pipe.sheets / f"{first['id']}.jpg").write_bytes(b"swapped")    # changed after the look
+    sent = work(world, dsn)
+    assert len(sent.images) == 2 * (len(sets) - 2) and b"swapped" not in sent.images
+    assert not {second["id"]} & {s["id"] for s in site.sets()}
+    assert site.post("look", {"allow": {second["id"]: second["sha"]}, "refuse": []})["queued"] == 0  # a refusal stays
+
+
+def test_withdrawing_consent_stops_what_is_already_queued(world, dsn):
+    world.consent(world.a, world.b)
+    world.pipe.build(world.group(), 10)
+    site = Site(world.pipe, world.a)
+    assert site.post("look", {"allow": {s["id"]: s["sha"] for s in site.sets()}, "refuse": []})["queued"]
+    for x in (world.a, world.b):
+        profile.save(world.conn, x, profile.Profile(consent=False))
+    assert not work(world, dsn).images
+
+
+def test_a_spent_budget_leaves_jobs_waiting_without_using_up_their_tries(world, dsn):
+    world.consent(world.a, world.b)
+    world.pipe.build(world.group(), 10)
+    site = Site(world.pipe, world.a)
+    site.post("look", {"allow": {s["id"]: s["sha"] for s in site.sets()}, "refuse": []})
+    world.settings = replace(world.settings, budget_usd=0.0)
+    assert not work(world, dsn).images
+    assert world.conn.execute("SELECT DISTINCT state, attempts FROM almanac.job").fetchall() == [("queued", 0)]
+
+
+def test_answers_change_the_words_and_a_person_has_the_last_one(world, dsn):
+    world.consent(world.a, world.b)
+    pipe, group = world.pipe, world.group()
+    pipe.build(group, 10)
+    site = Site(pipe, world.a)
+    site.post("look", {"allow": {s["id"]: s["sha"] for s in site.sets()}, "refuse": []})
+    work(world, dsn)
+    trip, = site.trips()
+    assert trip["activities"] == ["camping"] and trip["description"].startswith("Camping.")
+    site.post("trip", {"id": trip["id"], "action": "save", "title": "Our lake", "description": "Best days."})
+    world.photo(world.a, 30, FAR, "Faraway", "Beyond", minutes=-20)  # an earlier photo arrives: still the same trip
+    fresh = Pipeline(world.settings, pipe.db, world.conn, pipe.index)
+    fresh.tagger = pipe.tagger
+    fresh.build(group, 10)
+    again, = fresh.trips(group.members, "partners")
+    assert (again["id"], again["title"], again["photos"]) == (trip["id"], "Our lake", 29)
+    assert Site(pipe, world.b).post("trip", {"id": trip["id"], "action": "approve", "title": "Our lake", "description": ""})["trip"]["status"] == "approved"
+    for outsider in (world.c, world.stranger):
+        with pytest.raises(ValueError):
+            Site(pipe, outsider).post("trip", {"id": trip["id"], "action": "reopen"})
+        assert Site(pipe, outsider).picture(f"sheets/trip-{trip['id']}.jpg") is None
+
+
+def test_approval_drops_photos_that_are_no_longer_shared(world):
+    pipe, group = world.pipe, world.group()
+    pipe.build(group, 0)
+    trip, = pipe.trips(group.members, "partners")
+    world.conn.execute('DELETE FROM public.partner WHERE "sharedById"=%s', (world.b,))
+    assert set(pipe.unseen(trip["id"], group.members)) == set(world.theirs)
+    pipe.decide(trip["id"], group.members, "approve", "T", "")
+    left = {r[0] for r in world.conn.execute("SELECT asset_id FROM almanac.trip_asset")}
+    assert left and not left & set(world.theirs)
+
+
+def test_photos_in_a_shared_album_join_the_trip_only_when_everyone_is_in_the_album(world):
+    guest = world.photo(world.stranger, 31, FAR, "Faraway", "Beyond", minutes=90)
+    album = uuid.uuid4()
+    world.conn.execute('INSERT INTO public.album (id, "albumName", description) VALUES (%s,\'Friends\',\'\')', (album,))
+    world.conn.execute('INSERT INTO public.album_asset ("albumId","assetId") VALUES (%s,%s)', (album, guest))
+    join = lambda u, role: world.conn.execute('INSERT INTO public.album_user ("albumId","userId",role) VALUES (%s,%s,%s)', (album, u, role))
+    join(world.stranger, "owner")
+    join(world.a, "editor")
+    world.pipe.build_trips(world.group())
+    in_trip = lambda: {r[0] for r in world.conn.execute("SELECT asset_id FROM almanac.trip_asset")}
+    assert guest not in in_trip()
+    join(world.b, "editor")
+    world.pipe.build_trips(world.group())
+    assert guest in in_trip()
+
+
+def test_kept_here_stays_so_when_an_earlier_photo_gives_the_moment_a_new_id(world, dsn):
+    world.consent(world.a)
+    pipe, group = world.pipe, world.group()
+    pipe.build(group, 10)
+    site = Site(pipe, world.a)
+    before = {s["id"] for s in site.sets()}
+    first = world.conn.execute("SELECT id FROM almanac.moment WHERE id = ANY(%s) ORDER BY starts_at LIMIT 1", (list(before),)).fetchone()[0]
+    site.post("look", {"allow": {}, "refuse": [first]})
+    world.photo(world.a, 30, FAR, "Faraway", "Beyond", minutes=-5)
+    fresh = Pipeline(world.settings, pipe.db, world.conn, pipe.index)
+    fresh.tagger = pipe.tagger
+    fresh.build(group, 10)
+    assert {s["id"] for s in Site(fresh, world.a).sets()} == before - {first}
+
+
+def test_a_photo_added_later_needs_a_new_look(world, dsn):
+    world.consent(world.a)
+    pipe, group = world.pipe, world.group()
+    pipe.build(group, 10)
+    site = Site(pipe, world.a)
+    site.post("look", {"allow": {s["id"]: s["sha"] for s in site.sets()}, "refuse": []})
+    world.photo(world.a, 30, FAR, "Faraway", "Beyond", minutes=20)
+    fresh = Pipeline(world.settings, pipe.db, world.conn, pipe.index)
+    fresh.tagger = pipe.tagger
+    fresh.build_moments(world.a)
+    assert len(work(world, dsn).images) == 2 * 2  # three days were allowed, one has changed
+
+
+def test_the_page_stops_showing_what_is_no_longer_shared(world):
+    world.consent(world.a, world.b)
+    pipe, group = world.pipe, world.group()
+    pipe.build(group, 10)
+    site = Site(pipe, world.a)
+    theirs = [s["id"] for s in site.sets() if s["owner"] == str(world.b)]
+    trip, = site.trips()
+    assert theirs and all(site.picture(f"sheets/{m}.jpg") for m in theirs) and site.picture(f"sheets/trip-{trip['id']}.jpg")
+    world.conn.execute('DELETE FROM public.partner WHERE "sharedById"=%s', (world.b,))
+    assert not any(site.picture(f"sheets/{m}.jpg") for m in theirs) and not site.picture(f"sheets/trip-{trip['id']}.jpg")
+    site._read = -1000.0  # half a minute later
+    assert not site.trips() and {s["owner"] for s in site.sets()} == {str(world.a)}
+
+
+def test_an_album_waits_for_a_fresh_look_at_sharing(world, dsn, monkeypatch):
+    pipe, group = world.pipe, world.group()
+    pipe.build(group, 0)
+    trip, = pipe.trips(group.members, "partners")
+    made = []
+    monkeypatch.setattr(worker.albums, "make", lambda conn, api, tid: made.append(tid))
+    monkeypatch.setenv("KEY", "k")
+    settings = replace(world.settings, immich_url="http://immich.test", immich_keys={str(world.a): "KEY"})
+
+    def publish():
+        world.conn.execute("UPDATE almanac.job SET run_after=now()")
+        queue = Queue(world.conn)
+        worker.handle(world.conn, settings, {}, queue, queue.claim("publish"))
+    pipe.decide(trip["id"], group.members, "approve", "T", "")
+    world.conn.execute("UPDATE almanac.trip SET checked_at=now() - interval '1 hour'")
+    publish()
+    assert not made and world.conn.execute("SELECT state, attempts FROM almanac.job").fetchall() == [("queued", 0)]
+    Site(pipe, world.a).progress()  # the page is open: checked again
+    publish()
+    assert made == [trip["id"]]
+    world.conn.execute("UPDATE almanac.trip SET checked_at=now() - interval '1 hour'")
+    world.conn.execute('DELETE FROM public.partner WHERE "sharedById"=%s', (world.b,))
+    pipe.recheck(world.a)
+    assert world.conn.execute("SELECT status FROM almanac.trip").fetchone()[0] == "proposed"
+
+
+def test_agreeing_again_sends_what_was_dropped(world, dsn):
+    world.consent(world.a)
+    pipe = world.pipe
+    pipe.build(world.group(), 10)
+    site = Site(pipe, world.a)
+    allow = lambda: site.post("look", {"allow": {s["id"]: s["sha"] for s in site.sets()}, "refuse": []})["queued"]
+    n = allow()
+    profile.save(world.conn, world.a, profile.Profile(consent=False))
+    assert not work(world, dsn).images
+    world.consent(world.a)
+    assert not any(s["allowed"] for s in site.sets()) and allow() == n
+    assert len(work(world, dsn).images) == 2 * n
+
+
+def test_words_of_a_partner_without_consent_are_not_sent(world):
+    own = {"own_x": {"name": "Secret club", "activities": {"meet": "secret meeting"}}}
+    profile.save(world.conn, world.b, profile.Profile(consent=False, own=own))
+    world.consent(world.a)
+    world.pipe.build(world.group(), 0)
+    assert "own_x" not in worker.own_names(world.conn, world.settings, world.a)
+    profile.save(world.conn, world.b, profile.Profile(consent=True, own=own))
+    assert "own_x" in worker.own_names(world.conn, world.settings, world.a)

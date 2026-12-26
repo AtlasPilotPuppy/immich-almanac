@@ -1,14 +1,11 @@
 """Outings and trips above moments, from time and place only. Local: no model and no upload.
 
-    python -m benchkit.timeline    # BENCH_DSN: build them for the restored library and count them
-
 Photos of one owner in time order -> outings (one day, one area) -> trips (nights away from every home;
 chapters are runs of nights around one base) or, near home, multi-day events (neighbouring busy days). Rules: docs/pipeline/moments-and-trips.md.
 """
 from __future__ import annotations
 
-import os
-from collections import Counter, defaultdict
+from collections import Counter
 
 import numpy as np
 
@@ -113,40 +110,3 @@ def events(when, known_trips):
         else:
             runs.append([d])
     return [(r[0], r[-1]) for r in runs if len(r) > 1]
-
-
-def main():
-    import psycopg
-    with psycopg.connect(os.environ["BENCH_DSN"]) as conn:
-        rows = conn.execute("""
-            select a."ownerId"::text, extract(epoch from a."localDateTime")::float8, e.latitude, e.longitude, a.id::text
-            from asset a left join asset_exif e on e."assetId" = a.id
-            where a.type = 'IMAGE' and a."deletedAt" is null and a.visibility = 'timeline'
-              and a."localDateTime" >= '2022-01-01' order by 1, 2""").fetchall()
-    owner = np.array([r[0] for r in rows])
-    found, near, total = {}, {}, Counter()
-    for o in np.unique(owner):
-        ix = np.flatnonzero(owner == o)
-        when = np.array([rows[i][1] for i in ix])
-        raw = np.array([(np.nan, np.nan) if rows[i][2] is None else rows[i][2:4] for i in ix], float)
-        place = fill(when, raw)
-        day = ((when - NIGHT) // DAY).astype(int)
-        home = homes(day, place)
-        found[o] = trips(when, place, home)
-        near[o] = events(when, found[o])
-        total["events near home"] += len(near[o])
-        total["owner half-years with several homes"] += sum(len(h) > 1 for h in home.values())
-        starts = outings(when, place)
-        total.update(photos=len(ix), own_place=int((~np.isnan(raw[:, 0])).sum()),
-                     placed=int((~np.isnan(place[:, 0])).sum()), outings=len(starts),
-                     outings_6=int((np.diff(np.r_[starts, len(ix)]) >= 6).sum()), trips=len(found[o]))
-        for d in day:
-            total["photos on trips"] += any(a <= d <= b for a, b, _ in found[o])
-    print(dict(total))
-    nights = Counter(min(b - a, 15) for t in found.values() for a, b, _ in t)
-    print("nights away (15 = 15 or more):", sorted(nights.items()))
-    print("chapters:", sorted(Counter(len(c) for t in found.values() for *_, c in t).items()))
-
-
-if __name__ == "__main__":
-    main()

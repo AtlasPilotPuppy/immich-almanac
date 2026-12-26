@@ -18,16 +18,22 @@ class Job:
     lease_token: UUID
 
 
+class NotReady(RuntimeError):
+    """Something outside the job is missing, such as a key. It waits, without using up its attempts."""
+
+
 class Queue:
     """Expects an autocommit connection: every method is one short transaction."""
 
     def __init__(self, conn: psycopg.Connection):
         self.conn = conn
 
-    def enqueue(self, kind: str, key: str, payload: dict | None = None, priority: int = 0) -> bool:
+    def enqueue(self, kind: str, key: str, payload: dict | None = None, priority: int = 0, again: bool = False) -> bool:
+        """again: a person asked once more, so a finished or dead job runs again."""
         cur = self.conn.execute(
-            "INSERT INTO almanac.job (kind, key, payload, priority) VALUES (%s,%s,%s,%s) "
-            "ON CONFLICT (kind, key) DO NOTHING", (kind, key, Jsonb(payload or {}), priority))
+            "INSERT INTO almanac.job AS j (kind, key, payload, priority) VALUES (%s,%s,%s,%s) "
+            "ON CONFLICT (kind, key) DO UPDATE SET state='queued', attempts=0, run_after=now(), last_error=NULL "
+            "WHERE %s AND j.state IN ('done','dead')", (kind, key, Jsonb(payload or {}), priority, again))
         return cur.rowcount == 1
 
     def claim(self, kind: str, lease_seconds: float = 300) -> Job | None:
@@ -57,6 +63,12 @@ class Queue:
             "WHERE id=%s AND lease_token=%s AND state='running'", (*params, job.id, job.lease_token))
         return cur.rowcount == 1
 
+    def renew(self, job: Job, lease_seconds: float) -> bool:
+        """Still working on it. False: the job was lost to another worker, so stop."""
+        return self.conn.execute("UPDATE almanac.job SET lease_until=now() + make_interval(secs => %s) "
+                                 "WHERE id=%s AND lease_token=%s AND state='running'",
+                                 (lease_seconds, job.id, job.lease_token)).rowcount == 1
+
     def complete(self, job: Job) -> bool:
         return self._finish(job, "state='done'")
 
@@ -64,3 +76,11 @@ class Queue:
         return self._finish(
             job, "state=CASE WHEN attempts >= max_attempts THEN 'dead' ELSE 'queued' END, "
                  "last_error=%s, run_after=now() + make_interval(secs => %s)", (error[:2000], retry_in))
+
+    def release(self, job: Job, reason: str, retry_in: float) -> bool:
+        """Put a job back untried: something outside it is missing, such as budget or a key."""
+        return self._finish(job, "state='queued', attempts=attempts-1, last_error=%s, "
+                                 "run_after=now() + make_interval(secs => %s)", (reason[:2000], retry_in))
+
+    def counts(self, kind: str) -> dict[str, int]:
+        return dict(self.conn.execute("SELECT state, count(*) FROM almanac.job WHERE kind=%s GROUP BY 1", (kind,)).fetchall())

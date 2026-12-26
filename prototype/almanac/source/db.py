@@ -55,6 +55,21 @@ LIMIT %(limit)s
 """
 
 
+LIBRARY = ("id", "owner", "when", "lat", "lon", "city", "state", "country", "file", "make", "camera",
+           "checksum", "preview", "spare", "liked")
+_LIBRARY = """
+SELECT a.id::text, a."ownerId"::text, extract(epoch FROM a."localDateTime")::float8, e.latitude, e.longitude,
+       e.city, e.state, e.country, a."originalFileName", COALESCE(e.make, ''),
+       CASE WHEN e.model ILIKE e.make || '%%' THEN e.model ELSE NULLIF(concat_ws(' ', e.make, e.model), '') END, encode(a.checksum, 'hex'),
+       (SELECT f.path FROM public.asset_file f WHERE f."assetId" = a.id AND f.type = 'preview'
+        ORDER BY f."isEdited" DESC LIMIT 1),
+       a."stackId" IS NOT NULL AND s."primaryAssetId" <> a.id,
+       a."isFavorite"::int * 10 + COALESCE(e.rating, 0)
+FROM public.asset a LEFT JOIN public.asset_exif e ON e."assetId" = a.id
+LEFT JOIN public.stack s ON s.id = a."stackId"
+"""
+
+
 class ImmichDB:
     def __init__(self, dsn: str):
         self.conn = psycopg.connect(dsn, autocommit=True)
@@ -92,6 +107,90 @@ class ImmichDB:
             if len(rows) < page:
                 return
             after_at, after_id = rows[-1].taken_at, rows[-1].id
+
+    def user_names(self) -> dict[UUID, str]:
+        return dict(self.conn.execute('SELECT id, name FROM public."user" WHERE "deletedAt" IS NULL').fetchall())
+
+    def library(self, owner: UUID, since: date) -> list[tuple]:
+        """Every timeline photo of one person, in time order, as LIBRARY names the columns."""
+        return self.conn.execute(_LIBRARY + """
+            WHERE a."ownerId"=%s AND a.visibility='timeline' AND a.type='IMAGE' AND a."deletedAt" IS NULL
+              AND a."localDateTime" >= %s ORDER BY a."localDateTime", a.id""", (owner, since)).fetchall()
+
+    def album_photos(self, albums: list[UUID], since: date) -> list[tuple]:
+        """Photos in these albums, whoever owns them. Locked and hidden ones never."""
+        return self.conn.execute(_LIBRARY + """
+            WHERE a.id IN (SELECT "assetId" FROM public.album_asset WHERE "albumId" = ANY(%s))
+              AND a.visibility IN ('timeline','archive') AND a.type='IMAGE' AND a."deletedAt" IS NULL
+              AND a."localDateTime" >= %s ORDER BY a."localDateTime", a.id""", (albums, since)).fetchall()
+
+    def vectors(self, owner: UUID, since: date) -> Iterator[tuple[str, list[float]]]:
+        """Immich's own CLIP vectors, streamed."""
+        with self.conn.transaction(), self.conn.cursor(name="vectors", binary=True) as cur:
+            cur.itersize = 5000
+            cur.execute("""SELECT a.id::text, s.embedding::real[] FROM public.asset a
+                JOIN public.smart_search s ON s."assetId" = a.id
+                WHERE a."ownerId"=%s AND a.visibility='timeline' AND a.type='IMAGE' AND a."deletedAt" IS NULL
+                  AND a."localDateTime" >= %s""", (owner, since))
+            yield from cur
+
+    def partners(self) -> list[tuple[UUID, UUID]]:
+        """(who shares, with whom), only where the receiver shows the photos in their own timeline."""
+        return self.conn.execute("""SELECT p."sharedById", p."sharedWithId" FROM public.partner p
+            JOIN public."user" a ON a.id = p."sharedById" AND a."deletedAt" IS NULL
+            JOIN public."user" b ON b.id = p."sharedWithId" AND b."deletedAt" IS NULL
+            WHERE p."inTimeline" ORDER BY 1, 2""").fetchall()
+
+    def albums(self) -> list[tuple[UUID, str, list[UUID], list[UUID]]]:
+        """(album, name, members, owners of the photos in it)"""
+        return self.conn.execute("""SELECT a.id, a."albumName",
+              ARRAY(SELECT "userId" FROM public.album_user u WHERE u."albumId" = a.id ORDER BY 1),
+              ARRAY(SELECT DISTINCT s."ownerId" FROM public.album_asset x JOIN public.asset s ON s.id = x."assetId"
+                    WHERE x."albumId" = a.id AND s."deletedAt" IS NULL ORDER BY 1)
+            FROM public.album a WHERE a."deletedAt" IS NULL ORDER BY a.id""").fetchall()
+
+    def album_members_of(self, album: UUID) -> set[str]:
+        return {str(r[0]) for r in self.conn.execute('SELECT "assetId" FROM public.album_asset WHERE "albumId"=%s', (album,))}
+
+    def people(self, owner: UUID) -> list[tuple[str, str, int, str]]:
+        """(person, name or '', photos, small face picture) for everyone recognised in one person's photos."""
+        return self.conn.execute("""SELECT p."personGroupId"::text, p.name, count(DISTINCT f."assetId"), p."thumbnailPath"
+            FROM public.person p JOIN public.asset_face f ON f."personGroupId" = p."personGroupId" AND f."ownerId" = p."ownerId"
+            WHERE p."ownerId"=%s AND NOT p."isHidden" AND f."deletedAt" IS NULL AND f."assetDeletedAt" IS NULL AND f."isVisible"
+              AND f."assetVisibility"='timeline' GROUP BY 1, 2, 4 ORDER BY 3 DESC""", (owner,)).fetchall()
+
+    def named_faces(self, owner: UUID, since: date) -> list[tuple[str, str, str]]:
+        """(photo, person, name) for people this person has named."""
+        return self.conn.execute("""SELECT f."assetId"::text, p."personGroupId"::text, p.name
+            FROM public.asset_face f JOIN public.person p ON p."personGroupId" = f."personGroupId" AND p."ownerId" = f."ownerId"
+            JOIN public.asset a ON a.id = f."assetId"
+            WHERE f."ownerId"=%s AND p.name <> '' AND NOT p."isHidden" AND f."deletedAt" IS NULL AND f."isVisible"
+              AND a."localDateTime" >= %s""", (owner, since)).fetchall()
+
+    def faces(self, owner: UUID, since: date) -> list[tuple[str, str | None]]:
+        """(photo, person name or None) for every visible face."""
+        return self.conn.execute("""SELECT f."assetId"::text, NULLIF(p.name, '')
+            FROM public.asset_face f JOIN public.asset a ON a.id = f."assetId"
+            LEFT JOIN public.person p ON p."personGroupId" = f."personGroupId" AND p."ownerId" = f."ownerId"
+            WHERE f."ownerId"=%s AND f."deletedAt" IS NULL AND f."isVisible" AND a."deletedAt" IS NULL
+              AND a.visibility='timeline' AND a.type='IMAGE' AND a."localDateTime" >= %s""", (owner, since)).fetchall()
+
+    def thumbnails(self, ids: list) -> list[str | None]:
+        """Immich's 250 px copies: as large as a tile, and ten times cheaper to read than previews."""
+        found = dict(self.conn.execute("""SELECT DISTINCT ON ("assetId") "assetId", path FROM public.asset_file
+            WHERE "assetId" = ANY(%s::uuid[]) AND type='thumbnail' ORDER BY "assetId", "isEdited" DESC""", (ids,)).fetchall())
+        return [found.get(UUID(str(i))) for i in ids]
+
+    def visible_to(self, user: UUID, ids: list[UUID]) -> set[UUID]:
+        """Which of these photos this person can already open in Immich: their own, a partner's, or in an album they are in."""
+        return {r[0] for r in self.conn.execute("""
+            SELECT a.id FROM public.asset a WHERE a.id = ANY(%(ids)s) AND a."deletedAt" IS NULL AND (
+              a.visibility IN ('timeline','archive') AND a."ownerId" = %(user)s
+              OR a.visibility = 'timeline' AND EXISTS (SELECT 1 FROM public.partner p
+                   WHERE p."sharedById" = a."ownerId" AND p."sharedWithId" = %(user)s)
+              OR a.visibility IN ('timeline','archive') AND EXISTS (SELECT 1 FROM public.album_asset x
+                   JOIN public.album_user u ON u."albumId" = x."albumId" JOIN public.album b ON b.id = x."albumId"
+                   WHERE x."assetId" = a.id AND u."userId" = %(user)s AND b."deletedAt" IS NULL))""", {"ids": ids, "user": user})}
 
     def album_owner(self, album_id: UUID) -> UUID | None:
         row = self.conn.execute(

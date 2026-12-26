@@ -1,0 +1,75 @@
+"""Command line. Settings: --config or ALMANAC_CONFIG. Databases: ALMANAC_DSN (own schema), IMMICH_DSN (read only).
+
+    python -m almanac migrate                      create or update the almanac schema
+    python -m almanac check   --user NAME          how good the library is, and what to improve first. Free
+    python -m almanac build   --user NAME          moments, trips and contact sheets. Free and local
+    python -m almanac serve   --user NAME          the page: check, setup, quick look, trips
+    python -m almanac work                         the worker that holds the keys
+    python -m almanac undo    TRIP                 take back an album, if nobody has changed it
+"""
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+
+import psycopg
+
+from almanac import store
+from almanac.config import Settings, env_secret
+
+
+def main(argv=None) -> None:
+    p = argparse.ArgumentParser(prog="almanac", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--config", default=os.environ.get("ALMANAC_CONFIG", "almanac.toml"))
+    sub = p.add_subparsers(dest="command", required=True)
+    for name in ("migrate", "check", "build", "serve", "work", "undo"):
+        s = sub.add_parser(name)
+        if name in ("check", "build", "serve"):
+            s.add_argument("--user", required=True, help="Immich user name or id")
+        if name == "build":
+            s.add_argument("--sets", type=int, default=0, help="contact sheets to draw for detection; default: what the budget allows")
+        if name == "serve":
+            s.add_argument("--port", type=int, default=8766)
+        if name == "work":
+            s.add_argument("--workers", type=int, default=12)
+            s.add_argument("--once", action="store_true", help="stop when nothing is ready")
+        if name == "undo":
+            s.add_argument("trip")
+    a = p.parse_args(argv)
+    settings, dsn = Settings.load(Path(a.config)), env_secret("ALMANAC_DSN")
+    if a.command == "work":
+        from almanac import worker
+        from almanac.models.chat import connect
+        return worker.run(settings, dsn, connect(settings), a.workers, a.once)
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        if a.command == "migrate":
+            return print("applied:", ", ".join(store.migrate(conn)) or "nothing new")
+        if a.command == "undo":
+            from almanac.jobs import Queue
+            n = conn.execute("SELECT count(*) FROM almanac.job WHERE kind='publish' AND payload->>'trip'=%s", (a.trip,)).fetchone()[0]
+            Queue(conn).enqueue("publish", f"{a.trip}:{n}", {"trip": a.trip, "undo": True})
+            return print("queued: the worker takes the album back, unless somebody has changed it")
+        from almanac import health
+        from almanac.pipeline import Pipeline
+        from almanac.source.db import ImmichDB
+        db = ImmichDB(env_secret("IMMICH_DSN"))
+        db.require_supported_version()
+        names = db.user_names()
+        found = [u for u, name in names.items() if a.user.casefold() in (name.casefold(), str(u))]
+        if len(found) != 1:
+            raise SystemExit(f"no single Immich user called {a.user!r}")
+        user, pipe = found[0], Pipeline(settings, db, conn)
+        if a.command == "check":
+            for m in pipe.pool_members(user):
+                print(health.text(names[m], pipe.health(m)), "\n")
+        elif a.command == "build":
+            for g in pipe.groups_of(user):
+                print(g.source, "+".join(names[m] for m in g.members), pipe.build(g, a.sets, report=print), flush=True)
+        else:
+            from almanac.web import serve
+            serve(pipe, user, a.port)
+
+
+if __name__ == "__main__":
+    main()
