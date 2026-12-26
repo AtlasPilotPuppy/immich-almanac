@@ -82,3 +82,18 @@ meet only in the database, they can move one at a time.
 
 CPU inference only by default. Heavy runs take a CPU cap and low priority so Immich stays
 responsive.
+
+## By itself
+
+`python -m almanac watch` keeps everything up to date, `python -m almanac work` holds the keys. Together they are the whole pipeline:
+
+1. **Look** (every 15 minutes): did photos, faces, names or shares in Immich change for anybody who is set up? If not, nothing runs.
+2. **Build** what changed, free: moments, stacks, trips, days, and the knowledge graph for whoever ticked it.
+3. **Score** new trip photos of people who said so in "About you" (off at first). Each photo is asked about once, so a round costs only what is
+   new, and never more than the budget. For a trip that is there already: a button on the Trips page, with the number and the price.
+4. **Choose** albums and prints again once scores are in. A person's own choices stand.
+5. **Propose.** An album is made only after a person's yes.
+
+While photos wait, `watch` or the open page looks every minute whether they are still shared, not held back, and the yes still holds; the worker sends
+nothing without such a look in the last ten minutes. Contact sheets (labels, captions) still need a quick look by a person. Not built yet: memories and
+recaps, see [highlights](pipeline/highlights-and-recaps.md).

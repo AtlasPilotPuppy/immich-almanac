@@ -22,7 +22,7 @@ from almanac import captions, choose, compose, graph, profile, tags, taxonomy, w
 from almanac.jobs import Queue
 from almanac.ledger import Ledger
 from almanac.pipeline import Pipeline
-from almanac.quality import DIMENSIONS, FEELING, KINDS, QUESTIONS, SCALE, ask
+from almanac.quality import DIMENSIONS, FEELING, KINDS, QUESTIONS, SCALE, ask, score
 from almanac.source.paths import map_path
 
 PAGE = Path(__file__).with_name("page.html")
@@ -38,6 +38,7 @@ class Site:
         self.pipe, self.user, self.lock = pipe, user, threading.RLock()
         self.names = {str(k): v for k, v in pipe.db.user_names().items()}
         self._groups, self._read, self._recalled = [], 0.0, 0.0
+        self._chose = 0.0
         self._listed: dict[UUID, float] = {}  # photos the tags page has just shown, and when
         self.health_file = pipe.settings.data_dir / f"health-{user}.json"
 
@@ -165,8 +166,12 @@ class Site:
         s, queue = self.pipe.settings, Queue(self.pipe.conn)
         problem = self.pipe.conn.execute("SELECT last_error FROM almanac.job WHERE state IN ('queued','dead') AND last_error IS NOT NULL "
                                          "ORDER BY id DESC LIMIT 1").fetchone()
+        if time.monotonic() - self._chose > 60:  # new scores change what is in the album, a few at a time
+            self._chose = time.monotonic()
+            if self.building is None or self.building.poll() is not None:
+                score.use(self.pipe, self.user)
         run = self.building.poll() if self.building else 0
-        return {"build": "running" if run is None else "failed" if run else "", "detect": queue.counts("detect"), "publish": queue.counts("publish"), "caption": queue.counts("caption"), "budget": s.budget_usd,
+        return {"build": "running" if run is None else "failed" if run else "", "score": queue.counts("score"), "detect": queue.counts("detect"), "publish": queue.counts("publish"), "caption": queue.counts("caption"), "budget": s.budget_usd,
                 "spent": round(Ledger(self.pipe.conn).spent(), 4), "problem": problem[0] if problem else None}
 
     def state(self) -> dict:
@@ -175,7 +180,7 @@ class Site:
         route = self.pipe.route(self.user)
         return {"version": VERSION, "user": str(self.user), "names": self.names, "groups": [
                     {"source": g.source, "members": [str(m) for m in g.members]} for g in self.groups],
-                "profile": {k: getattr(p, k) for k in ("hobbies", "own", "household", "apart", "relations", "periods", "route", "places", "names", "signs", "judge_names", "graph", "done", "consent")}, "graph": graph.summary(self.pipe.conn, self.user),
+                "profile": {k: getattr(p, k) for k in ("hobbies", "own", "household", "apart", "relations", "periods", "route", "places", "names", "signs", "judge_names", "graph", "score", "done", "consent")}, "scoring": {"to": ask.critics(s), "what": ask.NAMED if profile.judges_told([p], s) else ask.WHAT, "usd": score.usd(s)}, "graph": graph.summary(self.pipe.conn, self.user),
                 "alerts": profile.alerts(p, s, self.pipe.cloud_allowed(self.user)), "consent_default": s.consent_mode.value,
                 "activities": taxonomy.activities(own), "facets": taxonomy.facets(own, for_provider=True),
                 "routes": {k: {"about": r.about, "models": r.models, "how": r.how, "usd": s.usd_per_set(k)} for k, r in s.routes.items()},
@@ -279,6 +284,14 @@ class Site:
         owner = self._tag_set(row[0], change) if row else None
         return owner if owner and asset in ask.open_photos(self.pipe, self.user, [asset]) else None
 
+    def _of_others(self, asset: UUID) -> UUID | None:
+        """Whose photo it is, if it came into a trip this person may change through a shared album, from somebody who is not on the trip."""
+        conn = self.pipe.conn
+        if conn.execute("SELECT 1 FROM almanac.moment_asset WHERE asset_id=%s", (asset,)).fetchone() or asset not in ask.open_photos(self.pipe, self.user, [asset]):
+            return None
+        trips = [t for t, in conn.execute("SELECT trip_id FROM almanac.trip_asset WHERE asset_id=%s", (asset,))]
+        return next(iter(self.pipe.db.owners_of([asset])), None) if any(self._tagged(t)[1] for t in trips) else None
+
     def post(self, path: str, body: dict) -> dict:
         if path == "tags":
             see, change, members = self._tagged(str(body["trip"]))
@@ -295,10 +308,21 @@ class Site:
             said, now = choose.page(self.pipe, self.user, str(body["trip"])), time.monotonic()
             self._listed = {a: t for a, t in self._listed.items() if now - t < LISTED} | {UUID(x["id"]): now for x in said["photos"]}
             open_ = self.pipe.conn.execute("SELECT status='proposed' FROM almanac.trip WHERE id=%s", (str(body["trip"]),)).fetchone()[0]
-            return {**said, "change": change and open_}
+            wait = self.pipe.conn.execute("SELECT count(*) FROM almanac.photo_score s JOIN almanac.trip_asset a USING (asset_id) WHERE a.trip_id=%s AND s.draft IS NULL", (str(body["trip"]),)).fetchone()[0]
+            return {**said, "change": change and open_, "unscored": len(score.waiting(self.pipe, self.user, [str(body["trip"])])) if change and open_ else 0, "scoring": wait}
+        if path == "score":
+            trip = str(body["trip"])
+            if not self._tagged(trip)[1]:
+                raise ValueError("not a trip of yours")
+            if body.get("stop") is True:
+                return {"stopped": score.drop(self.pipe, [a for a, in self.pipe.conn.execute("SELECT s.asset_id FROM almanac.photo_score s JOIN almanac.trip_asset a USING (asset_id) WHERE a.trip_id=%s AND s.user_id=%s", (trip, self.user))]), **self.progress()}
+            told = profile.judges_told([profile.load(self.pipe.conn, self.user)], self.pipe.settings)
+            if body.get("what") != (ask.NAMED if told else ask.WHAT):
+                raise ValueError("what is sent has changed: please load the page again")
+            return {"queued": score.lay_out(self.pipe, self.user, score.waiting(self.pipe, self.user, [trip]), [str(x) for x in body.get("to") or ()], body["what"]), **self.progress()}
         if path == "pick":
             asset = UUID(str(body["photo"]))
-            if not (owner := self._tag_photo(asset)):
+            if not (owner := self._tag_photo(asset) or self._of_others(asset)):
                 raise ValueError("not a photo of yours")
             choose.pick(self.pipe, self.user, owner, asset, body.get("chosen"))
             return {"ok": True}
@@ -315,7 +339,7 @@ class Site:
             return {"ok": True}
         if path == "profile":
             now = profile.load(self.pipe.conn, self.user)
-            p = profile.clean({"apart": now.apart, "relations": now.relations, "periods": now.periods, "names": now.names, "signs": now.signs, "judge_names": now.judge_names, "graph": now.graph} | body | {"voice": now.voice, "voices": now.voices}, self.pipe.settings)
+            p = profile.clean({"apart": now.apart, "relations": now.relations, "periods": now.periods, "names": now.names, "signs": now.signs, "judge_names": now.judge_names, "graph": now.graph, "score": now.score} | body | {"voice": now.voice, "voices": now.voices}, self.pipe.settings)
             p.stacks, p.bursts = now.stacks, now.bursts
             profile.save(self.pipe.conn, self.user, p)
             if p.graph and not now.graph:  # from now on with every run
@@ -424,7 +448,7 @@ def serve(pipe: Pipeline, user: UUID, port: int = 8766, ready=print, build: list
 
         def do_POST(self):
             size, path = int(self.headers.get("Content-Length") or 0), self.inside()
-            if path not in ("profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick") or not 0 < size < 400_000:
+            if path not in ("profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "score") or not 0 < size < 400_000:
                 return self.reply(404)
             body = self.rfile.read(size)
             self.answer(lambda: site.post(path, json.loads(body)))

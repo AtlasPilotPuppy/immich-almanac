@@ -1,0 +1,167 @@
+"""Scoring trip photos as a step of the pipeline: once each, only after a yes, and only while it still holds."""
+import json
+from dataclasses import replace
+from uuid import UUID
+
+import pytest
+from test_frames import burst
+from test_pipeline import world  # noqa: F401
+from test_quality import said_by
+
+from almanac import choose, profile, tags, watch, worker
+from almanac.jobs import Queue
+from almanac.models import Reply
+from almanac.quality import ask, score
+from almanac.web import Site
+
+
+class Critic:
+    def __init__(self, meanwhile=lambda: None):
+        self.asked, self.meanwhile = [], meanwhile
+
+    def complete(self, model, request):
+        self.asked.append((model.id, request.prompt, request.images[0]))
+        self.meanwhile()
+        return Reply(json.dumps(said_by(7, [])), 1000, 10)
+
+
+def ready(world):  # noqa: F811
+    world.settings = world.pipe.settings = replace(world.settings, critics=["x", "y"])
+    frames = burst(world)
+    world.consent(world.a, world.b)
+    world.pipe.build(world.group(), 0)
+    trip = world.pipe.trips(world.group().members, "partners")[0]["id"]
+    return Site(world.pipe, world.a), trip, frames
+
+
+def send(world, critic):  # noqa: F811
+    queue = Queue(world.conn)
+    world.conn.execute("UPDATE almanac.job SET run_after=now()")
+    while job := queue.claim("score"):
+        worker.handle(world.conn, world.settings, {"p": critic}, queue, job)
+    return critic
+
+
+def test_a_trip_is_scored_once_after_a_yes_and_the_album_follows(world):  # noqa: F811
+    site, trip, _ = ready(world)
+    seen = site.post("picks", {"trip": trip})
+    assert seen["unscored"] > 5 and not seen["scoring"] and not send(world, Critic()).asked
+    for to, what in ((["q"], ask.NAMED), (["p"], "less"), ([], ask.WHAT)):
+        with pytest.raises(ValueError):
+            site.post("score", {"trip": trip, "to": to, "what": what})
+    with pytest.raises(ValueError):
+        Site(world.pipe, world.stranger).post("score", {"trip": trip, "to": ["p"], "what": ask.WHAT})
+    assert site.post("score", {"trip": trip, "to": ["p"], "what": ask.WHAT})["queued"] == seen["unscored"]
+    folder = world.settings.data_dir / "score"
+    assert len(list(folder.glob("*.jpg"))) == seen["unscored"]
+    asked = send(world, Critic()).asked
+    assert len(asked) >= 2 and {m for m, *_ in asked} == {"x", "y"} and not list(folder.glob("*.jpg"))  # the copies are gone
+    assert world.conn.execute("SELECT count(*) FROM almanac.photo_score WHERE (draft->>'score')::real = 7").fetchone()[0] == seen["unscored"]
+    # Used once, for free; and nothing is asked twice.
+    assert score.use(world.pipe, world.a) == 1 and score.use(world.pipe, world.a) == 0
+    after = site.post("picks", {"trip": trip})
+    assert not after["unscored"] and not after["scoring"] and any(x["chosen"] for x in after["photos"])
+    assert world.conn.execute("SELECT count(*) FROM almanac.trip_asset WHERE value >= 7").fetchone()[0] >= seen["unscored"]
+    world.pipe.build(world.group(), 0)
+    assert not score.waiting(world.pipe, world.a, [trip]) and not send(world, Critic()).asked
+
+
+def test_nothing_goes_once_the_yes_or_the_sharing_ended(world):  # noqa: F811
+    site, trip, (raw, first, (sharp, last), others) = ready(world)
+    conn = world.conn
+    go = lambda: site.post("score", {"trip": trip, "to": ["p"], "what": ask.WHAT})["queued"]
+    left = lambda: {a for a, in conn.execute("SELECT asset_id FROM almanac.photo_score WHERE draft IS NULL")}
+    n = go()
+    conn.execute("UPDATE almanac.photo_score SET checked_at = now() - interval '1 hour'")
+    assert not send(world, Critic()).asked and len(left()) == n  # it waits for a fresh look
+    conn.execute("UPDATE almanac.moment_asset SET left_out='kept private' WHERE asset_id=%s", (others[0],))
+    conn.execute("INSERT INTO almanac.refused_asset (asset_id, owner_id) VALUES (%s,%s)", (raw, world.a))
+    conn.execute("UPDATE almanac.photo_score SET versions = versions || %s WHERE asset_id=%s", (raw, others[2]))  # another version of the same shot
+    conn.execute('DELETE FROM public.partner WHERE "sharedById"=%s', (world.b,))
+    score.recheck(world.pipe, world.a)
+    assert not left() & {others[0], *map(UUID, map(str, world.theirs))}
+    conn.execute("UPDATE almanac.moment_asset SET left_out='maybe private' WHERE asset_id=%s", (others[1],))  # after that look
+    send(world, Critic())
+    assert {others[1], others[2]} <= left()
+    done = conn.execute("SELECT count(*) FROM almanac.photo_score WHERE draft IS NOT NULL").fetchone()[0]
+    assert done
+    # Stopped by hand, or with the consent.
+    assert site.post("score", {"trip": trip, "stop": True})["stopped"] and not left()
+    conn.execute("DELETE FROM almanac.photo_score")
+    go()
+    profile.save(conn, world.a, profile.Profile(consent=False))
+    assert not send(world, Critic()).asked
+    profile.save(conn, world.a, profile.Profile(consent=True))
+    # Taken back while the first of two models has it: the second is not asked.
+    conn.execute("DELETE FROM almanac.model_call")
+    conn.execute("DELETE FROM almanac.photo_score")
+    conn.execute("DELETE FROM almanac.job")
+    go()
+    c = send(world, Critic(lambda: score.drop(world.pipe, list(left()))))
+    assert len(c.asked) == 1 and not conn.execute("SELECT count(*) FROM almanac.photo_score").fetchone()[0]
+
+
+def test_new_trip_photos_are_scored_by_themselves_only_for_who_wants_it(world, capsys):  # noqa: F811
+    site, trip, _ = ready(world)
+    conn = world.conn
+    for bad in ({"to": ["zzz"], "what": ask.WHAT}, {"to": "p", "what": ask.WHAT}, True):
+        with pytest.raises(ValueError):
+            site.post("profile", {"consent": True, "score": bad})
+    site.post("profile", {"consent": True, "score": {"to": ["p"], "what": ask.WHAT}})
+    site.post("profile", {"consent": True})  # an older page does not know it
+    assert profile.load(conn, world.a).score
+    world.pipe.build(world.group(), 0)
+    owners = lambda: {o for o, in conn.execute("SELECT DISTINCT owner_id FROM almanac.photo_score")}
+    assert owners() == {world.a}  # not those of the partner, who did not say so
+    n = conn.execute("SELECT count(*) FROM almanac.photo_score").fetchone()[0]
+    site.post("profile", {"consent": True, "score": None})
+    assert not send(world, Critic()).asked  # the setting must still hold when it is sent
+    assert conn.execute("SELECT count(*) FROM almanac.photo_score WHERE draft IS NULL").fetchone()[0] == n
+    # Never more than the budget allows.
+    conn.execute("DELETE FROM almanac.photo_score")
+    site.post("profile", {"consent": True, "score": {"to": ["p"], "what": ask.WHAT}})
+    world.pipe.settings = replace(world.settings, budget_usd=2.5 * score.usd(world.settings))
+    assert score.update(world.pipe, world.a) == 2
+
+
+def test_watch_builds_only_when_something_changed(world, monkeypatch):  # noqa: F811
+    ready(world)
+    built = []
+    monkeypatch.setattr(type(world.pipe), "build", lambda self, g, sets: built.append(g.members))
+    assert not watch.build(world.pipe, lambda *_: None) and not built  # nobody has been through the setup page
+    for who in (world.a, world.b):
+        profile.save(world.conn, who, profile.Profile(consent=True, done=True))
+    assert watch.build(world.pipe, lambda *_: None) == len(built) == len(set(built)) > 0  # a group both are in is built once
+    assert watch.build(world.pipe, lambda *_: None) == 0
+    world.make.asset(world.b)
+    assert watch.build(world.pipe, lambda *_: None) > 0
+    watch.look(world.pipe)
+
+
+def test_a_partner_does_not_replace_what_the_owner_said(world):  # noqa: F811
+    site, trip, (_, _, (sharp, _), _) = ready(world)
+    theirs = world.conn.execute("SELECT a.asset_id FROM almanac.trip_asset a JOIN almanac.moment_asset x USING (asset_id) JOIN almanac.moment m ON m.id = x.moment_id WHERE a.trip_id=%s AND m.owner_id=%s LIMIT 1",
+                                (trip, world.b)).fetchone()[0]
+    word = lambda who, source="own": choose.words(world.conn, who, source, [theirs]).get(str(theirs), {}).get("keep")
+    tags.mark(world.pipe, world.b, world.b, theirs, {"keep": "out", "kind": "group"})
+    site.post("pick", {"photo": str(theirs), "chosen": "album"})
+    assert word([world.b]) == "out" and word([world.a, world.b], "partners") == "album"  # the last word on the trip they share, the owner's elsewhere
+    assert world.pipe._marks(world.b)[str(theirs)] == {"keep": "out", "kind": "group"}
+    site.post("mark", {"photo": str(theirs), "said": None})
+    assert word([world.b]) == word([world.a, world.b], "partners") == "out"
+    # Of the frames of one picture the owner's choice stands, whoever chose last.
+    tags.mark(world.pipe, world.a, world.a, sharp, {"top": True})
+    assert world.pipe._marks(world.a)[str(sharp)] == {"top": True}
+
+
+def test_photos_others_put_into_a_shared_album_are_not_sent_but_can_be_taken_out(world):  # noqa: F811
+    site, trip, _ = ready(world)
+    foreign = world.make.asset(world.c)
+    world.conn.execute('INSERT INTO public.partner ("sharedById","sharedWithId","inTimeline") VALUES (%s,%s,true)', (world.c, world.a))
+    world.conn.execute("INSERT INTO almanac.trip_asset (trip_id, asset_id, position) VALUES (%s,%s,999)", (trip, foreign))
+    assert foreign not in {a for a, _ in score.waiting(world.pipe, world.a, [trip])}
+    site.post("pick", {"photo": str(foreign), "chosen": None})
+    assert world.conn.execute("SELECT chosen, value FROM almanac.trip_asset WHERE asset_id=%s", (foreign,)).fetchone() == (None, 0)
+    assert choose.words(world.conn, world.group().members, "partners", [foreign])[str(foreign)]["keep"] == "keep"
+    with pytest.raises(ValueError):
+        Site(world.pipe, world.stranger).post("pick", {"photo": str(foreign), "chosen": "album"})

@@ -18,7 +18,7 @@ from almanac import choose, compose, detect, graph, groups, health, household, p
 from almanac.config import Settings, cloud_allowed
 from almanac.jobs import Queue
 from almanac.context import seconds
-from almanac.quality import ask, kinds
+from almanac.quality import ask, kinds, score
 from almanac.similarity import frames, raw
 from almanac.ledger import Ledger
 from almanac.moments import chapters, describe, origin, segment, trips
@@ -137,8 +137,18 @@ class Pipeline:
         return self._libraries[owner]
 
     def _marks(self, owner: UUID) -> dict[str, dict]:
-        return {a: said for a, said in self.conn.execute("SELECT p.asset_id::text, p.said FROM almanac.photo_mark p JOIN almanac.moment_asset a ON a.asset_id = p.asset_id "
-                                                         "JOIN almanac.moment m ON m.id = a.moment_id WHERE m.owner_id=%s", (owner,))}
+        """What people said of this person's photos, as it counts wherever they are used: the kind, the light, which frame stands for a picture.
+        The owner's word comes first, then the last one. What others want in or out of an album counts only on their common trips: choose.words."""
+        out, top = {}, {}
+        for a, said, own, picture in self.conn.execute(
+                "SELECT p.asset_id::text, p.said, p.said_by = m.owner_id, COALESCE(a.behind, a.asset_id) FROM almanac.photo_mark p JOIN almanac.moment_asset a ON a.asset_id = p.asset_id "
+                "JOIN almanac.moment m ON m.id = a.moment_id WHERE m.owner_id=%s ORDER BY 3, p.said_at, p.asset_id", (owner,)):
+            out[a] = out.get(a, {}) | {k: v for k, v in said.items() if k != "top" and (own or k != "keep")}
+            if said.get("top"):
+                top[picture] = a
+        for a in top.values():
+            out[a]["top"] = True
+        return {a: said for a, said in out.items() if said}
 
     def reread_marks(self, owner: UUID) -> None:
         if p := self._libraries.get(owner):
@@ -545,6 +555,9 @@ class Pipeline:
         for o in group.contributors if not group.pool and not alone else ():
             if said := graph.update(self, o):  # only for people who asked for it
                 report("  graph:", said["written"])
+        for o in group.contributors if not group.pool else ():
+            if n_new := score.update(self, o):  # only for people who asked for it
+                report("  photos to score:", n_new)
         route = self.route(group.members[0])
         if not group.pool and not sets and route:
             left = self.settings.budget_usd - Ledger(self.conn).spent()
@@ -868,6 +881,7 @@ class Pipeline:
     def recheck(self, user: UUID) -> None:
         """For approved trips whose album is not made yet: is everything still shared with everyone? The worker makes an
         album only soon after this, because it cannot look at Immich's sharing itself."""
+        score.recheck(self, user)
         due = self.conn.execute("SELECT id, members, approved_by FROM almanac.trip WHERE (%s = ANY(members) OR approved_by=%s) AND status='approved' "
                                 "AND (checked_at IS NULL OR checked_at < now() - interval '2 minutes')", (user, user)).fetchall()
         groups = {g.members for g in self.groups_of(user)} if due else set()

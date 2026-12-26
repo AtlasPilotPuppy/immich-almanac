@@ -99,7 +99,7 @@ def words(conn, members, source: str, ids: list[UUID]) -> dict[str, dict]:
             """SELECT x.asset::text, x.said FROM (
                  SELECT photos[1] asset, answer said, user_id who, 0 n, answered_at at FROM almanac.quality_task WHERE cardinality(photos)=1 AND photos[1] = ANY(%(ids)s) AND answer ? 'score'
                  UNION ALL SELECT asset_id, said, said_by, 1, said_at FROM almanac.photo_mark WHERE asset_id = ANY(%(ids)s)) x
-               JOIN almanac.moment_asset a ON a.asset_id = x.asset JOIN almanac.moment m ON m.id = a.moment_id
+               LEFT JOIN almanac.moment_asset a ON a.asset_id = x.asset LEFT JOIN almanac.moment m ON m.id = a.moment_id
                WHERE x.who = m.owner_id OR %(source)s <> 'album' AND x.who = ANY(%(members)s) ORDER BY x.n, x.at NULLS FIRST""",
             {"ids": ids, "source": source, "members": list(members)}):
         out[a] = out.get(a, {}) | said
@@ -124,6 +124,7 @@ def look(pipe, members, source: str, ids: list[str]) -> dict[str, Photo]:
     person = words(conn, members, source, uuids)
     models = dict(conn.execute("SELECT photos[1]::text, draft FROM almanac.quality_task WHERE cardinality(photos)=1 AND photos[1] = ANY(%s) AND user_id = ANY(%s) AND draft ? 'score'",
                                (uuids, list(members))).fetchall())
+    models |= dict(conn.execute("SELECT asset_id::text, draft FROM almanac.photo_score WHERE draft IS NOT NULL AND asset_id = ANY(%s)", (uuids,)).fetchall())
     why = defaultdict(set)
     for m in members:
         for a, reasons in worth.reasons(pipe, m, uuids).items():
@@ -189,7 +190,7 @@ def pick(pipe, user: UUID, owner: UUID, photo: UUID, chosen: str | None) -> None
         # The trips where this person's word counts, as in words(). Locked, so that an update that is choosing now waits, or sees it.
         trips = [r[0] for r in conn.execute("SELECT t.id FROM almanac.trip t WHERE t.status='proposed' AND (%s OR t.source <> 'album' AND %s = ANY(t.members)) "
                                             "AND EXISTS (SELECT 1 FROM almanac.trip_asset a WHERE a.trip_id = t.id AND a.asset_id=%s) ORDER BY t.id FOR UPDATE", (user == owner, user, photo))]
-        row = conn.execute("SELECT said FROM almanac.photo_mark WHERE asset_id=%s", (photo,)).fetchone()
+        row = conn.execute("SELECT said FROM almanac.photo_mark WHERE asset_id=%s AND said_by=%s", (photo, user)).fetchone()
         tags.mark(pipe, user, owner, photo, {**(row[0] if row else {}), "keep": {"print": "best", "album": "album", None: "keep"}[chosen]})
         conn.execute("UPDATE almanac.trip_asset a SET chosen=%s, value=COALESCE(a.value, 0), why = %s || ARRAY(SELECT w FROM unnest(COALESCE(a.why, '{}')) w WHERE w NOT LIKE 'album:%%' AND w NOT LIKE 'print:%%') "
                      "WHERE a.trip_id = ANY(%s) AND a.asset_id=%s", (chosen, [f"{chosen}:yours"] if chosen else [], trips, photo))

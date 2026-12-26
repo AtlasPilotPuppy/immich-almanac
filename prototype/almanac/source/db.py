@@ -209,6 +209,16 @@ class ImmichDB:
             """SELECT a.id, e.iso, e."fNumber", e."exposureTime", e.latitude, e.longitude, a."fileCreatedAt", a."originalPath", e.state
             FROM public.asset a JOIN public.asset_exif e ON e."assetId" = a.id WHERE a.id = ANY(%s::uuid[])""", (ids,))}
 
+    def state(self, owners: list[UUID], since: date) -> str:
+        """Changes whenever a photo, face, name or share of these people does."""
+        return "|".join(str(x) for x in self.conn.execute(
+            """SELECT (SELECT count(*) FROM public.asset WHERE "ownerId" = ANY(%(o)s) AND "deletedAt" IS NULL AND "localDateTime" >= %(since)s),
+                      (SELECT max("updateId"::text) FROM public.asset WHERE "ownerId" = ANY(%(o)s)),
+                      (SELECT max(f."updateId"::text) FROM public.asset_face f JOIN public.asset a ON a.id = f."assetId" WHERE a."ownerId" = ANY(%(o)s)),
+                      (SELECT max("updateId"::text) FROM public.person WHERE "ownerId" = ANY(%(o)s)),
+                      (SELECT concat(count(*), max("updateId"::text)) FROM public.partner), (SELECT concat(count(*), max("updateId"::text)) FROM public.album_asset)""",
+            {"o": owners, "since": since}).fetchone())
+
     def owners_of(self, ids: list) -> set[UUID]:
         return {r[0] for r in self.conn.execute('SELECT DISTINCT "ownerId" FROM public.asset WHERE id = ANY(%s::uuid[])', (ids,))}
 

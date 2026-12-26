@@ -80,6 +80,7 @@ def page(pipe, user: UUID, trip: str, skip: int = 0, unsure: bool = False, membe
         photos[m].append((a, behind))
     open_ = ask.open_photos(pipe, user, [a for v in photos.values() for a, _ in v])
     known = {k: v for o in sorted({r[1] for r in here}) for k, v in kinds(pipe, o).items()}
+    mine_said = dict(conn.execute("SELECT asset_id, said FROM almanac.photo_mark WHERE said_by=%s AND asset_id = ANY(%s)", (user, list(open_))).fetchall())
     measured, softest = ask.measured(pipe, [a for v in photos.values() for a, _ in v if a in open_]), None
     softest, craft = _softest(pipe, known), ask.technical(pipe, measured, known)
     out = []
@@ -105,7 +106,7 @@ def page(pipe, user: UUID, trip: str, skip: int = 0, unsure: bool = False, membe
                     "tags": [{"list": f, "key": k, "by": [w for w in who if w != "person"], "on": (f, k) in yes} for (f, k), who in by.items()],
                     "asked": len(answers.keys() - {"person"}), "seen": [[w, a["seen"]] for w, a in answers.items() if a.get("seen")],
                     "photos": [{"id": str(top), "frames": sorted(frames[top], key=lambda a: a != str(top)), "kind": known.get(str(top)), "print": str(top) in lib.prints,
-                                "guess": guess(known.get(str(top)), measured.get(str(top)), softest), "technical": craft.get(str(top)), "said": lib.marks.get(str(top), {})}
+                                "guess": guess(known.get(str(top)), measured.get(str(top)), softest), "technical": craft.get(str(top)), "said": lib.marks.get(str(top), {}) | mine_said.get(top, {})}
                                for top in (a for a, _ in photos[m]) if top in frames]})
     return {"sets": out, "all": total, "found": len(rows), "unsure": len(split), "skip": skip, "page": PAGE}
 
@@ -134,13 +135,18 @@ def mark(pipe, user: UUID, owner: UUID, asset: UUID, said: dict | None) -> None:
         if not said or not fine:
             raise ValueError("unknown answer")
     with conn.transaction():
+        if said:  # the page shows what others said too: that stays theirs
+            own, theirs = {}, {}
+            for by, x in conn.execute("SELECT said_by, said FROM almanac.photo_mark WHERE asset_id=%s ORDER BY said_by = %s, said_at", (asset, owner)):
+                own, theirs = (x, theirs) if by == user else (own, theirs | x)
+            said = {k: v for k, v in said.items() if k in own or theirs.get(k) != v or k == "keep" and user == owner}  # what others want in or out does not count everywhere
         if said and said.get("top"):  # one frame of a picture: the others are not on top any more
             row = conn.execute("SELECT moment_id, COALESCE(behind, asset_id) FROM almanac.moment_asset WHERE asset_id=%s", (asset,)).fetchone()
-            conn.execute("UPDATE almanac.photo_mark SET said = said - 'top' WHERE asset_id IN (SELECT asset_id FROM almanac.moment_asset WHERE moment_id=%s AND %s IN (behind, asset_id)) AND asset_id <> %s", (*row, asset))
+            conn.execute("UPDATE almanac.photo_mark SET said = said - 'top' WHERE asset_id IN (SELECT asset_id FROM almanac.moment_asset WHERE moment_id=%s AND %s IN (behind, asset_id)) AND asset_id <> %s AND said_by=%s", (*row, asset, user))
             conn.execute("DELETE FROM almanac.photo_mark WHERE said = '{}'")
-        if said is None:
-            conn.execute("DELETE FROM almanac.photo_mark WHERE asset_id=%s", (asset,))
+        if not said:
+            conn.execute("DELETE FROM almanac.photo_mark WHERE asset_id=%s AND said_by=%s", (asset, user))
         else:
-            conn.execute("INSERT INTO almanac.photo_mark (asset_id, said, said_by) VALUES (%s,%s,%s) ON CONFLICT (asset_id) DO UPDATE SET said=excluded.said, said_by=excluded.said_by, said_at=now()",
+            conn.execute("INSERT INTO almanac.photo_mark (asset_id, said, said_by) VALUES (%s,%s,%s) ON CONFLICT (asset_id, said_by) DO UPDATE SET said=excluded.said, said_at=now()",
                          (asset, Jsonb(said), user))
     pipe.reread_marks(owner)

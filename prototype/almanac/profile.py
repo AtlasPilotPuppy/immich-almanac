@@ -30,6 +30,7 @@ class Profile:
     stacks: bool = False                                # stack RAW and JPEG of one shot in Immich
     bursts: bool = False                                # and the frames of a burst, or of one view tried again
     graph: bool = False                                 # build a knowledge graph and keep it up to date, see almanac.graph
+    score: dict | None = None                           # {"to": providers, "what": extent}: have one's new trip photos scored without asking again
     done: bool = False                                  # the person has been through the setup page
     consent: bool | None = None                         # stored in its own column, which the gateway checks
 
@@ -77,6 +78,9 @@ def clean(body: dict, settings: Settings) -> Profile:
         raise ValueError("unknown choice for names or signs")
     if body.get("judge_names") not in (None, *JUDGE_LEVELS):
         raise ValueError("unknown choice for the photo judges")
+    score = body.get("score") or None
+    if score is not None and not (isinstance(score, dict) and set(score) == {"to", "what"} and isinstance(score["to"], list) and all(isinstance(x, str) and x in settings.providers for x in score["to"]) and isinstance(score["what"], str)):
+        raise ValueError("unknown choice for scoring")
     if consent not in (True, False, None):
         raise ValueError("consent must be yes, no or unset")
     return Profile(hobbies=[h for h in dict.fromkeys(body.get("hobbies") or []) if h in known][:60], own=own,
@@ -85,7 +89,7 @@ def clean(body: dict, settings: Settings) -> Profile:
                    relations={str(UUID(k)): v for k, x in list(dict(body.get("relations") or {}).items())[:200]
                               if (v := taxonomy.tidy(str(x)).casefold()[:30])},
                    periods={str(UUID(k)): months for k, x in list(dict(body.get("periods") or {}).items())[:200] if any(months := _months(x))}, route=route, places=places, names=names, signs=signs, judge_names=body.get("judge_names"), voice=body.get("voice"), voices=body.get("voices") or {},
-                   graph=body.get("graph") is True, done=True, consent=consent)
+                   graph=body.get("graph") is True, score=score, done=True, consent=consent)
 
 
 def voices(p: Profile) -> dict[str, dict]:

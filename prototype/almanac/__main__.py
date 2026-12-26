@@ -6,6 +6,7 @@
     python -m almanac quality --user NAME          photos for you to judge, of every kind. Free and local
     python -m almanac quality --user NAME --draft  the critics fill in the scores of the photos you allowed on the page. Paid
     python -m almanac serve   --user NAME          the page: check, setup, quick look, trips
+    python -m almanac watch                        everything by itself: builds what changed in Immich, for everybody who is set up
     python -m almanac work                         the worker that holds the keys
     python -m almanac undo    TRIP                 take back an album, if nobody has changed it
 """
@@ -26,7 +27,7 @@ def main(argv=None) -> None:
     p = argparse.ArgumentParser(prog="almanac", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--config", default=os.environ.get("ALMANAC_CONFIG", "almanac.toml"))
     sub = p.add_subparsers(dest="command", required=True)
-    for name in ("migrate", "check", "build", "quality", "serve", "work", "undo"):
+    for name in ("migrate", "check", "build", "quality", "serve", "watch", "work", "undo"):
         s = sub.add_parser(name)
         if name in ("check", "build", "quality", "serve"):
             s.add_argument("--user", required=True, help="Immich user name or id")
@@ -36,6 +37,9 @@ def main(argv=None) -> None:
             s.add_argument("--draft", action="store_true", help="send the photos allowed on the page to the critics")
         if name == "serve":
             s.add_argument("--port", type=int, default=8766)
+        if name == "watch":
+            s.add_argument("--every", type=int, default=900, help="seconds between two looks for changes in Immich")
+            s.add_argument("--once", action="store_true", help="one round only")
         if name == "work":
             s.add_argument("--workers", type=int, default=12)
             s.add_argument("--once", action="store_true", help="stop when nothing is ready")
@@ -60,6 +64,9 @@ def main(argv=None) -> None:
         from almanac.source.db import ImmichDB
         db = ImmichDB(env_secret("IMMICH_DSN"))
         db.require_supported_version()
+        if a.command == "watch":
+            from almanac import watch
+            return watch.run(settings, db, conn, a.every, a.once)
         names = db.user_names()
         found = [u for u, name in names.items() if a.user.casefold() in (name.casefold(), str(u))]
         if len(found) != 1:

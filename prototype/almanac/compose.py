@@ -92,6 +92,7 @@ class Composer:
         if not row or row[1] == "album":
             raise ValueError("captions are written for whole trips of a person or of partners")
         members, source, facts = row
+        self.members = list(members)
         private = source == "own"  # whoever they share with now or later may read these texts
         parts = c.execute("SELECT id, kind, first_day, last_day, facts, title, typed FROM almanac.trip WHERE id=%s OR parent=%s ORDER BY first_day, last_day DESC", (root, root)).fetchall()
         in_part = defaultdict(set)
@@ -226,7 +227,7 @@ class Composer:
             for who, a in answers.items():  # tile numbers count on the sheet that model saw
                 sheet = saw.get(who) or _even(photos)
                 best.update(sheet[t] for t in detect.best({who: a}) if 0 <= t < len(sheet))
-            for a, in self.conn.execute("SELECT asset_id FROM almanac.photo_mark WHERE said->>'keep' = 'best' AND asset_id = ANY(%s)", (tiles,)).fetchall():
+            for a, in self.conn.execute("SELECT asset_id FROM almanac.photo_mark WHERE said->>'keep' = 'best' AND asset_id = ANY(%s) AND said_by = ANY(%s) GROUP BY 1", (tiles, [owner, *self.members])).fetchall():
                 best[a] += 4  # more than all models together: a person called it one of the best
             start, end = start.astimezone(timezone.utc), end.astimezone(timezone.utc)  # local time at the place, stored as if it were UTC
             out.append({"id": mid, "owner": owner, "start": start, "end": end,

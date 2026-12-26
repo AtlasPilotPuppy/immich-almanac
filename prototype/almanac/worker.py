@@ -21,6 +21,7 @@ from almanac.jobs import Job, NotReady, Queue
 from almanac.ledger import BudgetExceeded
 from almanac.models import ConsentDenied, Gateway, InvalidModelOutput, RequestRejected
 from almanac.publish import albums, stacks
+from almanac.quality import score
 from almanac.source.api import ImmichAPI
 
 
@@ -245,6 +246,8 @@ def handle(conn, settings, providers, queue: Queue, job: Job) -> None:
             do_publish(conn, settings, job.payload)
         elif job.kind == "stack":
             do_stack(conn, settings, job.payload)
+        elif job.kind == "score":
+            score.do(conn, settings, Gateway(settings, conn, providers), queue, job, LEASE)
         else:
             {"detect": do_detect, "caption": do_caption, "weigh": do_weigh}[job.kind](conn, settings, providers, queue, job)
         queue.complete(job)
@@ -288,7 +291,7 @@ def run(settings: Settings, dsn: str, providers, workers: int = 12, once: bool =
                 time.sleep(5)
     # Albums one at a time: they must not wait behind hundreds of detections, nor race each other.
     threads = [threading.Thread(target=loop, args=(["publish", "stack"],))]
-    threads += [threading.Thread(target=loop, args=(["detect", "caption", "weigh"],)) for _ in range(workers)]
+    threads += [threading.Thread(target=loop, args=(["detect", "caption", "weigh", "score"],)) for _ in range(workers)]
     for t in threads:
         t.start()
     for t in threads:
