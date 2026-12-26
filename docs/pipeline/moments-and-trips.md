@@ -38,6 +38,19 @@ include real single occasions that move indoors or outdoors, so calibrate on mom
 left whole. When only the similarity or only the gap qualifies, keep the moment and offer the split in
 the UI.
 
+**Whose picture is it?** (`moments/origin.py`) A picture somebody sent often keeps its location, and would move its receiver there.
+Each picture is one of three kinds, and only the first always has a say in where the person was:
+
+| Kind | Known by | Says where the person was |
+|---|---|---|
+| own | a camera behind at least 10% of the photos within a month | yes |
+| other | an original from a rarer camera, such as a friend's shared album | only on days when own photos have no place, and if it could be reached at 900 km/h from the own photos before and after |
+| sent | no camera details, `-WA1234`, or an iPhone file named `.jpeg` | no |
+
+On a day with own places, a received picture belongs only within 50 km of one. On a day without, it is also believed when it agrees with
+a place settled within two days. All others lose their place, and are in no trip, title, contact sheet or list of companions.
+Ignoring every received picture would be wrong: phones with location switched off are placed only by friends' originals.
+
 Exclude from moments: screenshots and documents, always; forwarded media and suspected scans of old photos.
 Received or saved pictures are found by file name (`-WA1234`, `Screenshot...`) or by having no camera
 make in a moment where most photos have one. Say why a photo was left out and let the user put it

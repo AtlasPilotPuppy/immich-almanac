@@ -23,6 +23,7 @@ class Photos:
     day: np.ndarray
     vecs: np.ndarray | None = None
     left_out: dict[str, str] = field(default_factory=dict)  # photo id -> why
+    guest: np.ndarray | None = None  # why a received picture is in no trip, or None; see almanac.moments.origin
     home: dict | None = None  # known already, when these are only some of the person's photos
 
     @classmethod
@@ -47,7 +48,12 @@ class Photos:
         rows = {c: [x for x, k in zip(v, keep) if k] for c, v in self.rows.items()}
         own = self.own_place[keep]
         return Photos(rows, self.when[keep], own, fill(self.when[keep], own) if keep.any() else own, self.day[keep],
-                      None if self.vecs is None else self.vecs[keep], self.left_out, self.bases())
+                      None if self.vecs is None else self.vecs[keep], self.left_out,
+                      None if self.guest is None else self.guest[keep], self.bases())
+
+    def counts(self, i) -> bool:
+        """Whether this photo says anything about where this person was and with whom."""
+        return self.guest is None or self.guest[i] is None
 
     def __len__(self):
         return len(self.when)
@@ -157,7 +163,7 @@ def for_album(photos, lib):
     for o, i in photos:
         p = lib(o)
         r = p.rows
-        if r["id"][i] in p.left_out or r["spare"][i] or r["checksum"][i] in checksums or not r["preview"][i]:
+        if r["id"][i] in p.left_out or not p.counts(i) or r["spare"][i] or r["checksum"][i] in checksums or not r["preview"][i]:
             continue
         checksums[r["checksum"][i]] = True
         twin = next((k for k in range(len(kept) - 1, max(-1, len(kept) - 6), -1) if kept[k][0] == o

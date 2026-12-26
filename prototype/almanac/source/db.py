@@ -56,7 +56,7 @@ LIMIT %(limit)s
 
 
 LIBRARY = ("id", "owner", "when", "lat", "lon", "city", "state", "country", "file", "make", "camera",
-           "checksum", "preview", "spare", "liked")
+           "checksum", "preview", "spare", "liked", "utc")
 _LIBRARY = """
 SELECT a.id::text, a."ownerId"::text, extract(epoch FROM a."localDateTime")::float8, e.latitude, e.longitude,
        e.city, e.state, e.country, a."originalFileName", COALESCE(e.make, ''),
@@ -64,7 +64,7 @@ SELECT a.id::text, a."ownerId"::text, extract(epoch FROM a."localDateTime")::flo
        (SELECT f.path FROM public.asset_file f WHERE f."assetId" = a.id AND f.type = 'preview'
         ORDER BY f."isEdited" DESC LIMIT 1),
        a."stackId" IS NOT NULL AND s."primaryAssetId" <> a.id,
-       a."isFavorite"::int * 10 + COALESCE(e.rating, 0)
+       a."isFavorite"::int * 10 + COALESCE(e.rating, 0), extract(epoch FROM a."fileCreatedAt")::float8
 FROM public.asset a LEFT JOIN public.asset_exif e ON e."assetId" = a.id
 LEFT JOIN public.stack s ON s.id = a."stackId"
 """

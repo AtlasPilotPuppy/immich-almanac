@@ -18,7 +18,7 @@ from almanac import detect, groups, health, household, places, profile, taxonomy
 from almanac.config import Settings, cloud_allowed
 from almanac.jobs import Queue
 from almanac.ledger import Ledger
-from almanac.moments import describe, segment, trips
+from almanac.moments import describe, origin, segment, trips
 from almanac.moments.trips import Photos
 from almanac.sheets import sheet
 from almanac.source.db import ImmichDB
@@ -92,6 +92,7 @@ class Pipeline:
         if owner not in self._libraries or vectors and self._libraries[owner].vecs is None:
             since = self.settings.date_floor
             self._libraries[owner] = Photos.of(self.db.library(owner, since), self.db.vectors(owner, since) if vectors else ())
+            origin.sort_out(self._libraries[owner])
             self._libraries[owner].left_out = {str(a): why for a, why in self.conn.execute(
                 "SELECT asset_id, left_out FROM almanac.moment_asset JOIN almanac.moment m ON m.id = moment_id "
                 "WHERE m.owner_id=%s AND left_out IS NOT NULL", (owner,))}
@@ -125,6 +126,7 @@ class Pipeline:
         never = {i: "screenshot" if named[i] else kind[i] or "document" for i in range(len(p)) if said.get(ids[i]) is None
                  and (named[i] or kind[i] or private[i] and looks[i] in PAPER_LABELS and score[i] > HOLD)}
         sure = np.where(named, 1.0, sure)
+        never |= {int(i): origin.ELSEWHERE for i in np.flatnonzero(p.guest == origin.ELSEWHERE) if i not in never}
         names = {k: v for k, v in taxonomy.names(self.own(agreed)[0]).items() if k != "other/other"}
         rows, assets, found = [], [], {}
         for photos, odd in segment.moments(p.when, p.vecs, list(zip(r["file"], r["make"])), never):
@@ -256,6 +258,8 @@ class Pipeline:
                 tid = trips.trip_id(group.members, "|".join((assets[0], assets[-1], str(len(assets)))))
             faces, on = defaultdict(set), set()
             for o, i in t.photos:
+                if not lib(o).counts(i):
+                    continue
                 d = int(lib(o).day[i])
                 on.add(d)
                 for who in names_on.get(lib(o).rows["id"][i], ()):
@@ -268,7 +272,7 @@ class Pipeline:
                      "people": describe.companions(len(on), faces, len(usual_days), usual, household),
                      "album": {"name": album[1], "share": round(album[0], 2)} if album[0] >= 0.5 else None}
             rows.append((tid, list(group.members), group.source, day(t.first), day(t.last), Jsonb(facts)))
-            moments = {moment_of[a] for a in (lib(o).rows["id"][i] for o, i in t.photos) if a in moment_of}
+            moments = {moment_of[a] for a in (lib(o).rows["id"][i] for o, i in t.photos if lib(o).counts(i)) if a in moment_of}
             if group.pool:  # an answer about photos outside the album is not for its members
                 moments = {m for m in moments if whole[m] <= only}
             covers.append((tid, assets, moments, [lib(o).rows["id"][i] for o, i in segment.even(kept, SHEET)]))
