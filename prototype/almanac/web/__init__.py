@@ -81,7 +81,7 @@ class Site:
                                       "ORDER BY r.first_day DESC, c.position, c.kind, c.id", (self.user,)).fetchall()
         can = self.pipe.viewable(self.user, sorted({m for r in rows for m in r[12]}))
         holds = captions.standing(self.pipe.conn, [r[12] for r in rows])
-        return [r for r, ok in zip(rows, holds) if ok and tuple(sorted(r[10])) in ours and r[11] and set(r[12]) <= can]
+        return [r for r, ok in zip(rows, holds) if ok and set(r[9]) <= set(r[12]) and tuple(sorted(r[10])) in ours and r[11] and set(r[12]) <= can]
 
     def captions(self) -> dict:
         """What was written, to be judged without being told who wrote it. The outcome is told once every pair is judged."""
@@ -197,9 +197,12 @@ class Site:
             allow, refuse = dict(body["allow"]), list(body["refuse"])
             if not all(isinstance(x, str) for x in [*allow, *allow.values(), *refuse]):
                 raise ValueError("ids are text")
+            told = [str(x) for x in body.get("to") or ()]  # the providers the page named
+            if allow and not set(self.pipe.recipients(self.may_send())) <= set(told):
+                raise ValueError("who gets the pictures has changed: please load the page again")
             can = self.pipe.viewable(self.user, list(allow))  # what could not be looked at cannot be allowed
             allow = {m: sha for m, sha in allow.items() if m in can}
-            return {"queued": self.pipe.look(self.may_send(), allow, refuse, by=self.user), **self.progress()}
+            return {"queued": self.pipe.look(self.may_send(), allow, refuse, by=self.user, told=told), **self.progress()}
         if path == "held":
             return self.pipe.held(self.user, self.may_send(), body.get("pile"), max(0, int(body.get("skip") or 0)))
         if path == "review":

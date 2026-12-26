@@ -134,7 +134,7 @@ function look(){const left=S.sets.filter(s=>!s.allowed),out=[el('h1',{},'A quick
       b.paint=()=>{const h=hold.has(s.id);b.setAttribute('aria-pressed',h);small.textContent=h?'Stays here':[S.names[s.owner],s.towns[0],s.about.replace(/^Taken: /,'').split(',').slice(0,2).join(',')].filter(Boolean).join(' · ')};b.onclick=()=>{hold.has(s.id)?hold.delete(s.id):hold.add(s.id);b.paint();label()};b.paint();return b});
     const all=el('button',{type:'button',onclick:()=>{const every=sets.every(s=>hold.has(s.id));sets.forEach(s=>every?hold.delete(s.id):hold.add(s.id));buttons.forEach(b=>b.paint());label()}},'Keep all of these here');
     out.push(el('div',{className:'row',style:'margin:24px 0 8px'},el('h2',{style:'margin:0'},title[k]||'Other moments'),all),el('div',{className:'sets'},...buttons))}
-  allow.onclick=async()=>{allow.disabled=true;const r=await post('look',{allow:Object.fromEntries(left.filter(s=>!hold.has(s.id)).map(s=>[s.id,s.sha])),refuse:left.filter(s=>hold.has(s.id)).map(s=>s.id)});allow.disabled=false;if(r){hold.clear();await load();go('look')}};
+  allow.onclick=async()=>{allow.disabled=true;const r=await post('look',{to:S.providers,allow:Object.fromEntries(left.filter(s=>!hold.has(s.id)).map(s=>[s.id,s.sha])),refuse:left.filter(s=>hold.has(s.id)).map(s=>s.id)});allow.disabled=false;if(r){hold.clear();await load();go('look')}};
   label();out.push(el('div',{className:'bar'},allow,cost));return out}
 
 const PART={chapter:'Part of the journey',day:'A big day'};

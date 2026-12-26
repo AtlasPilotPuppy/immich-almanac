@@ -108,20 +108,20 @@ def test_nothing_is_sent_without_consent_a_look_and_the_same_picture(world, dsn)
     assert len(everything) > len(sets)
     assert not work(world, dsn).images                              # nobody has looked yet
     first, second = sets[0], sets[1]
-    assert site.post("look", {"allow": {first["id"]: "0" * 64}, "refuse": []})["queued"] == 0  # not the picture shown
-    assert site.post("look", {"allow": {m: s for m, s in everything.items() if m != second["id"]}, "refuse": [second["id"]]})["queued"] == len(sets) - 1
+    assert site.post("look", {"to": ["p"], "allow": {first["id"]: "0" * 64}, "refuse": []})["queued"] == 0  # not the picture shown
+    assert site.post("look", {"to": ["p"], "allow": {m: s for m, s in everything.items() if m != second["id"]}, "refuse": [second["id"]]})["queued"] == len(sets) - 1
     (pipe.sheets / f"{first['id']}.jpg").write_bytes(b"swapped")    # changed after the look
     sent = work(world, dsn)
     assert len(sent.images) == 2 * (len(sets) - 2) and b"swapped" not in sent.images
     assert not {second["id"]} & {s["id"] for s in site.sets()}
-    assert site.post("look", {"allow": {second["id"]: second["sha"]}, "refuse": []})["queued"] == 0  # a refusal stays
+    assert site.post("look", {"to": ["p"], "allow": {second["id"]: second["sha"]}, "refuse": []})["queued"] == 0  # a refusal stays
 
 
 def test_withdrawing_consent_stops_what_is_already_queued(world, dsn):
     world.consent(world.a, world.b)
     world.pipe.build(world.group(), 10)
     site = Site(world.pipe, world.a)
-    assert site.post("look", {"allow": {s["id"]: s["sha"] for s in site.sets()}, "refuse": []})["queued"]
+    assert site.post("look", {"to": ["p"], "allow": {s["id"]: s["sha"] for s in site.sets()}, "refuse": []})["queued"]
     for x in (world.a, world.b):
         profile.save(world.conn, x, profile.Profile(consent=False))
     assert not work(world, dsn).images
@@ -131,7 +131,7 @@ def test_a_spent_budget_leaves_jobs_waiting_without_using_up_their_tries(world, 
     world.consent(world.a, world.b)
     world.pipe.build(world.group(), 10)
     site = Site(world.pipe, world.a)
-    site.post("look", {"allow": {s["id"]: s["sha"] for s in site.sets()}, "refuse": []})
+    site.post("look", {"to": ["p"], "allow": {s["id"]: s["sha"] for s in site.sets()}, "refuse": []})
     world.settings = replace(world.settings, budget_usd=0.0)
     assert not work(world, dsn).images
     assert world.conn.execute("SELECT DISTINCT state, attempts FROM almanac.job").fetchall() == [("queued", 0)]
@@ -142,7 +142,7 @@ def test_answers_change_the_words_and_a_person_has_the_last_one(world, dsn):
     pipe, group = world.pipe, world.group()
     pipe.build(group, 10)
     site = Site(pipe, world.a)
-    site.post("look", {"allow": {s["id"]: s["sha"] for s in site.sets()}, "refuse": []})
+    site.post("look", {"to": ["p"], "allow": {s["id"]: s["sha"] for s in site.sets()}, "refuse": []})
     work(world, dsn)
     trip, = site.trips()
     assert trip["activities"] == ["camping"] and trip["description"].startswith("Camping.")
@@ -194,7 +194,7 @@ def test_kept_here_stays_so_when_an_earlier_photo_gives_the_moment_a_new_id(worl
     site = Site(pipe, world.a)
     before = {s["id"] for s in site.sets()}
     first = world.conn.execute("SELECT id FROM almanac.moment WHERE id = ANY(%s) ORDER BY starts_at LIMIT 1", (list(before),)).fetchone()[0]
-    site.post("look", {"allow": {}, "refuse": [first]})
+    site.post("look", {"to": ["p"], "allow": {}, "refuse": [first]})
     world.photo(world.a, 30, FAR, "Faraway", "Beyond", minutes=-5)
     fresh = Pipeline(world.settings, pipe.db, world.conn, pipe.index)
     fresh.tagger = pipe.tagger
@@ -207,7 +207,7 @@ def test_a_photo_added_later_needs_a_new_look(world, dsn):
     pipe, group = world.pipe, world.group()
     pipe.build(group, 10)
     site = Site(pipe, world.a)
-    site.post("look", {"allow": {s["id"]: s["sha"] for s in site.sets()}, "refuse": []})
+    site.post("look", {"to": ["p"], "allow": {s["id"]: s["sha"] for s in site.sets()}, "refuse": []})
     world.photo(world.a, 30, FAR, "Faraway", "Beyond", minutes=20)
     fresh = Pipeline(world.settings, pipe.db, world.conn, pipe.index)
     fresh.tagger = pipe.tagger
@@ -260,7 +260,7 @@ def test_agreeing_again_sends_what_was_dropped(world, dsn):
     pipe = world.pipe
     pipe.build(world.group(), 10)
     site = Site(pipe, world.a)
-    allow = lambda: site.post("look", {"allow": {s["id"]: s["sha"] for s in site.sets()}, "refuse": []})["queued"]
+    allow = lambda: site.post("look", {"to": ["p"], "allow": {s["id"]: s["sha"] for s in site.sets()}, "refuse": []})["queued"]
     n = allow()
     profile.save(world.conn, world.a, profile.Profile(consent=False))
     assert not work(world, dsn).images
@@ -385,7 +385,7 @@ def test_a_photo_locked_in_immich_takes_its_set_out_of_reach(world, dsn):
                                         "WHERE moment_id=%s LIMIT 1)", (m,))
     lock(first["id"])  # before the go-ahead: not offered, and not accepted either
     assert first["id"] not in {s["id"] for s in site.sets()}
-    assert site.post("look", {"allow": {s["id"]: s["sha"] for s in (first, second, *rest)}, "refuse": []})["queued"] == 1 + len(rest)
+    assert site.post("look", {"to": ["p"], "allow": {s["id"]: s["sha"] for s in (first, second, *rest)}, "refuse": []})["queued"] == 1 + len(rest)
     lock(second["id"])  # after it, while the job still waits
     site._recalled = -1000.0
     site.progress()
@@ -399,7 +399,7 @@ def test_a_go_ahead_ends_with_sharing_and_waits_for_a_fresh_check(world, dsn):
     site = Site(pipe, world.a)
     sets = site.sets()
     mine = [s for s in sets if s["owner"] == str(world.a)]
-    assert site.post("look", {"allow": {s["id"]: s["sha"] for s in sets}, "refuse": []})["queued"] == len(sets) > len(mine) > 1
+    assert site.post("look", {"to": ["p"], "allow": {s["id"]: s["sha"] for s in sets}, "refuse": []})["queued"] == len(sets) > len(mine) > 1
     world.conn.execute("UPDATE almanac.moment SET checked_at = now() - interval '1 hour'")
     assert not work(world, dsn).images  # nobody has checked lately
     world.conn.execute('DELETE FROM public.partner WHERE "sharedById"=%s', (world.b,))
@@ -416,7 +416,7 @@ def test_withdrawing_never_undoes_a_refusal(world):
     pipe.build(world.group(), 10)
     site = Site(pipe, world.a)
     one = site.sets()[0]
-    site.post("look", {"allow": {one["id"]: one["sha"]}, "refuse": []})
+    site.post("look", {"to": ["p"], "allow": {one["id"]: one["sha"]}, "refuse": []})
     real = pipe.viewable
     pipe.viewable = lambda *a: (site.pipe.look({world.a}, {}, [one["id"]]), set())[1]  # refused while the check runs
     pipe.recall(world.a, {world.a})
@@ -579,7 +579,7 @@ def test_a_go_ahead_ends_when_the_moment_is_in_no_trip_any_more(world):
     world.consent(world.a, world.b)
     pipe.build(group, 10)
     site = Site(pipe, world.a)
-    site.post("look", {"allow": {s["id"]: s["sha"] for s in site.sets()}, "refuse": []})
+    site.post("look", {"to": ["p"], "allow": {s["id"]: s["sha"] for s in site.sets()}, "refuse": []})
     assert pipe.withdraw_unlisted(world.a) == 0
     world.conn.execute("DELETE FROM almanac.trip")
     assert pipe.withdraw_unlisted(world.a) > 0

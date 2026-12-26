@@ -526,9 +526,9 @@ class Pipeline:
         return self.conn.execute("UPDATE almanac.moment SET upload='waiting', allowed_sha=NULL WHERE id = ANY(%s) AND upload='allowed'",
                                  ([m for m, _ in rows if m not in good],)).rowcount
 
-    def look(self, owners: set[UUID], allow: dict[str, str], refuse: list[str], by: UUID | None = None) -> int:
+    def look(self, owners: set[UUID], allow: dict[str, str], refuse: list[str], by: UUID | None = None, told: list[str] | None = None) -> int:
         """Record which sets may be sent, and by whose word (default: the owner's own setting). A go-ahead counts only for the exact sheet that was on the page."""
-        sent, told = 0, self.recipients(owners)
+        sent, told = 0, sorted(told) if told is not None else self.recipients(owners)
         with self.conn.transaction():
             self.conn.execute("UPDATE almanac.moment SET upload='refused', allowed_sha=NULL WHERE id = ANY(%s) AND owner_id = ANY(%s)",
                               (list(refuse), list(owners)))

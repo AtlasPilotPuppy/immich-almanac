@@ -328,3 +328,29 @@ def test_a_medical_hold_survives_an_earlier_photo(world):
     world.conn.execute("DELETE FROM almanac.moment WHERE id=%s", (mid,))  # as when its first photo changes: another id, and the answers are gone
     world.pipe.build_moments(owner)
     assert {r[0] for r in world.conn.execute("SELECT left_out FROM almanac.moment_asset WHERE asset_id = ANY(%s)", (photos,))} == {"maybe private"}
+
+
+def test_a_go_ahead_covers_only_the_providers_that_were_shown(world):
+    from almanac.web import Site
+    written(world)
+    world.conn.execute("UPDATE almanac.moment SET upload='waiting', allowed_sha=NULL")
+    site, sheets = Site(world.pipe, world.a), dict(world.conn.execute("SELECT id, sheet_sha FROM almanac.moment WHERE sheet_sha IS NOT NULL").fetchall())
+    for told in ([], ["another"]):
+        with pytest.raises(ValueError):
+            site.post("look", {"to": told, "allow": sheets, "refuse": []})
+    writer = Writer()
+    world.conn.execute("UPDATE almanac.moment SET upload='allowed', allowed_sha=sheet_sha, allowed_to='{another}', checked_at=now()")
+    run(world, writer)
+    assert not writer.asked
+
+
+def test_a_caption_with_an_incomplete_record_is_not_shown(world):
+    from almanac.web import Site
+    tid, writer = written(world), Writer()
+    run(world, writer)
+    made = compose.Composer(world.pipe)
+    made.compose(tid)
+    made.ask(tid)
+    run(world, writer)
+    world.conn.execute("UPDATE almanac.caption SET sheets = sheets - moments[1]")
+    assert "Tents" not in world.pipe.trip(tid)["title"] and not Site(world.pipe, world.a).captions()["captions"]

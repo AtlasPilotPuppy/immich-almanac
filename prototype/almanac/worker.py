@@ -38,10 +38,12 @@ def own_names(conn, settings, owner) -> dict:
 def do_detect(conn: psycopg.Connection, settings: Settings, providers, queue: Queue, job: Job) -> None:
     payload = job.payload
     row = conn.execute("SELECT owner_id, context, allowed_sha, upload, checked_at > now() - %s::interval, ARRAY(SELECT asset_id FROM "
-                       "almanac.moment_asset WHERE moment_id = id AND left_out IS NULL) FROM almanac.moment WHERE id=%s",
+                       "almanac.moment_asset WHERE moment_id = id AND left_out IS NULL), allowed_to FROM almanac.moment WHERE id=%s",
                        (CHECKED, payload["moment"])).fetchone()
     if not row or row[3] != "allowed" or row[2] != payload["sha"]:
         return  # refused, rebuilt or redrawn since: the go-ahead no longer holds
+    if not {settings.models[m].provider for m in settings.routes[payload["route"]].models} <= set(row[6] or ()):
+        return  # the page did not name one of these providers when somebody said yes
     if not row[4]:
         raise NotReady("sharing is checked once more before a set is sent: open the page")
     if not re.fullmatch(r"[0-9a-f]{16}", payload["moment"]):

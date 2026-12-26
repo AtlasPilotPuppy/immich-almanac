@@ -414,9 +414,9 @@ def _even(items, n=TILES):
 def shown(pipe, tid: str, members) -> dict | None:
     """{title, description} written for this album, with names: only what passed the check and no person called wrong,
     while the go-ahead for its sets holds and every member can still open every photo behind it."""
-    for answer, people, sheets in pipe.conn.execute("SELECT t.answer, c.people, c.sheets FROM almanac.caption c JOIN almanac.caption_text t ON t.caption_id = c.id WHERE c.part_id=%s AND c.kind='album' "
+    for answer, people, sheets, moments in pipe.conn.execute("SELECT t.answer, c.people, c.sheets, c.moments FROM almanac.caption c JOIN almanac.caption_text t ON t.caption_id = c.id WHERE c.part_id=%s AND c.kind='album' "
                                        "AND t.problems = '{}' AND t.verdict IS DISTINCT FROM 'wrong' ORDER BY t.better DESC NULLS LAST, t.created_at LIMIT 1", (tid,)).fetchall():
-        if not captions.standing(pipe.conn, [sheets])[0] or any(set(sheets) - pipe.viewable(m, list(sheets)) for m in members):
+        if not set(moments) <= set(sheets) or not captions.standing(pipe.conn, [sheets])[0] or any(set(sheets) - pipe.viewable(m, list(sheets)) for m in members):
             return None
         return {"title": captions.named(answer["title"], people), "description": captions.named(answer["text"], people)}
     return None
