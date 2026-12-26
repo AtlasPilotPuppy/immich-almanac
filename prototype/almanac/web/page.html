@@ -135,12 +135,19 @@ function held(){const out=[el('h1',{},'Photos held back as maybe private')],buil
   fine.onclick=async()=>{fine.disabled=true;const r=await post('review',back?{fine:[...keep],keep:[]}:{fine:H.photos.filter(x=>!keep.has(x.id)).map(x=>x.id),keep:[...keep]});if(r){told+=r.done;await more();scrollTo(0,0)}else fine.disabled=false};
   label();out.push(el('div',{className:'bar'},fine,el('button',{onclick:async()=>{skip+=H.photos.length;await more();scrollTo(0,0)}},back?'Next':'Decide later'),update,el('span',{className:'muted'},back?'Tap a real photo.':'Tap a photo that should stay private.')));return out}
 
-function look(){const left=S.sets.filter(s=>!s.allowed),out=[el('h1',{},'A quick look before anything is sent')],g=S.progress.detect,running=(g.queued||0)+(g.running||0);
+let lookTrip=null;
+function look(){let left=S.sets.filter(s=>!s.allowed);const out=[el('h1',{},'A quick look before anything is sent')],g=S.progress.detect,running=(g.queued||0)+(g.running||0);
   if(running||g.done)out.push(p(running?`Looking at your photos: ${num(g.done||0)} sets done, ${num(running)} to go. ${usd(S.progress.spent)} spent.`:`${num(g.done)} sets done, ${usd(S.progress.spent)} spent. The results are under Trips.`,running?'warn':'good'));
   if(S.progress.problem&&running)out.push(p('Last problem: '+S.progress.problem,'muted'));
   if(!left.length)return[...out,p('There is nothing waiting for you here.'),el('button',{className:'go',onclick:()=>go('trips')},'Go to trips')];
   if(S.alerts.length&&!S.profile.done)out.push(el('p',{className:'warn'},'You have not told Almanac about yourself yet. Doing that first gives better answers for the same money. ',el('button',{onclick:()=>go('you')},'About you')));
   out.push(p(`Each picture below is exactly what would be sent, to ${S.providers.join(' and ')}, with the date, place and your own tag names. Trips you allow may later get captions: for those the same pictures, and a few single ones a little larger, are sent with the time, light, weather, ${S.signs_level==='all'?'words on signs':'harmless words on signs'} and ${S.names_level==='names'?'first names of the people recognised':'people as P1, P2, without names'}. Received pictures, screenshots and photos that look private (see Held back) are already left out, but please check. Tap any set that should stay here.`));
+  // one whole trip at a time, chapters together, so that a go-ahead covers only what is on the screen
+  const root=id=>{const t=S.trips.find(t=>t.id===id);return t?.parent&&S.trips.some(x=>x.id===t.parent)?root(t.parent):t?id:''},count=new Map;for(const s of left)count.set(root(s.trip),(count.get(root(s.trip))||0)+1);
+  const order=[...count].sort((a,b)=>b[1]-a[1]);if(lookTrip!=='all'&&!count.has(lookTrip))lookTrip=order[0][0];
+  if(order.length>1){const pick=el('select',{ariaLabel:'Trip',onchange:()=>{lookTrip=pick.value;hold.clear();show()}},...order.map(([k,n])=>el('option',{value:k,selected:k===lookTrip},`${S.trips.find(t=>t.id===k)?.title||'Other moments'} (${n})`)),el('option',{value:'all',selected:lookTrip==='all'},`All of them (${left.length})`));
+    out.push(el('div',{className:'row'},el('b',{},'Waiting:'),pick,el('span',{className:'muted'},'The button at the bottom allows only what is shown.')))}
+  if(lookTrip!=='all')left=left.filter(s=>root(s.trip)===lookTrip);
   const title=Object.fromEntries(S.trips.map(t=>[t.id,t.title])),by=new Map;for(const s of left){const k=s.trip||'';by.has(k)?by.get(k).push(s):by.set(k,[s])}
   // One set is one occasion. Without this line it looks as if the whole trip were made of it.
   const whole=(k,n)=>{const t=S.trips.find(t=>t.id===k);return p(t?`${plural(n,'occasion')} of this trip still ${n===1?'waits':'wait'} for you${t.looked_at?`, ${num(t.looked_at)} ${t.looked_at===1?'was':'were'} looked at before`:''}. The album would have ${plural(t.photos,'photo')} from the whole trip, not only these.`:'Each picture is one occasion.','muted')};
