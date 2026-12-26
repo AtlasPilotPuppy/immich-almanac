@@ -475,6 +475,7 @@ class Pipeline:
                     cur.execute("DELETE FROM almanac.trip_asset WHERE trip_id=%s", (tid,))
                     cur.execute("DELETE FROM almanac.trip_moment WHERE trip_id=%s", (tid,))
                     cur.execute("INSERT INTO almanac.trip_asset SELECT %s, a, n FROM unnest(%s::uuid[]) WITH ORDINALITY x(a, n)", (tid, assets))
+                    choose.said_first(self.conn, tid, group.members, group.source, [UUID(str(a)) for a in assets])
                     cur.execute("INSERT INTO almanac.trip_moment SELECT %s, m FROM unnest(%s::text[]) m", (tid, sorted(moments)))
         drawn = self._draw([(f"trip-{tid}", self.db.thumbnails(tiles), 6) for tid, _, _, tiles in covers if tid in open_now])
         with self.conn.cursor() as cur:

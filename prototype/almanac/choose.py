@@ -91,20 +91,39 @@ def _whole(x: float | None) -> int | None:
     return None if x is None else int(x + 0.5)
 
 
-def look(pipe, members, ids: list[str]) -> dict[str, Photo]:
+def words(conn, members, source: str, ids: list[UUID]) -> dict[str, dict]:
+    """{photo: what people said of it}, as far as it counts in a trip of these people: the word of the photo's owner always, that of the
+    others on the trip only where they share their libraries, not in an album of several people. What was said last on a photo wins."""
+    out: dict[str, dict] = {}
+    for a, said in conn.execute(
+            """SELECT x.asset::text, x.said FROM (
+                 SELECT photos[1] asset, answer said, user_id who, 0 n, answered_at at FROM almanac.quality_task WHERE cardinality(photos)=1 AND photos[1] = ANY(%(ids)s) AND answer ? 'score'
+                 UNION ALL SELECT asset_id, said, said_by, 1, said_at FROM almanac.photo_mark WHERE asset_id = ANY(%(ids)s)) x
+               JOIN almanac.moment_asset a ON a.asset_id = x.asset JOIN almanac.moment m ON m.id = a.moment_id
+               WHERE x.who = m.owner_id OR %(source)s <> 'album' AND x.who = ANY(%(members)s) ORDER BY x.n, x.at NULLS FIRST""",
+            {"ids": ids, "source": source, "members": list(members)}):
+        out[a] = out.get(a, {}) | said
+    return out
+
+
+CHOSEN = {"best": "print", "album": "album"}
+
+
+def said_first(conn, trip: str, members, source: str, ids: list[UUID]) -> None:
+    """For a trip laid out anew: what a person said holds at once, also if nothing else can be found out about the photo."""
+    rows = [(CHOSEN.get(w["keep"]), [f"{CHOSEN[w['keep']]}:yours"] if w["keep"] in CHOSEN else [], trip, UUID(a)) for a, w in words(conn, members, source, ids).items() if "keep" in w]
+    with conn.cursor() as cur:
+        cur.executemany("UPDATE almanac.trip_asset SET chosen=%s, value=0, why=%s WHERE trip_id=%s AND asset_id=%s", rows)
+
+
+def look(pipe, members, source: str, ids: list[str]) -> dict[str, Photo]:
     """What is known of these photos; those nobody has judged are missing, and go into the album. members: whose trip it is; the album is for all of them."""
     conn, uuids = pipe.conn, [UUID(i) for i in ids]
     said = {str(a): s for a, s in conn.execute("SELECT asset_id, said FROM almanac.quality WHERE measured=%s AND asset_id = ANY(%s)", (quality.VERSION, uuids))}
     where = {str(a): m for a, m in conn.execute("SELECT asset_id, moment_id FROM almanac.moment_asset WHERE asset_id = ANY(%s)", (uuids,))}
-    person, models = {}, {}
-    for a, answer, draft in conn.execute("SELECT photos[1]::text, answer, draft FROM almanac.quality_task WHERE cardinality(photos)=1 AND photos[1] = ANY(%s) AND user_id = ANY(%s) ORDER BY answered_at NULLS FIRST",
-                                         (uuids, list(members))):
-        if answer and "score" in answer:
-            person[a] = answer
-        if draft and "score" in draft:
-            models[a] = draft
-    for a, mark in conn.execute("SELECT asset_id::text, said FROM almanac.photo_mark WHERE asset_id = ANY(%s)", (uuids,)):
-        person[a] = person.get(a, {}) | mark
+    person = words(conn, members, source, uuids)
+    models = dict(conn.execute("SELECT photos[1]::text, draft FROM almanac.quality_task WHERE cardinality(photos)=1 AND photos[1] = ANY(%s) AND user_id = ANY(%s) AND draft ? 'score'",
+                               (uuids, list(members))).fetchall())
     why = defaultdict(set)
     for m in members:
         for a, reasons in worth.reasons(pipe, m, uuids).items():
@@ -128,8 +147,9 @@ def look(pipe, members, ids: list[str]) -> dict[str, Photo]:
             a = p.rows["id"][i]
             you, them = person.get(a, {}), models.get(a, {})
             kind = you.get("kind") or them.get("kind") or kind
-            if kind is None or a not in said and not them and "score" not in you and "keep" not in you:
+            if "keep" not in you and (kind is None or a not in said and not them and "score" not in you):
                 continue  # nobody can say yet: it is no reason to leave it out
+            kind = kind or "detail"
             craft = quality.technical(p.vecs[i], said[a], kind) if a in said else None
             score, by = (you["score"], "you") if "score" in you else (_whole(them["score"]), "models") if them else (RULES["server"][0] + RULES["server"][1] * (RULES["craft"] if craft is None else craft), "server")
             reasons = why[a] | ({"group"} if worth.crowd(kind, faces.get(a, 0)) else set())
@@ -161,29 +181,47 @@ def page(pipe, user: UUID, trip: str) -> dict:
 
 
 def pick(pipe, user: UUID, owner: UUID, photo: UUID, chosen: str | None) -> None:
-    """A person's choice: for every open proposal with this photo, and for all updates to come."""
+    """A person's choice: for every open proposal with this photo where their word counts, and for all updates to come."""
     if chosen not in (None, "album", "print"):
         raise ValueError("unknown choice")
-    row = pipe.conn.execute("SELECT said FROM almanac.photo_mark WHERE asset_id=%s", (photo,)).fetchone()
-    tags.mark(pipe, user, owner, photo, {**(row[0] if row else {}), "keep": {"print": "best", "album": "album", None: "keep"}[chosen]})
-    pipe.conn.execute("UPDATE almanac.trip_asset a SET chosen=%s, value=COALESCE(a.value, 0), why = %s || ARRAY(SELECT w FROM unnest(COALESCE(a.why, '{}')) w WHERE w NOT LIKE 'album:%%' AND w NOT LIKE 'print:%%') "
-                      "FROM almanac.trip t WHERE t.id = a.trip_id AND t.status='proposed' AND a.asset_id=%s", (chosen, [f"{chosen}:yours"] if chosen else [], photo))
+    conn = pipe.conn
+    with conn.transaction():
+        # The trips where this person's word counts, as in words(). Locked, so that an update that is choosing now waits, or sees it.
+        trips = [r[0] for r in conn.execute("SELECT t.id FROM almanac.trip t WHERE t.status='proposed' AND (%s OR t.source <> 'album' AND %s = ANY(t.members)) "
+                                            "AND EXISTS (SELECT 1 FROM almanac.trip_asset a WHERE a.trip_id = t.id AND a.asset_id=%s) ORDER BY t.id FOR UPDATE", (user == owner, user, photo))]
+        row = conn.execute("SELECT said FROM almanac.photo_mark WHERE asset_id=%s", (photo,)).fetchone()
+        tags.mark(pipe, user, owner, photo, {**(row[0] if row else {}), "keep": {"print": "best", "album": "album", None: "keep"}[chosen]})
+        conn.execute("UPDATE almanac.trip_asset a SET chosen=%s, value=COALESCE(a.value, 0), why = %s || ARRAY(SELECT w FROM unnest(COALESCE(a.why, '{}')) w WHERE w NOT LIKE 'album:%%' AND w NOT LIKE 'print:%%') "
+                     "WHERE a.trip_id = ANY(%s) AND a.asset_id=%s", (chosen, [f"{chosen}:yours"] if chosen else [], trips, photo))
 
 
 def run(pipe, trips: list[str]) -> int:
     """Choose for these proposals. Trips a person decided on stay as they are."""
-    rows = pipe.conn.execute("SELECT t.id, t.members, array_agg(a.asset_id::text ORDER BY a.position) FROM almanac.trip t JOIN almanac.trip_asset a ON a.trip_id = t.id "
-                             "WHERE t.id = ANY(%s) AND t.status='proposed' GROUP BY t.id", (list(trips),)).fetchall()
-    ask.measured(pipe, sorted({a for r in rows for a in r[2]}))  # each photo once
-    known: dict = {}
-    for members in {tuple(sorted(r[1])) for r in rows}:
-        known[members] = look(pipe, members, sorted({a for r in rows if tuple(sorted(r[1])) == members for a in r[2]}))
-    todo = []
-    for tid, members, ids in rows:
-        photos = [x for a in ids if (x := known[tuple(sorted(members))].get(a))]
-        into = album(photos)
-        top = prints(photos, into)
-        todo += [("print" if p.id in top else "album" if p.id in into else None, p.value, [*([f"print:{top[p.id]}"] if p.id in top else []), *([f"album:{into[p.id]}"] if p.id in into else []), *p.why], tid, UUID(p.id)) for p in photos]
-    with pipe.conn.transaction(), pipe.conn.cursor() as cur:
-        cur.executemany("UPDATE almanac.trip_asset SET chosen=%s, value=%s, why=%s WHERE trip_id=%s AND asset_id=%s", todo)
-    return sum(t[0] is not None for t in todo)
+    conn = pipe.conn
+    rows = conn.execute("SELECT t.id, t.members, t.source, array_agg(a.asset_id::text ORDER BY a.position) FROM almanac.trip t JOIN almanac.trip_asset a ON a.trip_id = t.id "
+                        "WHERE t.id = ANY(%s) AND t.status='proposed' GROUP BY t.id", (list(trips),)).fetchall()
+    ask.measured(pipe, sorted({a for r in rows for a in r[3]}))  # each photo once
+    of = defaultdict(list)
+    for tid, members, source, ids in rows:
+        of[tuple(sorted(members)), source].append((tid, ids))
+    n = 0
+    for (members, source), some in of.items():
+        known = look(pipe, members, source, sorted({a for _, ids in some for a in ids}))
+        every = [UUID(a) for a in known]
+        with conn.transaction(), conn.cursor() as cur:
+            # Looking took a while: whatever a person approved or chose since stands.
+            still = {r[0] for r in conn.execute("SELECT id FROM almanac.trip WHERE id = ANY(%s) AND status='proposed' ORDER BY id FOR UPDATE", ([tid for tid, _ in some],))}
+            said = words(conn, members, source, every)
+            for a, p in known.items():
+                p.said = said.get(a, {}).get("keep")
+            for tid, ids in some:
+                if tid not in still:
+                    continue
+                photos = [known[a] for a in ids if a in known]
+                into = album(photos)
+                top = prints(photos, into)
+                cur.executemany("UPDATE almanac.trip_asset SET chosen=%s, value=%s, why=%s WHERE trip_id=%s AND asset_id=%s", [
+                    ("print" if p.id in top else "album" if p.id in into else None, p.value,
+                     [*([f"print:{top[p.id]}"] if p.id in top else []), *([f"album:{into[p.id]}"] if p.id in into else []), *p.why], tid, UUID(p.id)) for p in photos])
+                n += len(into)
+    return n

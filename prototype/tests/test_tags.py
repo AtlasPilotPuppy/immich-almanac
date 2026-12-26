@@ -233,8 +233,7 @@ def test_a_person_decides_what_goes_into_the_album_and_what_is_printed(world, mo
     said = site.post("picks", {"trip": trip})
     assert said["change"] and {x["id"] for x in said["photos"] if x["chosen"]} == made() != set()  # those nobody has judged are in
     # Judged now, and all dull: only what a person wants.
-    monkeypatch.setattr(choose, "look", lambda pipe, members, ids: {i: choose.Photo(i, None, "place", 3, "server", said=pipe.marks_of(i)) for i in ids})
-    monkeypatch.setattr(type(world.pipe), "marks_of", lambda self, i: (conn.execute("SELECT said->>'keep' FROM almanac.photo_mark WHERE asset_id=%s", (i,)).fetchone() or [None])[0], raising=False)
+    monkeypatch.setattr(choose, "look", lambda pipe, members, source, ids: {i: choose.Photo(i, None, "place", 3, "server") for i in ids})
     site.post("pick", {"photo": str(sharp), "chosen": "print"})
     choose.run(world.pipe, [trip])
     assert made() == {str(sharp)}
@@ -258,3 +257,53 @@ def test_a_person_decides_what_goes_into_the_album_and_what_is_printed(world, mo
     of = {str(a): o for a, o in conn.execute('SELECT id, "ownerId" FROM public.asset')}
     for x in site.post("picks", {"trip": trip})["photos"]:
         assert ("family" in str(x["why"]).lower()) == (of[x["id"]] == world.a)
+
+
+def test_a_choice_holds_for_a_photo_nobody_can_judge_and_while_an_update_runs(world, monkeypatch):  # noqa: F811
+    trip, mid, raw, first, sharp, last, others = laid(world)
+    site, conn, members = Site(world.pipe, world.a), world.conn, world.group().members
+    row = lambda a: conn.execute("SELECT chosen, value IS NULL FROM almanac.trip_asset WHERE trip_id=%s AND asset_id=%s", (trip, a)).fetchone()
+    site.post("pick", {"photo": str(sharp), "chosen": None})
+    # Laid out anew, and then nothing can be found out about any photo: it is still out, the others are in.
+    monkeypatch.setattr(choose, "look", lambda *_: {})
+    vecs = world.pipe.library(world.a).vecs
+    world.pipe.build(world.group(), 0)
+    assert row(sharp) == (None, False) and row(others[0]) == (None, True)
+    # No local model, no measurements: look() itself still knows the choice.
+    monkeypatch.undo()
+    world.pipe.library(world.a).vecs = vecs
+    monkeypatch.setattr(choose.quality, "kinds", lambda *_: (_ for _ in ()).throw(RuntimeError("no model")))
+    conn.execute("DELETE FROM almanac.quality")
+    known = choose.look(world.pipe, members, "partners", [str(sharp), str(others[0])])
+    assert set(known) == {str(sharp)} and known[str(sharp)].said == "keep"
+
+    # While an update looks, a person chooses, and then approves: both stand.
+    def meanwhile(then):
+        def look(pipe, members, source, ids):
+            then()
+            return {i: choose.Photo(i, None, "place", 9, "models", cm=(30, 20)) for i in ids}
+        monkeypatch.setattr(choose, "look", look)
+        choose.run(world.pipe, [trip])
+    meanwhile(lambda: site.post("pick", {"photo": str(others[0]), "chosen": None}))
+    assert row(others[0]) == (None, False) and row(sharp) == (None, False)
+    before = conn.execute("SELECT asset_id, chosen, value FROM almanac.trip_asset WHERE trip_id=%s ORDER BY 1", (trip,)).fetchall()
+    conn.execute("UPDATE almanac.trip_asset SET chosen='album', value=1 WHERE trip_id=%s", (trip,))
+    meanwhile(lambda: world.pipe.decide(trip, members, "approve", "T", "", by=world.a))
+    assert before and conn.execute("SELECT count(*) FROM almanac.trip_asset WHERE trip_id=%s AND (chosen, value) IS DISTINCT FROM ('album', 1::real)", (trip,)).fetchone()[0] == 0
+
+
+def test_a_choice_counts_only_in_trips_where_that_person_may_choose(world):  # noqa: F811
+    trip, mid, *_ = laid(world)
+    conn, members = world.conn, world.group().members
+    theirs, = conn.execute("SELECT a.asset_id FROM almanac.trip_asset a JOIN almanac.moment_asset x USING (asset_id) JOIN almanac.moment m ON m.id = x.moment_id WHERE a.trip_id=%s AND m.owner_id=%s LIMIT 1",
+                           (trip, world.b)).fetchone()
+    for tid, source, who in (("shared", "album", [world.a, world.b, world.stranger]), ("alone", "own", [world.b])):  # the same photo in other people's trips
+        conn.execute("INSERT INTO almanac.trip (id, members, source, first_day, last_day, facts, kind) SELECT %s, %s, %s, first_day, last_day, facts, kind FROM almanac.trip WHERE id=%s", (tid, who, source, trip))
+        conn.execute("INSERT INTO almanac.trip_asset (trip_id, asset_id, position, chosen, value) VALUES (%s,%s,1,'album',6)", (tid, theirs))
+    chosen = lambda: dict(conn.execute("SELECT trip_id, chosen FROM almanac.trip_asset WHERE asset_id=%s", (theirs,)).fetchall())
+    Site(world.pipe, world.a).post("pick", {"photo": str(theirs), "chosen": None})  # a partner's photo: only on the trip they share
+    assert chosen() == {trip: None, "shared": "album", "alone": "album"}
+    said = lambda who, source: choose.words(conn, who, source, [theirs])
+    assert said(members, "partners") and not said([world.a, world.b, world.stranger], "album") and not said([world.b], "own")
+    choose.pick(world.pipe, world.b, world.b, theirs, "print")  # the owner's word counts wherever the photo is
+    assert set(chosen().values()) == {"print"} and said([world.a, world.b, world.stranger], "album") and said([world.b], "own")
