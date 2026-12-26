@@ -35,7 +35,7 @@ class Site:
         self.build_command, self.building = build, None
         self.pipe, self.user, self.lock = pipe, user, threading.RLock()
         self.names = {str(k): v for k, v in pipe.db.user_names().items()}
-        self._groups, self._read = [], 0.0
+        self._groups, self._read, self._recalled = [], 0.0, 0.0
         self.health_file = pipe.settings.data_dir / f"health-{user}.json"
 
     @property
@@ -66,14 +66,18 @@ class Site:
             WHERE m.sheet_sha IS NOT NULL AND m.upload <> 'refused' AND m.owner_id = ANY(%s)
               AND NOT EXISTS (SELECT 1 FROM almanac.answer a WHERE a.moment_id = m.id)
             GROUP BY m.id ORDER BY m.starts_at DESC""", (sorted(self.may_send()),)).fetchall()
+        ok_to_see = self.pipe.viewable(self.user, [r[0] for r in rows])
         return [{"id": i, "sha": sha, "owner": str(o), "about": c.get("taken", ""), "towns": c.get("towns", []),
-                 "allowed": ok, "trip": t} for i, sha, o, c, ok, t in rows]
+                 "allowed": ok, "trip": t} for i, sha, o, c, ok, t in rows if i in ok_to_see]
 
     def trips(self) -> list[dict]:
         return [t for g in self.groups for t in self.pipe.trips(g.members, g.source)]
 
     def progress(self) -> dict:
         self.pipe.recheck(self.user)
+        if time.monotonic() - self._recalled > 60:
+            self._recalled = time.monotonic()
+            self.pipe.recall(self.user, self.may_send())
         s, queue = self.pipe.settings, Queue(self.pipe.conn)
         problem = self.pipe.conn.execute("SELECT last_error FROM almanac.job WHERE state IN ('queued','dead') AND last_error IS NOT NULL "
                                          "ORDER BY id DESC LIMIT 1").fetchone()
@@ -138,6 +142,8 @@ class Site:
             allow, refuse = dict(body["allow"]), list(body["refuse"])
             if not all(isinstance(x, str) for x in [*allow, *allow.values(), *refuse]):
                 raise ValueError("ids are text")
+            can = self.pipe.viewable(self.user, list(allow))  # what could not be looked at cannot be allowed
+            allow = {m: sha for m, sha in allow.items() if m in can}
             return {"queued": self.pipe.look(self.may_send(), allow, refuse), **self.progress()}
         if path == "held":
             return self.pipe.held(self.may_send(), body.get("pile"), max(0, int(body.get("skip") or 0)))

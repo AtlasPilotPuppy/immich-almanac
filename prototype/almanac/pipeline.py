@@ -373,6 +373,22 @@ class Pipeline:
         chosen = profile.load(self.conn, owner).route
         return chosen if chosen in self.settings.routes else self.settings.default_route
 
+    def viewable(self, user: UUID, moments: list[str]) -> set[str]:
+        """Which of these moments this person can still open in Immich, every counted photo of them."""
+        photos = {m: set(ids) for m, ids in self.conn.execute(
+            "SELECT moment_id, array_agg(asset_id) FROM almanac.moment_asset WHERE moment_id = ANY(%s) AND left_out IS NULL GROUP BY 1", (moments,))}
+        seen = self.db.visible_to(user, sorted(set().union(*photos.values()))) if photos else set()
+        return {m for m, ids in photos.items() if ids <= seen}
+
+    def recall(self, user: UUID, owners: set[UUID]) -> int:
+        """Withdraw the go-ahead for queued sets with a photo that has since been hidden, locked or deleted in Immich."""
+        waiting = [r[0] for r in self.conn.execute(
+            "SELECT id FROM almanac.moment WHERE upload='allowed' AND owner_id = ANY(%s) AND id IN "
+            "(SELECT payload->>'moment' FROM almanac.job WHERE kind='detect' AND state='queued')", (sorted(owners),))]
+        gone = sorted(set(waiting) - self.viewable(user, waiting)) if waiting else []
+        self.conn.execute("UPDATE almanac.moment SET upload='waiting', allowed_sha=NULL WHERE id = ANY(%s)", (gone,))
+        return len(gone)
+
     def look(self, owners: set[UUID], allow: dict[str, str], refuse: list[str]) -> int:
         """Record which sets may be sent. A go-ahead counts only for the exact sheet that was on the page."""
         sent = 0

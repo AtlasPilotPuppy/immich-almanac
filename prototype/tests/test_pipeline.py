@@ -357,3 +357,20 @@ def test_a_missing_file_does_not_spoil_a_sheet(tmp_path):
     assert sheet([tmp_path / "gone.jpg", tmp_path / "a.jpg"], 4, 256)
     with pytest.raises(OSError):
         sheet([tmp_path / "gone.jpg"], 4, 256)
+
+
+def test_a_photo_locked_in_immich_takes_its_set_out_of_reach(world, dsn):
+    world.consent(world.a)
+    pipe = world.pipe
+    pipe.build(world.group(), 10)
+    site = Site(pipe, world.a)
+    first, second, *rest = site.sets()
+    lock = lambda m: world.conn.execute("UPDATE public.asset SET visibility='locked' WHERE id = (SELECT asset_id FROM almanac.moment_asset "
+                                        "WHERE moment_id=%s LIMIT 1)", (m,))
+    lock(first["id"])  # before the go-ahead: not offered, and not accepted either
+    assert first["id"] not in {s["id"] for s in site.sets()}
+    assert site.post("look", {"allow": {s["id"]: s["sha"] for s in (first, second, *rest)}, "refuse": []})["queued"] == 1 + len(rest)
+    lock(second["id"])  # after it, while the job still waits
+    site._recalled = -1000.0
+    site.progress()
+    assert len(work(world, dsn).images) == 2 * len(rest)
