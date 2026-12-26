@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import threading
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -10,7 +11,7 @@ from uuid import UUID
 import numpy as np
 from psycopg.types.json import Jsonb
 
-from almanac import places, profile, quality, region
+from almanac import places, profile, quality, region, taxonomy
 from almanac.quality import critic, facts
 from almanac.context import seconds
 from almanac.models import InvalidModelOutput, RequestRejected
@@ -22,6 +23,7 @@ NEAR, LIKE = 10, 0.92                # frames of one burst: within so many secon
 WORKERS = 4
 CAREFUL = 4
 TOLD = "+occasion"                     # ends the name of the critics who were also told when and where a photo was taken
+WHAT = "photo, measurements, occasion"  # what the page says is sent. Change it with that text and with `about`: then a go-ahead for less no longer counts
 REASONS = {"ski resort", "cross-country ski area", "beach", "zoo", "museum", "castle", "palace", "stadium", "waterfall", "glacier", "national park area"}   # people go there for it
 
 
@@ -128,7 +130,7 @@ def prepare(pipe, user: UUID, each: int = EACH, bursts: int = BURSTS, seed: int 
 def tasks(pipe, user: UUID) -> list[dict]:
     """What there is to judge, with what the camera wrote into the file, what was measured, and a draft to correct: of a photo by a vision
     model, where one was asked, and of a burst the frame that is measurably sharper."""
-    rows = pipe.conn.execute("SELECT id, photos, guess->>'kind', answer, draft, guess->'best', allowed_by IS NOT NULL, " + OPEN + " FROM almanac.quality_task WHERE user_id=%s ORDER BY position, id", (user,)).fetchall()
+    rows = pipe.conn.execute("SELECT id, photos, guess->>'kind', answer, draft, guess->'best', allowed_by IS NOT NULL AND allowed_what IS NOT DISTINCT FROM %s, " + OPEN + " FROM almanac.quality_task WHERE user_id=%s ORDER BY position, id", (WHAT, user)).fetchall()
     seen = open_photos(pipe, user, [a for r in rows for a in r[1]])
     rows = [r for r in rows if set(r[1]) <= seen]
     one = [r[1][0] for r in rows if len(r[1]) == 1]
@@ -153,13 +155,13 @@ def open_photos(pipe, user: UUID, ids: list[UUID]) -> set[UUID]:
 
 def shift(conn, user: UUID) -> dict[str, float]:
     """{"score" or dimension: by how much this person judges higher than the drafts}. Added to every later draft. Held back while few
-    answers are in: after four corrections half of the difference counts."""
+    answers are in: after four answers half of the difference counts. Compared with what the page showed, not with the draft itself:
+    otherwise agreeing with a number that was rounded up, or already moved, would move the next one further."""
     off = defaultdict(list)
-    for said, draft in conn.execute("SELECT answer, draft FROM almanac.quality_task WHERE user_id=%s AND answer ? 'score' AND draft ? 'score'", (user,)):
-        off["score"].append(said["score"] - draft["score"])
-        for k, v in said.get("scores", {}).items():
-            if k in draft["scores"]:
-                off[k].append(v - draft["scores"][k])
+    for said, shown in conn.execute("SELECT answer, shown FROM almanac.quality_task WHERE user_id=%s AND answer ? 'score' AND shown IS NOT NULL", (user,)):
+        for k, v in ({"score": said["score"]} | said.get("scores", {})).items():
+            if k in shown:
+                off[k].append(v - shown[k])
     return {k: round(sum(v) / (len(v) + CAREFUL), 2) for k, v in off.items()}
 
 
@@ -174,7 +176,20 @@ def about(context: dict, level: str) -> str:
         return ""
     towns = context["towns"] if level in ("name", "coordinates") else sorted({t.split(", ")[-1] for t in context["towns"]})
     return ("One photo of an occasion. " + context["taken"] + ("" if level == "off" or not towns else "\nPlace: " + "; ".join(towns))
-            + "\nLocal image tagger, match strength: " + context["tags"] + places.text(context, level) + (region.day_text(context) if level != "off" else ""))
+            + "\nLocal image tagger, match strength: " + _tags(context["tags"]) + places.text(context, level) + (region.day_text(context) if level != "off" else ""))
+
+
+def _now(conn, settings, photo: UUID, owners: list[UUID]) -> str:
+    """The occasion of a photo as it stands at this moment, told by the strictest place setting of everybody whose photo or occasion it is."""
+    rows = conn.execute("SELECT m.owner_id, m.context FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.asset_id=%s ORDER BY m.id", (photo,)).fetchall()
+    level = min((profile.load(conn, o).places or settings.places_level for o in {*owners, *(r[0] for r in rows)}), key=places.LEVELS.index)
+    return about(rows[0][1], level) if rows else ""
+
+
+def _tags(line: str) -> str:
+    """The local tagger's line without the tags people added: those are their own words, and may name somebody."""
+    ours = set(taxonomy.names().values())
+    return ", ".join(f"{m[1]} {m[2]}" for m in re.finditer(r"(?:^|, )(.+?) (\d\.\d+)(?=, |$)", line) if m[1] in ours)
 
 
 def occasion(context: dict) -> list[str]:
@@ -194,27 +209,28 @@ def critics(settings) -> list[str]:
 OPEN = f"(draft IS NULL OR answer IS NULL AND drafted_by NOT LIKE '%%{TOLD}')"
 # Whether one photo may go to one provider now: allowed by the person it is laid out for, to this provider, not held back, and in
 # nothing somebody refused to send. The last list: every version of the same shot, RAW and JPEG.
-MAY = """SELECT 1 FROM almanac.quality_task t WHERE t.id=%s AND t.allowed_by = t.user_id AND %s = ANY(t.allowed_to)
+MAY = """SELECT 1 FROM almanac.quality_task t WHERE t.id=%s AND t.allowed_by = t.user_id AND %s = ANY(t.allowed_to) AND t.allowed_what = %s
     AND EXISTS (SELECT 1 FROM almanac.moment_asset a WHERE a.asset_id = t.photos[1])
     AND NOT EXISTS (SELECT 1 FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.asset_id = t.photos[1] AND (a.left_out IS NOT NULL OR m.upload='refused'))
     AND NOT EXISTS (SELECT 1 FROM almanac.refused_asset r WHERE r.asset_id = ANY(%s::uuid[]))"""
 
 
-def allow(pipe, user: UUID, tasks: list[str], told: list[str]) -> int:
-    """Record that these photos may be sent. Only what this person can see now, and only to providers the page named."""
+def allow(pipe, user: UUID, tasks: list[str], told: list[str], what: str) -> int:
+    """Record that these photos may be sent. Only what this person can see now, only to providers the page named, and
+    only what it said is sent."""
     to = critics(pipe.settings)
-    if not to or not set(to) <= set(told):
-        raise ValueError("who gets the pictures has changed: please load the page again")
+    if not to or not set(to) <= set(told) or what != WHAT:
+        raise ValueError("who gets the pictures, or what is sent with them, has changed: please load the page again")
     rows = pipe.conn.execute("SELECT id, photos[1] FROM almanac.quality_task WHERE user_id=%s AND id = ANY(%s) AND cardinality(photos)=1 AND " + OPEN, (user, tasks)).fetchall()
     seen = open_photos(pipe, user, [a for _, a in rows])
-    return pipe.conn.execute("UPDATE almanac.quality_task SET allowed_by=%s, allowed_to=%s, allowed_at=now() WHERE id = ANY(%s)", (user, to, [i for i, a in rows if a in seen])).rowcount
+    return pipe.conn.execute("UPDATE almanac.quality_task SET allowed_by=%s, allowed_to=%s, allowed_what=%s, allowed_at=now() WHERE id = ANY(%s)", (user, to, WHAT, [i for i, a in rows if a in seen])).rowcount
 
 
 def draft(pipe, user: UUID, gateway, limit: int = 1000, workers: int = 6) -> dict[str, int]:
     """Have the critics draft the photos laid out for this person. Paid, and it sends a small copy of each photo: only those they allowed (`allow`),
     looked up again just before each is sent. The gateway refuses those of owners without consent. gateway: makes one for a thread, with
     a database connection of its own."""
-    rows = pipe.conn.execute("SELECT id, photos[1], guess->>'kind' FROM almanac.quality_task WHERE user_id=%s AND cardinality(photos)=1 AND " + OPEN + " AND allowed_by=user_id ORDER BY position LIMIT %s", (user, limit)).fetchall()
+    rows = pipe.conn.execute("SELECT id, photos[1], guess->>'kind' FROM almanac.quality_task WHERE user_id=%s AND cardinality(photos)=1 AND " + OPEN + " AND allowed_by=user_id AND allowed_what=%s ORDER BY position LIMIT %s", (user, WHAT, limit)).fetchall()
     ids, models = [r[1] for r in rows], pipe.settings.critics
     if not ids or not models:
         return {}
@@ -223,8 +239,6 @@ def draft(pipe, user: UUID, gateway, limit: int = 1000, workers: int = 6) -> dic
     craft = technical(pipe, said, {str(a): k for _, a, k in rows})
     paths = {a: p and map_path(p, pipe.settings.path_map) for a, p in zip(ids, pipe.db.previews(ids))}
     ready = [(task, a, kind, sorted(pipe.db.owners_of([a]))) for task, a, kind in rows if a in may and str(a) in said and paths[a]]
-    known = _about(pipe, ids)
-    levels = {o: profile.load(pipe.conn, o).places or pipe.settings.places_level for o, _ in known.values()}
     same = {i: s for o in {o for *_, owners in ready for o in owners} for s in pipe.library(o).shots() for i in s}
     own = threading.local()
 
@@ -234,11 +248,12 @@ def draft(pipe, user: UUID, gateway, limit: int = 1000, workers: int = 6) -> dic
             own.gateway = gateway()
         out = []
         try:
-            req = critic.request(critic.picture(paths[a]), facts.of_pixels(kind, said[str(a)]), craft.get(str(a)), about(known[a][1], levels[known[a][0]]) if a in known else "")
+            picture = critic.picture(paths[a])
         except OSError:
             return None
         for m in models:
-            if not own.gateway.conn.execute(MAY, (task, pipe.settings.models[m].provider, same.get(str(a), [str(a)]))).fetchone() or a not in open_photos(pipe, user, [a]):
+            req = critic.request(picture, facts.of_pixels(kind, said[str(a)]), craft.get(str(a)), _now(own.gateway.conn, pipe.settings, a, owners))
+            if not own.gateway.conn.execute(MAY, (task, pipe.settings.models[m].provider, WHAT, same.get(str(a), [str(a)]))).fetchone() or a not in open_photos(pipe, user, [a]):
                 return False
             try:
                 out.append(critic.draft(own.gateway.run(pipe.settings.models[m], req, owners)))
@@ -270,11 +285,23 @@ def judged(said) -> bool:
                                                 for k, v in marks.items()))
 
 
-def answer(pipe, user: UUID, task: str, said: dict | None) -> None:
+def _shown(shown, moved) -> dict | None:
+    """{"score" or dimension: the number the page had filled in, less what this person's taste had added to it}"""
+    if shown is None:
+        return None
+    moved, known = moved or {}, {"score", *quality.DIMENSIONS}
+    if not (isinstance(shown, dict) and isinstance(moved, dict) and set(shown) <= known and set(moved) <= known and all(points(v) for v in shown.values())
+            and all(type(v) in (int, float) and -10 <= v <= 10 for v in moved.values())):
+        raise ValueError("unknown answer")
+    return {k: round(v - moved.get(k, 0), 2) for k, v in shown.items()}
+
+
+def answer(pipe, user: UUID, task: str, said: dict | None, shown: dict | None = None, moved: dict | None = None) -> None:
     """said: {kind, score, keep, scores: {dimension: 0 to 10}, marks: {dimension: [fault or strength]}}, the last two as far as somebody cares, or {best: [frame numbers]} for a burst; {skip: true}, or None to clear."""
     row = pipe.conn.execute("SELECT photos FROM almanac.quality_task WHERE id=%s AND user_id=%s", (task, user)).fetchone()
     if not row:
         raise ValueError("not a question for you")
+    base = _shown(shown, moved)
     if said is not None and said != {"skip": True}:
         if len(row[0]) > 1:
             ok = set(said) == {"best"} and isinstance(said["best"], list) and all(type(n) is int and 0 <= n < len(row[0]) for n in said["best"])
@@ -282,5 +309,5 @@ def answer(pipe, user: UUID, task: str, said: dict | None) -> None:
             ok = judged(said)
         if not ok:
             raise ValueError("unknown answer")
-    pipe.conn.execute("UPDATE almanac.quality_task SET answer=%s, answered_at=CASE WHEN %s THEN now() END WHERE id=%s",
-                      (None if said is None else Jsonb(said), said is not None, task))
+    pipe.conn.execute("UPDATE almanac.quality_task SET answer=%s, answered_at=CASE WHEN %s THEN now() END, shown=COALESCE(%s, shown) WHERE id=%s",
+                      (None if said is None else Jsonb(said), said is not None, base and Jsonb(base), task))

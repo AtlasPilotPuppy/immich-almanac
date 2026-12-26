@@ -46,6 +46,9 @@ dimensions, faults and strengths. The person corrects what they see differently,
 - The two are averaged. Marks count when both name them. If they see different kinds, the server's own guess stays.
 - **What a correction does:** the average difference between a person and the drafts is added to every later draft, for the score and for each dimension by itself. After four corrections half of it counts, after
   twelve three quarters (`ask.shift`). The models' own words are kept, so that what they said and what the person said can be compared.
+- A go-ahead names the providers and what is sent (`allowed_what`). When more is sent than before, it has to be given again. Tags that people added are never sent, and the strictest
+  place setting of everybody concerned is read again before each photo.
+- Only a change of the number that was shown moves later drafts (`shown`). Agreeing never does, or rounding alone would push the drafts further with every answer.
 - A draft pulls towards itself. Agreement on corrected drafts therefore looks better than it is; whether the server may pick on its own has to be shown on photos scored without a draft.
 
 How the critics compare with people, on 120 public photos (rank correlation; technical on 40 of KonIQ-10k, the rest on 80 of AADB):

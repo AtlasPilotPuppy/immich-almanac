@@ -10,7 +10,7 @@ import pytest
 from PIL import Image, ImageFilter
 from test_pipeline import World, world  # noqa: F401
 
-from almanac import quality
+from almanac import profile, quality
 from almanac.config import ModelSpec
 from almanac.quality import ask, critic, facts
 from almanac.web import Site
@@ -195,11 +195,17 @@ def test_critics_draft_and_a_person_corrects(world):  # noqa: F811
     assert ask.draft(world.pipe, world.a, Two, workers=1) == {} and not sent  # laid out is not allowed
     site, other = Site(world.pipe, world.a), Site(world.pipe, world.stranger)
     tasks = [t["id"] for t in ask.tasks(world.pipe, world.a)]
-    assert site.quality()["critics"] == ["x"] and other.post("drafts", {"tasks": tasks, "to": ["x"]}) == {"allowed": 0}
+    assert site.quality()["critics"] == ["x"] and other.post("drafts", {"tasks": tasks, "to": ["x"], "what": ask.WHAT}) == {"allowed": 0}
     with pytest.raises(ValueError):
-        site.post("drafts", {"tasks": tasks, "to": ["y"]})  # the page named somebody else
-    assert site.post("drafts", {"tasks": tasks[:-1], "to": ["x"]}) == {"allowed": len(tasks) - 1}  # one stays here
+        site.post("drafts", {"tasks": tasks, "to": ["y"], "what": ask.WHAT})  # the page named somebody else
+    assert site.post("drafts", {"tasks": tasks[:-1], "to": ["x"], "what": ask.WHAT}) == {"allowed": len(tasks) - 1}  # one stays here
     world.conn.execute("UPDATE almanac.moment_asset SET left_out='maybe private' WHERE asset_id=%s", (UUID(ids[1]),))
+    for less in (None, "photo, measurements"):  # an older page, which said less
+        with pytest.raises(ValueError):
+            site.post("drafts", {"tasks": tasks, "to": ["x"], "what": less})
+    world.conn.execute("UPDATE almanac.quality_task SET allowed_what=NULL")
+    assert ask.draft(world.pipe, world.a, Two, workers=1) == {} and not sent and not any(t["allowed"] for t in site.quality()["tasks"])  # an old go-ahead does not cover more
+    world.conn.execute("UPDATE almanac.quality_task SET allowed_what=%s WHERE allowed_by IS NOT NULL", (ask.WHAT,))
     done = ask.draft(world.pipe, world.a, Two, workers=1)
     assert done == {"not sent": 2, "drafted": len(tasks) - 3} and len(sent) == 2 * (len(tasks) - 3)  # not the held back, the refused, the one kept here
     n = len(sent)
@@ -210,8 +216,18 @@ def test_critics_draft_and_a_person_corrects(world):  # noqa: F811
     first = next(t for t in site.quality()["tasks"] if t["draft"])
     assert first["draft"]["score"] == 6.5 and first["draft"]["marks"] == {"light": ["golden"]} and first["draft"]["kind"] == "animal"
     good = {"kind": "animal", "score": 8, "keep": "album", "scores": {k: 7 for k in quality.DIMENSIONS} | {"light": 3}}
-    shift = site.post("quality", {"id": first["id"], "answer": good})["shift"]
-    assert shift["score"] == 0.3 and shift["light"] == -0.7  # one correction moves the drafts a little
+    shown = {"score": 7} | {k: 7 for k in quality.DIMENSIONS}
+    say = lambda answer, shown=None, moved=None: site.post("quality", {"id": first["id"], "answer": answer, "shown": shown, "moved": moved})["shift"]
+    assert say(good) == {}  # nothing is known of what was shown
+    same = good | {"score": 7, "scores": {k: 7 for k in quality.DIMENSIONS}}
+    assert set(say(same, shown).values()) == {0}  # the draft was 6.5: agreeing with a rounded number moves nothing
+    assert say(same, shown, {"score": 0.4})["score"] < 0.4  # nor does agreeing with a moved one move it further
+    shift = say(good, shown)
+    assert shift["score"] == 0.2 and shift["light"] == -0.8 and shift["story"] == 0  # one correction moves the drafts a little
+    assert say(good | {"score": 9})["score"] == 0.4  # changed later: still against what was shown first
+    for bad in ({"score": 7.5}, {"other": 3}, [1]):
+        with pytest.raises(ValueError):
+            say(good, bad)
     ask.draft(world.pipe, world.a, Two, workers=1)
     assert len(sent) == n  # nothing is paid for twice
     # A draft made without knowing the occasion may be made again, after a new go-ahead, unless the person has answered.
@@ -219,7 +235,7 @@ def test_critics_draft_and_a_person_corrects(world):  # noqa: F811
     again = [t["id"] for t in site.quality()["tasks"] if t["open"] and t["draft"]]
     assert first["id"] not in again and again
     assert "drafted" not in ask.draft(world.pipe, world.a, Two, workers=1) and len(sent) == n
-    assert site.post("drafts", {"tasks": [*again, first["id"]], "to": ["x"]}) == {"allowed": len(again)}
+    assert site.post("drafts", {"tasks": [*again, first["id"]], "to": ["x"], "what": ask.WHAT}) == {"allowed": len(again)}
 
 
 def test_critics_are_told_the_occasion_as_far_as_the_owner_allows():
@@ -232,6 +248,7 @@ def test_critics_are_told_the_occasion_as_far_as_the_owner_allows():
     assert not any(x in off for x in ("ski", "Hill", "United", "calendar", "1.23")) and "December" in off
     assert ask.occasion(c) == ["New Year's Eve, and the photos look like it", "At or near Hilltown, United States, Hill Resort (ski resort), Hill Field (small airfield)"]
     assert "Hill Resort" in critic.request(b"x", {}, None, full).prompt and "ABOUT THE PHOTO" not in critic.request(b"x", {}, None).prompt
+    assert "Zoe" not in ask.about(c | {"tags": "climbing with Zoe 0.40, New Year's Eve 0.27"}, "coordinates")  # a tag somebody added
     assert ask.about({"photos": 2}, "coordinates") == "" and ask.occasion({"photos": 2}) == []
 
 
@@ -243,3 +260,23 @@ def test_critics_who_disagree_leave_the_kind_to_the_server():
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate(said_by(11, []), r.schema)
     assert "Light: Faces are very dark" in r.prompt and "5.5 of 10" in r.prompt
+
+
+def test_the_strictest_place_setting_counts_when_a_photo_is_sent(world):  # noqa: F811
+    for g in world.pipe.groups_of(world.a):
+        world.pipe.build(g, 0)
+    photo, owner, context = world.conn.execute("SELECT a.asset_id, m.owner_id, m.context FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE m.context ? 'taken' AND m.context->'towns' <> '[]' LIMIT 1").fetchone()
+    town = context["towns"][0]
+    world.conn.execute("UPDATE almanac.moment SET context = context - 'tags' || '{\"tags\": \"\"}' WHERE owner_id=%s", (owner,))
+    settings, other = world.pipe.settings, world.b if owner == world.a else world.a
+    def level(who, x):
+        p = profile.load(world.conn, who)
+        p.places = x
+        profile.save(world.conn, who, p)
+    level(owner, "name")
+    level(other, "name")
+    assert town in ask._now(world.conn, settings, photo, [owner])
+    level(other, "off")
+    assert town not in ask._now(world.conn, settings, photo, [owner, other]) and town in ask._now(world.conn, settings, photo, [owner])
+    level(owner, "off")
+    assert "Place" not in ask._now(world.conn, settings, photo, [owner])

@@ -357,9 +357,9 @@ class Site:
             return self.stacks()
         if path == "drafts":
             ids, told = ([str(x) for x in body.get(k) or ()] for k in ("tasks", "to"))
-            return {"allowed": ask.allow(self.pipe, self.user, ids, told)}
+            return {"allowed": ask.allow(self.pipe, self.user, ids, told, str(body.get("what")))}
         if path == "quality":
-            ask.answer(self.pipe, self.user, str(body["id"]), body.get("answer"))
+            ask.answer(self.pipe, self.user, str(body["id"]), body.get("answer"), body.get("shown"), body.get("moved"))
             return {"shift": ask.shift(self.pipe.conn, self.user)}
         if path == "health":
             return self.health(again=True)
