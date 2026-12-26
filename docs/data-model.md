@@ -19,6 +19,7 @@ Implemented in `contracts/migrations`:
 | `0013_keys_and_judge` | who said yes to an album, what an occasion weighs, what the judge said of a text |
 | `0014_typed_by` | whose words an album has |
 | `0015_quality` | measurements of a photo, and photos a person is asked to judge, with the answers |
+| `0016_prints` | which photos were taken of old printed photographs |
 
 `moment` belongs to one owner, `trip` to a group (`members`). `answer` holds one row per moment and model, and
 `person` for a correction, which always wins. Ids are hashes of the owner or group and the first photo, so a

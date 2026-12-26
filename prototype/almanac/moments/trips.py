@@ -7,12 +7,15 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from almanac.moments.segment import even
 from almanac.moments.timeline import AWAY_KM, DAY, NIGHT, fill, from_home, homes, km, outings, trips
 from almanac.similarity import raw
 from almanac.source.db import LIBRARY
 
 SAME_DAY_KM = 200  # people on one trip may be this far apart for part of a day
 ALIKE, BURST = 0.95, 10  # near-identical shots within ten seconds: one is enough for an album
+AGAIN = 300       # so are nearly identical ones when somebody tries the same picture again within five minutes
+PRINTS = 3        # photos of old printed photographs that an album takes from one day
 
 
 @dataclass
@@ -30,6 +33,7 @@ class Photos:
     every_place: np.ndarray | None = None  # as stored in the files, received pictures too: only for deciding what to hide
     sure: np.ndarray | None = None   # from their own camera; None: all are
     held: set = field(default_factory=set)  # photos of shots held back in any version, see almanac.similarity.raw
+    prints: set = field(default_factory=set)  # photos taken of old printed photographs: true of the day, but they show another time
     _bases: tuple | None = None
     _shots: list | None = None
     _finished: dict | None = None
@@ -74,7 +78,7 @@ class Photos:
         own = self.own_place[keep]
         return Photos(rows, self.when[keep], own, fill(self.when[keep], own) if keep.any() else own, self.day[keep],
                       None if self.vecs is None else self.vecs[keep], self.left_out,
-                      None if self.guest is None else self.guest[keep], self.bases(), held=self.held)
+                      None if self.guest is None else self.guest[keep], self.bases(), held=self.held, prints=self.prints)
 
     def counts(self, i) -> bool:
         """Whether this photo says anything about where this person was and with whom."""
@@ -295,14 +299,29 @@ def for_album(photos, lib):
         if not shows(p, i) or r["checksum"][i] in checksums or not there.isdisjoint(p.finished().get(r["id"][i], ())):
             continue
         checksums[r["checksum"][i]] = True
-        twin = next((k for k in range(len(kept) - 1, max(-1, len(kept) - 6), -1) if kept[k][0] == o
-                     and p.when[i] - p.when[kept[k][1]] <= BURST and p.vecs is not None
+        twin = next((k for k in range(len(kept) - 1, max(-1, len(kept) - 12), -1) if kept[k][0] == o
+                     and p.when[i] - p.when[kept[k][1]] <= AGAIN and p.vecs is not None
                      and float(p.vecs[i] @ p.vecs[kept[k][1]]) >= ALIKE), None)
         if twin is None:
             kept.append((o, i))
         elif r["liked"][i] > r["liked"][kept[twin][1]]:
             kept[twin] = (o, i)
-    return kept
+    days = defaultdict(list)
+    for o, i in kept:
+        if is_print(lib, o, i):
+            days[int(lib(o).day[i])].append((o, i))
+    drop = set()
+    for v in days.values():  # those somebody marked, then some from the whole day
+        ranked = sorted(v, key=lambda x: -lib(x[0]).rows["liked"][x[1]])
+        marked = [x for x in ranked if lib(x[0]).rows["liked"][x[1]]][:PRINTS]
+        rest = [x for x in v if x not in marked]
+        room = PRINTS - len(marked)
+        drop |= set(v) - set(marked) - set(even(rest, room) if room > 1 else rest[:room])
+    return [x for x in kept if x not in drop]
+
+
+def is_print(lib, o, i) -> bool:
+    return lib(o).rows["id"][i] in lib(o).prints
 
 
 def stops(photos, lib, index):

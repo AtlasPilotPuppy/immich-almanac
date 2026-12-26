@@ -100,7 +100,7 @@ def present(photos, lib, names_on, users, leave_out=(), few: bool | None = False
         p = lib(o)
         if not p.counts(i):
             continue
-        for name in {first(n): n.strip() for _, n in names_on.get(p.rows["id"][i], ())}.values():
+        for name in {first(n): n.strip() for _, n in names_on.get(p.rows["id"][i], ()) if p.rows["id"][i] not in p.prints}.values():  # who is on an old print was not there
             shown.setdefault(first(name), name)
             seen[first(name)] += 1
             days[first(name)].add(int(p.day[i]))

@@ -116,6 +116,8 @@ class Pipeline:
                 "SELECT asset_id, left_out FROM almanac.moment_asset JOIN almanac.moment m ON m.id = moment_id "
                 "WHERE m.owner_id=%s AND left_out IS NOT NULL", (owner,))}
             self._libraries[owner].held = self.held_shots(owner)
+            self._libraries[owner].prints = {str(a) for a, in self.conn.execute(
+                "SELECT asset_id FROM almanac.moment_asset JOIN almanac.moment m ON m.id = moment_id WHERE m.owner_id=%s AND print", (owner,))}
         return self._libraries[owner]
 
     def held_shots(self, owner: UUID) -> set[str]:
@@ -209,6 +211,8 @@ class Pipeline:
             rows.append((mid, owner, stamp(t0), stamp(t1), Jsonb(context)))
             assets += [(mid, ids[i], n, left.get(ids[i]), *((None, float(sure[i])) if i in never or i in paper else (looks[i], float(score[i])) if private[i] else (None, None))) for n, i in enumerate(sorted([*photos, *odd]))]
         p.left_out = found
+        p.prints = {ids[i] for i in np.flatnonzero(self.tagger.prints(p.vecs))}
+        assets = [(*row, row[1] in p.prints) for row in assets]
         counted = defaultdict(set)
         for mid, asset, _, left, *_ in assets:
             if not left:
@@ -232,7 +236,7 @@ class Pipeline:
                         cur.execute("INSERT INTO almanac.answer (moment_id, source, answer, created_at, photos) VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
                                     (new, source, Jsonb(answer), at, photos))
                 cur.execute("DELETE FROM almanac.moment_asset USING almanac.moment m WHERE m.id = moment_id AND m.owner_id=%s", (owner,))
-                with cur.copy("COPY almanac.moment_asset (moment_id, asset_id, position, left_out, why, score) FROM STDIN") as copy:
+                with cur.copy("COPY almanac.moment_asset (moment_id, asset_id, position, left_out, why, score, print) FROM STDIN") as copy:
                     for row in assets:
                         copy.write_row(row)
             # Other photos than before: the old sheet and the go-ahead for it no longer count.
@@ -344,6 +348,7 @@ class Pipeline:
         weighed = {str(a): w for a, w in self.conn.execute(
             "SELECT a.asset_id, max(c.weight) FROM almanac.caption c JOIN almanac.moment_asset a ON a.moment_id = ANY(c.moments) AND a.left_out IS NULL "
             "JOIN almanac.trip t ON t.id = c.trip_id AND t.members=%s AND t.source=%s WHERE c.weight IS NOT NULL GROUP BY 1", (list(group.members), group.source))}
+        weighed = {a: w for a, w in weighed.items() if not any(a in p.prints for p in libraries.values())}  # copying old albums makes no big day
         rows, covers, wanted, starts = [], [], [], {}
         for t in found:
             kept = trips.for_album(t.photos, lib)
@@ -380,7 +385,7 @@ class Pipeline:
                     continue
                 d = int(lib(o).day[i])
                 on.add(d)
-                for who in names_on.get(lib(o).rows["id"][i], ()):
+                for who in names_on.get(lib(o).rows["id"][i], ()) if not trips.is_print(lib, o, i) else ():
                     faces[who].add(d)
             # An album of this trip, not a phone's backup folder that happens to hold everything.
             album = max(((len(mine & ids) / len(mine), name) for name, ids in albums if len(mine & ids) >= len(ids) / 3), default=(0, ""))
@@ -403,7 +408,7 @@ class Pipeline:
             moments = {moment_of[a] for a in (lib(o).rows["id"][i] for o, i in photos if lib(o).counts(i)) if a in moment_of}
             if group.pool:  # an answer about photos outside the album is not for its members
                 moments = {m for m in moments if whole[m] <= only}
-            covers.append((tids[n], assets, moments, [lib(o).rows["id"][i] for o, i in segment.even(kept, SHEET)]))
+            covers.append((tids[n], assets, moments, [lib(o).rows["id"][i] for o, i in segment.even([x for x in kept if not trips.is_print(lib, *x)] or kept, SHEET)]))
         open_now = set()
         with self.conn.transaction():
             # Only undecided proposals are replaced. What a person approved, refused or renamed stays as it is.

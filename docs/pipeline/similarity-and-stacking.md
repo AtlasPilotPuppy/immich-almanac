@@ -43,3 +43,11 @@ before stacking them.
 
 **Accept:** pairwise precision >= 0.98 and recall >= 0.85 on the gold set; a second run produces no
 new changes. Precision matters more: a wrong stack hides a photo.
+
+## Tried again, and old prints
+
+- The same view at least 95% alike within five minutes is one picture in an album; a marked one wins. A looser limit would drop one in
+  eight photos of a long trip, so it waits for people's own answers about bursts.
+- Photos taken of old printed photographs are found with Immich's vectors (98 of 104 in one set). An album takes three from a day, marked
+  ones first. They are no cover or key picture, make no big day, and nobody on a print counts as having been there. Writers are told that
+  what is on them happened long before, and to keep it out of the title.

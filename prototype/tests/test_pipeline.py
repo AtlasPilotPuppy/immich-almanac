@@ -46,6 +46,7 @@ class World:
         self.pipe.tagger.private = lambda vecs: (np.zeros(len(vecs), bool), ["Underwear"] * len(vecs), np.zeros(len(vecs)))
         self.pipe.tagger.not_a_memory = lambda vecs, text, camera: (["document" if n >= 100 else None for n in text], np.minimum(text / 200, 1))
         self.pipe.tagger.tags = lambda mean, names: "camping 0.9"
+        self.pipe.tagger.prints = lambda vecs: np.zeros(len(vecs), bool)
 
     def photo(self, owner, day, place, city, state, minutes=0):
         i = self.make.asset(owner, taken=START + timedelta(days=day, minutes=minutes))

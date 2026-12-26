@@ -1,6 +1,7 @@
 from uuid import uuid4
 
 import httpx
+import numpy as np
 import pytest
 from test_pipeline import FAR, World, world  # noqa: F401
 
@@ -88,6 +89,30 @@ def test_the_raw_of_a_paper_is_a_paper(world):  # noqa: F811
     world.pipe.build(world.group(), 0)
     assert {r[0] for r in world.conn.execute("SELECT left_out FROM almanac.moment_asset WHERE asset_id = ANY(%s)", ([dng, jpg],))} == {"document"}
     assert not {a for a, in world.conn.execute("SELECT asset_id FROM almanac.trip_asset")} & {dng, jpg}
+
+
+def test_a_few_photos_of_old_prints_are_enough_and_they_carry_nothing(world):  # noqa: F811
+    prints = [world.photo(world.a, 31, FAR, "Faraway", "Beyond", minutes=120 + n) for n in range(12)]
+    world.pipe.tagger.prints = lambda vecs: np.isin(world.pipe.library(world.a).rows["id"], [str(x) for x in prints]) if len(vecs) == len(world.pipe.library(world.a)) else np.zeros(len(vecs), bool)
+    liked = prints[5]
+    world.conn.execute('UPDATE public.asset SET "isFavorite"=true WHERE id=%s', (liked,))
+    world.pipe._libraries.clear()
+    world.pipe.build(world.group(), 0)
+    album = {a for a, in world.conn.execute("SELECT asset_id FROM almanac.trip_asset")}
+    assert len(album & set(prints)) == 3 and liked in album and len(album) == 28 + 3
+    assert not set(world.conn.execute("SELECT cover FROM almanac.trip").fetchone()[0]) & set(prints)
+    assert world.conn.execute("SELECT count(*) FROM almanac.moment_asset WHERE print").fetchone()[0] == 12
+
+
+def test_the_same_picture_tried_again_is_taken_once():
+    from almanac.moments import trips
+    from almanac.moments.segment import unit
+    rows = [(str(n), "me", 1000.0 + t, 1.0, 2.0, "Town", "State", "X", f"{n}.jpg", "Cam", "Cam", str(n), "/p", False, False, liked, 0.0, True, None)
+            for n, (t, liked) in enumerate(((0, 0), (170, 10), (180, 0), (900, 0)))]
+    shed, other = np.eye(8)[0], np.eye(8)[1]
+    p = trips.Photos.of(rows, [(str(n), unit(v)) for n, v in enumerate((shed, shed + 0.05 * other, other, shed))])
+    kept = [i for _, i in trips.for_album([("me", i) for i in range(4)], lambda o: p)]
+    assert kept == [1, 2, 3]                                        # the marked one of the two, another view, and the same view much later
 
 
 class Immich:

@@ -105,7 +105,10 @@ class Composer:
         if not sets:
             return {}
         ids = [a for s in sets for a in s["photos"]]
-        shots, faces, texts = self.db.shots(ids), self.db.face_boxes(ids), self.db.signs(ids)
+        self.prints = {a for a, in c.execute("SELECT asset_id FROM almanac.moment_asset WHERE print AND asset_id = ANY(%s)", (ids,))}
+        # Who is on an old print was not there that day.
+        shots, texts = self.db.shots(ids), self.db.signs(ids)
+        faces = [(a, None if a in self.prints else n, x) for a, n, x in self.db.face_boxes(ids)]
         users = self.db.user_names()
         owners = {o: users[o] for o in sorted({s["owner"] for s in sets}) if users.get(o, "").strip()}
         shown = {}
@@ -148,7 +151,7 @@ class Composer:
                 votes = Counter()
                 for a, v in s["best"].items():  # a vote for a RAW file is one for the finished picture of the same shot
                     votes[next((UUID(x) for x in jpeg.get(str(a), ()) if UUID(x) in kept), a)] += v
-                choices += [(a, v, cid, day) for a, v in votes.items() if a in kept]
+                choices += [(a, v, cid, day) for a, v in votes.items() if a in kept and a not in self.prints]
         by_cid = {r["id"]: r for r in rows}
         # Key pictures: a few for each chapter, and a few for each big day, which are often the same.
         picked: dict = {}
@@ -265,6 +268,8 @@ class Composer:
             measured.append(f"about {round(placed['height'], -1):.0f} m above the sea")
         by = Counter(who[context.first(owners[x["owner"]])] for x in o if x["owner"] in owners for _ in x["photos"])
         measured.append(f"{len(photos)} photos" + (f", taken by {' and '.join(by)}" if by else ""))
+        if old := sum(a in self.prints for a in photos):
+            measured.append(f"{old} of them are photos of old printed photographs, copied that day: what is on the prints happened long before, somewhere else")
         if owners:
             measured.append("the album belongs to " + " and ".join(who[context.first(n)] for n in owners.values()))
         towns = list(dict.fromkeys(t for x in o for t in x["towns"]))
@@ -340,6 +345,8 @@ class Composer:
         said = {"journey": "a journey in several parts", "chapter": "one part of a longer journey", "day": "one big day of a longer journey"}.get(kind, "a trip")
         measured = [f"{said}, {days} day{'s' if days > 1 else ''}, in {first:%B}" + (f" and {last:%B}" if last.month != first.month else "")]
         mine = [s for s in sets if s["id"] in moments]
+        if any(a in self.prints for s in mine for a in s["photos"]):
+            measured.append("somebody also copied old printed photographs: worth a sentence at most, never the title")
         weight = Counter()
         call = lambda s: s["village"] or (s["towns"][0] if s["towns"] else None)
         for s in mine:
@@ -357,7 +364,7 @@ class Composer:
             measured.append(f"the album belongs to {' and '.join(users)}, who took the photos")
         if people:
             matched.append("with them on several days: " + ", ".join(people))
-        acts = Counter(describe.short(k, own) for s in mine for k in s["labels"].get("activity", {}).get("yes", []) if k != "other/other")
+        acts = Counter(describe.short(k, own) for s in mine if sum(a in self.prints for a in s["photos"]) * 2 < len(s["photos"]) for k in s["labels"].get("activity", {}).get("yes", []) if k != "other/other")
         if acts:
             matched.append("seen most often: " + ", ".join(f"{a} ({n})" for a, n in acts.most_common(8)))
         if title:  # names in it stay here, like all others

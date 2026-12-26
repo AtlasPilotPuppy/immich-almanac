@@ -1,7 +1,7 @@
 # Architecture review, before the first paid run
 
 State of 2026-12-25. What exists, what is stored, what is sent, and where the approach is weak.
-Rules and components: [architecture](architecture.md).
+Rules and components: [architecture](architecture.md). The flow as it is now: [walkthrough](walkthrough.md).
 
 ## Flow
 

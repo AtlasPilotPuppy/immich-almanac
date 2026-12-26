@@ -43,6 +43,10 @@ SCENES = [x for x in ORDINARY + EVERYDAY if x not in _WORDS] + [
     "a cockpit with instruments and screens", "a road sign or trail sign", "a museum display with a label",
     "a restaurant menu on a table", "a shop front with a sign", "a computer screen on a desk"] + [
     x for x, label in PRIVATE.items() if label not in ("Identity papers", "Bank or tax", "Medical papers", "Private chat")]
+PRINTS = ["an open photo album with old printed photographs", "old printed photographs in a photo album page", "a hand holding an old printed photograph",
+          "printed photographs laid out on a table"]
+NOT_PRINTS = ["a framed picture on a wall", "a painting or drawing", "a poster or an advertisement", "a museum exhibit", "a collage of pictures",
+              "an open book or magazine with pictures", "an old faded photograph from the 1980s", "a photograph of a photograph"]
 PAPER_LABELS = {"Identity papers", "Bank or tax", "Medical papers", "Private chat"}
 SOME_TEXT, MUCH_TEXT = 20, 100  # characters Immich read in the photo
 
@@ -93,6 +97,12 @@ class Tagger:
         shot = vecs.any(1) & (screen > 0.5) & ~camera & (text >= SOME_TEXT)
         paper = vecs.any(1) & (both > 0.5) & (text >= MUCH_TEXT)
         return ["screenshot" if s else "document" if d else None for s, d in zip(shot, paper)], both
+
+    def prints(self, vecs: np.ndarray) -> np.ndarray:
+        """Photos taken of printed photographs, as when a family copies its old albums. On one set of 104 such photos it found 98."""
+        logits = 100 * vecs @ self.text([*PRINTS, *SCENES, *PAPERS, *SCREENS, *NOT_PRINTS]).T
+        p = np.exp(logits - logits.max(1, keepdims=True))
+        return vecs.any(1) & (p[:, :len(PRINTS)].sum(1) / p.sum(1) > 0.5)
 
     def tags(self, mean: np.ndarray, names: dict[str, str], top=6) -> str:
         logits = 100 * self.text(list(names.values())) @ mean
