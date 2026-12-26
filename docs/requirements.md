@@ -47,6 +47,13 @@ how much it matters. Defaults: `eval/facets.toml`.
 
 Defaults: `eval/activities.toml` (moves to `contracts/` when Phase 3 starts).
 
+## R4. Longer spans of time
+1. Moments build outings, and outings build trips or multi-day events, with series above them
+   (docs/pipeline/moments-and-trips.md, "Levels of time").
+2. A person can browse, rename, split, merge and correct every level, and make an album, book or recap
+   from any of them.
+3. A trip may include several family members' moments, following the sharing rules in R2.
+
 ## R3. Detect, then accept or correct
 1. Models fill in every dimension; a person accepts with one action or corrects. Agreement between
    small models is shown as filled in, a single model's guess as "maybe".

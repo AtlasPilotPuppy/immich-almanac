@@ -2,6 +2,24 @@
 
 **In:** assets (after stacking), location, faces. **Out:** `moment`, `event`, `trip`, albums.
 
+## Levels of time
+
+| Level | Spans | Built from | Example |
+|---|---|---|---|
+| Stack | seconds | near-identical shots | a burst |
+| Moment | minutes to an hour or two | time, scene, place | launching the paraglider |
+| Outing | part of a day, one area | moments, pauses <= 3 h, jumps <= 25 km, day ends at 04:00 | a flying day |
+| Trip | nights away from every home | days whose photos are > 50 km from home | a week of bush flying |
+| Chapter | some days of a trip | nights around one base | three days at one strip |
+| Multi-day event | neighbouring days near home | outings that share an occasion or people | a wedding, a holiday, a visit |
+| Series | months or years | outings or trips with the same activity | a ski season, a yearly reunion |
+
+Each level only points to the one below, so a moment is judged once and its answers add up: a trip's
+activities, scenes and people are those of its moments, weighted by how much each matters. No image is
+sent again to describe a trip; the storyline model reads the moments' answers. A trip or a multi-day
+event is optional, and most outings belong to neither. People can rename, split, merge or move any
+level, and a later run never undoes that.
+
 ## Moments (per owner)
 
 Walk assets by local time. Start a new moment when any holds:
@@ -41,11 +59,25 @@ Store in `inferred_location` with the source; never write it into EXIF.
 Per owner and per calendar year: the ~5 km cell seen on the most distinct days. A change of cell
 lasting more than 60 days is a move, not a trip. Allow the user to correct it.
 
+A place lived in for 21 or more days within a year is a home as well (second home, family home, long
+stay). Trips made from there count as trips; the stay itself does not.
+
 ## Trips
 
 Consecutive moments more than 50 km from home, spanning at least one night. Bridge gaps without
 location if the days on both sides are away; split when more than 2 calendar days are missing.
 Start from `trip_detection.py` in immich-memories (MIT, research/prior-art.md).
+
+Prototype: `eval/benchkit/timeline.py`. Checked against albums people had already made (2-46 days):
+it finds most, not all, of those away from home. Known misses: photos without a location, and albums
+that are one part of a longer journey, which should match a chapter.
+
+## Multi-day events near home
+
+Dates and photo counts alone are not enough: "neighbouring busy days" found almost none of the albums
+people had made near home. Join neighbouring outings (at most 2 days apart) when they share an
+occasion label (wedding, festival, visit) or mostly the same recognised people beyond the household.
+Needs activity labels and faces, so it runs after detection. Use busy days only to rank what to offer.
 
 ## Family events
 

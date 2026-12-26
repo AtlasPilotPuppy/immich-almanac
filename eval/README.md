@@ -22,7 +22,7 @@ python -m benchkit.data cufed; python -m benchkit.data koniq      # about 700 MB
 BENCH_ML_URL=http://<ml>:3003 python -m benchkit.local embed      # testbed "eval" profile
 BENCH_ML_URL=http://<ml>:3003 python -m benchkit.local score
 BENCH_DSN=... python -m benchkit.family vectors                    # then pick, then review
-python -m benchkit.run --arms luna-decisions,fw-glm-flash --tasks event,family_event --budget 10
+python -m benchkit.run --arms luna-decisions,fw-glm-flash --tasks event,family_event --budget 12
 python -m benchkit.report
 ```
 
