@@ -7,6 +7,7 @@ import httpx
 import numpy as np
 import pytest
 
+from almanac.web import Site
 from almanac import captions, compose, context, detect, weather
 from almanac.jobs import Queue
 from almanac.models import Reply
@@ -98,7 +99,7 @@ def test_own_writers_are_about_style_and_come_after_the_rules():
     from almanac.profile import Profile, choose_voice
     p = Profile()
     assert choose_voice(p, "", "Grandmother", "Writes letters, always notices the food.\x00") == "own_grandmother" == p.voice
-    prompt = captions.request("photo", CARD, voice=p.voices["own_grandmother"]["prompt"]).prompt
+    prompt = captions.request("photo", CARD, voice=p.voices["own_grandmother"]["prompt"]).text
     assert prompt.index("wins over the voice") < prompt.index("always notices the food.") < prompt.index("FACTS") and "\x00" not in prompt
     for bad in (("nobody",), ("", "X", "short"), ("", "", "a long enough description of it")):
         with pytest.raises(ValueError):
@@ -109,7 +110,7 @@ def test_own_writers_are_about_style_and_come_after_the_rules():
 def test_names_are_put_in_here_and_never_sent():
     assert captions.named("P1 and P12's dog, P3", {"P1": "Ann", "P12": "Bo"}) == "Ann and Bo's dog, somebody"
     r = captions.request("photo", {**CARD, "written": ["On the ridge."]}, b"x", fault="the name 'Oslo'")
-    assert "HINTS: the birthday of P9" in r.prompt and "On the ridge." in r.prompt and "Oslo" in r.prompt and r.images == (b"x",)
+    assert "HINTS: the birthday of P9" in r.text and "On the ridge." in r.text and "Oslo" in r.text and r.images == (b"x",)
 
 
 def test_partners_at_one_event_make_one_occasion():
@@ -165,7 +166,7 @@ class Writer:
         elif request.tier == "album":
             text = {"title": "Tents at the lake", "text": "Three days of tents by the lake."}
         else:
-            text = {"caption": "Tents by the lake near Atlantis." if "refused" in request.prompt else "Tents he put up."}
+            text = {"caption": "Tents by the lake near Atlantis." if "refused" in request.text else "Tents he put up."}
         return Reply(json.dumps(text), 100, 20)
 
 
@@ -200,16 +201,18 @@ def test_from_allowed_sets_to_the_words_of_an_album(world):
     run(world, writer)
     made = compose.Composer(world.pipe)
     count = made.compose(tid)
-    assert count["occasion"] >= 3 and count["photo"] >= 3 and count["album"] >= 1
+    assert count["occasion"] >= 3 and count["photo"] >= 2 and count["album"] >= 1
+    assert {m for *_, m in made.missing(tid, *TRAVEL)} == {"mid"}  # a short trip is not worth the dearest writer
+    made.settings = replace(made.settings, special=0)
     made.ask(tid, *TRAVEL)
     run(world, writer)
     rows = world.conn.execute("SELECT c.kind, t.variant, t.answer, t.problems FROM almanac.caption c JOIN almanac.caption_text t ON t.caption_id=c.id").fetchall()
     assert {(k, v) for k, v, *_ in rows} == {("occasion", "mid:travel"), ("photo", "top:travel"), ("album", "top:travel")}
     assert {tuple(bad) for k, *_, bad in rows if k != "album"} == {("the name 'Atlantis'",)}  # "he" was sent back; the name is kept, with a flag that later texts inherit
-    assert any("Tents by the lake near Atlantis." in q.prompt for _, q in writer.asked if q.tier == "album")
+    assert any("Tents by the lake near Atlantis." in q.text for _, q in writer.asked if q.tier == "album")
     trip = world.pipe.trip(tid)
     assert trip["title"].startswith("Tents at the lake, ") and trip["description"] == "Three days of tents by the lake."
-    sent = " ".join(r.prompt for _, r in writer.asked if r.tier != "detect")
+    sent = " ".join(r.text for _, r in writer.asked if r.tier != "detect")
     assert "Test User" not in sent and str(world.a) not in sent and "Faraway" not in sent  # this family shares no places here
     world.conn.execute("UPDATE almanac.caption_text SET verdict='wrong' WHERE variant='top:travel'")
     assert "Tents" not in world.pipe.trip(tid)["title"]
@@ -253,7 +256,7 @@ def test_voices_are_compared_chosen_and_written(world):
     assert got["voice"] == "own_grandmother" and got["trips"][0]["missing"] == len(got["captions"])
     assert site.post("write", {"trip": tid, "voice": "own_grandmother"})["queued"] == len(got["captions"])
     run(world, writer)
-    assert "always notices the food" in writer.asked[-1][1].prompt and site.captions()["trips"][0]["missing"] == 0
+    assert "always notices the food" in writer.asked[-1][1].text and site.captions()["trips"][0]["missing"] == 0
     site.post("profile", {k: v for k, v in site.state()["profile"].items()})                # saving the other answers keeps the writers
     assert site.captions()["voice"] == "own_grandmother"
     other = Site(world.pipe, world.c)
@@ -275,7 +278,7 @@ def test_names_reach_the_writer_only_while_everybody_agrees(world, monkeypatch):
     made.compose(tid)
     made.ask(tid, *TRAVEL)
     run(world, writer)
-    assert photo and "Zelda" not in " ".join(q.prompt for _, q in writer.asked)
+    assert photo and "Zelda" not in " ".join(q.text for _, q in writer.asked)
     world.settings = world.pipe.settings = replace(world.settings, names_level="names")
     made = compose.Composer(world.pipe)
     made.compose(tid)
@@ -283,7 +286,7 @@ def test_names_reach_the_writer_only_while_everybody_agrees(world, monkeypatch):
     made.ask(tid, *TRAVEL)
     n = len(writer.asked)
     run(world, writer)
-    assert "people recognised: Zelda" in " ".join(q.prompt for _, q in writer.asked[n:]) and "Moe" not in " ".join(q.prompt for _, q in writer.asked[n:])
+    assert "people recognised: Zelda" in " ".join(q.text for _, q in writer.asked[n:]) and "Moe" not in " ".join(q.text for _, q in writer.asked[n:])
     world.conn.execute("DELETE FROM almanac.caption_text")
     made.ask(tid, *TRAVEL)
     world.conn.execute("""UPDATE almanac.user_setting SET profile = profile || '{"names": "codes"}' WHERE owner_id=%s""", (world.b,))
@@ -560,7 +563,7 @@ def test_a_text_written_with_names_goes_to_no_writer_once_names_are_off(world, m
     class Namer(Writer):
         def complete(self, model, request):
             reply = super().complete(model, request)
-            return Reply(json.dumps({"caption": "Zelda by the lake."}), 100, 20) if request.tier == "occasion" and "Zelda" in request.prompt else reply
+            return Reply(json.dumps({"caption": "Zelda by the lake."}), 100, 20) if request.tier == "occasion" and "Zelda" in request.text else reply
     tid, writer = written(world), Namer()
     run(world, writer)
     monkeypatch.setattr(world.pipe.db, "face_boxes", lambda ids: [(a, "Zelda Moe", .5) for a in ids])
@@ -575,8 +578,8 @@ def test_a_text_written_with_names_goes_to_no_writer_once_names_are_off(world, m
         run(world, writer)
         sent = [q for _, q in writer.asked[n:]]
         assert {q.tier for q in sent} == {"occasion", "photo", "album"}               # with names off, the occasions are written again first
-        assert ("Zelda" in " ".join(q.prompt for q in sent if q.tier == "album")) == (settings is open_)
-    assert "Zelda" not in " ".join(q.prompt for q in sent)
+        assert ("Zelda" in " ".join(q.text for q in sent if q.tier == "album")) == (settings is open_)
+    assert "Zelda" not in " ".join(q.text for q in sent)
 
 
 def test_an_airport_is_the_place_only_when_a_terminal_was_seen(world):
@@ -606,7 +609,7 @@ class Judge(Writer):
 
     def complete(self, model, request):
         if not request.questions:
-            text = "They saw a bear. Tents by the lake." if "refused" not in request.prompt else "Tents by the lake, three of them." if self.learns else "They saw a bear. Tents again."
+            text = "They saw a bear. Tents by the lake." if "refused" not in request.text else "Tents by the lake, three of them." if self.learns else "They saw a bear. Tents again."
             self.asked.append((model.id, request))
             return Reply(json.dumps({"title": "Lake", "text": text} if request.tier == "album" else {"caption": text}), 100, 20) if request.tier != "detect" else super().complete(model, request)
         self.asked.append((model.id, request))
@@ -689,3 +692,29 @@ def test_captions_of_a_partners_own_trip_can_be_read_and_not_changed(world):
     world.conn.execute("UPDATE almanac.trip SET title='Dear diary', typed=true, typed_by=%s WHERE id=%s", (world.b, trip))
     composer.compose(trip)
     assert "diary" not in json.dumps([r[0] for r in world.conn.execute("SELECT card FROM almanac.caption")])
+
+
+def test_the_number_of_key_pictures_follows_how_special_a_trip_is_and_a_persons_wish(world):
+    base = {"days": 2, "big": 0, "feasts": 0, "standout": 0, "people": 0, "chosen": 40, "wish": None}
+    s, n = world.settings, lambda **k: compose.keys({**base, **k}, world.settings)
+    assert n()[0] <= 2 and not n()[2]                                          # a quiet weekend
+    assert n(days=3, feasts=2, standout=4)[0] >= 7 and n(days=3, feasts=2, standout=4)[2]  # a wedding weekend
+    assert n(days=40)[0] < n(days=10, big=4, standout=9, chosen=200)[0] <= 30    # long is not special
+    assert n(days=26, big=7, feasts=5, standout=61, chosen=400)[0] == 30 and n(days=20, big=5, chosen=8)[0] == 2
+    assert n(wish=0)[:2] == (0, n()[0]) and n(wish=45)[0] == 45 and n(wish=5)[2]
+    assert compose.keys(base, replace(s, keys=0))[0] <= 1
+
+    tid = written(world)
+    site = Site(world.pipe, world.a)
+    run(world, Writer())
+    compose.Composer(world.pipe).compose(tid)
+    count = lambda: world.conn.execute("SELECT count(*) FROM almanac.caption WHERE trip_id=%s AND kind='photo'", (tid,)).fetchone()[0]
+    most = count()
+    assert most >= 1 and site.post("keys", {"trip": tid, "n": 1})["trip"]["keys"]["n"] == 1 and count() == 1
+    assert site.post("keys", {"trip": tid, "n": 0}) and count() == 0
+    assert site.post("keys", {"trip": tid, "n": None})["trip"]["keys"]["wish"] is None and count() == most
+    for bad in (-1, 61, True, "3"):
+        with pytest.raises(ValueError):
+            site.post("keys", {"trip": tid, "n": bad})
+    with pytest.raises(ValueError):
+        Site(world.pipe, world.stranger).post("keys", {"trip": tid, "n": 3})

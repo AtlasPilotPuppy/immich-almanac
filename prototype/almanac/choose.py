@@ -56,7 +56,7 @@ def album(photos: list[Photo]) -> dict[str, str]:
         for p in some:
             if p.value < need(p) or p.kind == "record" and p.quality < worth.RULES["album"]:
                 continue
-            if any(p.vec is not None and q.vec is not None and float(p.vec @ q.vec) >= RULES["alike"] for q in shown[moment]):
+            if any(alike(p.vec, q.vec) for q in shown[moment]):
                 continue  # the better one of the same view is in
             into[p.id] = "meaning" if p.quality < need(p) else "good"
             shown[moment].append(p)
@@ -157,7 +157,19 @@ def look(pipe, members, source: str, ids: list[str]) -> dict[str, Photo]:
             cm = facts.prints(size.get(a, {}).get("width"), size.get(a, {}).get("height"))
             out[a] = Photo(a, where.get(a), kind, round(float(score), 2), by, [k for k in worth.RULES["reasons"] if k in reasons], you.get("feeling", _whole(them.get("feeling"))),
                            you.get("keep"), p.vecs[i], tuple(cm["hand"]) if cm else (0, 0))
+    # A photo that was not sent because it looks like one that was: it is no better than that one.
+    sent = defaultdict(list)
+    for q in out.values():
+        if q.by != "server":
+            sent[q.moment].append(q)
+    for q in out.values():
+        if q.by == "server" and q.said is None and (like := max((s for s in sent[q.moment] if alike(q.vec, s.vec)), key=lambda s: float(q.vec @ s.vec), default=None)):
+            q.quality, q.feeling, q.by = round(min(q.quality, like.quality - 0.01), 2), like.feeling, "models"
     return out
+
+
+def alike(a, b) -> bool:
+    return a is not None and b is not None and float(a @ b) >= RULES["alike"]
 
 
 ALBUM = {"yours": "You chose it", "good": "A good photo", "meaning": "For what it means", "occasion": "The best of its occasion"}

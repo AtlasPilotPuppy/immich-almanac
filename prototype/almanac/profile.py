@@ -30,7 +30,7 @@ class Profile:
     stacks: bool = False                                # stack RAW and JPEG of one shot in Immich
     bursts: bool = False                                # and the frames of a burst, or of one view tried again
     graph: bool = False                                 # build a knowledge graph and keep it up to date, see almanac.graph
-    score: dict | None = None                           # {"to": providers, "what": extent}: have one's new trip photos scored without asking again
+    score: dict | bool | None = None                    # {"to": providers, "what": extent}: have one's new trip photos scored without asking again. False: no. None: the instance default
     done: bool = False                                  # the person has been through the setup page
     consent: bool | None = None                         # stored in its own column, which the gateway checks
 
@@ -78,8 +78,8 @@ def clean(body: dict, settings: Settings) -> Profile:
         raise ValueError("unknown choice for names or signs")
     if body.get("judge_names") not in (None, *JUDGE_LEVELS):
         raise ValueError("unknown choice for the photo judges")
-    score = body.get("score") or None
-    if score is not None and not (isinstance(score, dict) and set(score) == {"to", "what"} and isinstance(score["to"], list) and all(isinstance(x, str) and x in settings.providers for x in score["to"]) and isinstance(score["what"], str)):
+    score = body.get("score")
+    if score not in (None, False) and not (isinstance(score, dict) and set(score) == {"to", "what"} and isinstance(score["to"], list) and all(isinstance(x, str) and x in settings.providers for x in score["to"]) and isinstance(score["what"], str)):
         raise ValueError("unknown choice for scoring")
     if consent not in (True, False, None):
         raise ValueError("consent must be yes, no or unset")

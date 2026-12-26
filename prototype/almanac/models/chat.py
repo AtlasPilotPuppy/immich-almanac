@@ -30,7 +30,7 @@ class Chat:
         self.retries, self.sleep = retries, sleep
 
     def questions(self, model: ModelSpec, request: Request) -> dict:
-        content: list[dict] = [{"type": "input_text", "text": request.prompt}]
+        content: list[dict] = [{"type": "input_text", "text": request.text}]
         content += [{"type": "input_image", "image_url": "data:image/jpeg;base64," + base64.b64encode(i).decode()} for i in request.images]
         return {"model": model.id, "input": [{"role": "user", "content": content}], "questions": list(request.questions)}
 
@@ -43,8 +43,12 @@ class Chat:
     def body(self, model: ModelSpec, request: Request) -> dict:
         schema = json.dumps(request.schema, sort_keys=True)
         # The model should also be told the schema, or it may emit only whitespace (Fireworks).
-        content: list[dict] = [{"type": "text",
-                                "text": f"{request.prompt}\nReply with JSON matching this schema:\n{schema}"}]
+        content: list[dict] = [{"type": "text", "text": f"{request.prompt}\nReply with JSON matching this schema:\n{schema}"}]
+        marked = {}
+        if request.about:
+            if self.spec.marks_cache:
+                content[0]["prompt_cache_breakpoint"], marked = {"mode": "explicit"}, {"prompt_cache_options": {"mode": "explicit"}}
+            content.append({"type": "text", "text": request.about})
         for image in request.images:
             mime = "image/png" if image.startswith(b"\x89PNG") else "image/jpeg"
             url = f"data:{mime};base64," + base64.b64encode(image).decode()
@@ -53,7 +57,7 @@ class Chat:
                 "messages": [{"role": "user", "content": content}],
                 "response_format": {"type": "json_schema", "json_schema": {
                     "name": request.tier, "strict": True, "schema": request.schema}},
-                **self.spec.extra, **model.extra}
+                **marked, **self.spec.extra, **model.extra}
 
     def complete(self, model: ModelSpec, request: Request) -> Reply:
         asks = bool(request.questions)
@@ -72,15 +76,17 @@ class Chat:
         r.raise_for_status()
         data = r.json()
         usage = data["usage"]
+        parts = usage.get("prompt_tokens_details") or usage.get("input_tokens_details") or {}
+        known, kept = parts.get("cached_tokens") or 0, parts.get("cache_write_tokens") or 0
         if asks:
-            return Reply(self.answers(data), usage["input_tokens"], usage["output_tokens"])
+            return Reply(self.answers(data), usage["input_tokens"], usage["output_tokens"], cached=known, written=kept)
         cost = usage.get("cost")  # routers report what they charged, since they choose the model
         return Reply(data["choices"][0]["message"]["content"], usage["prompt_tokens"], usage["completion_tokens"],
-                     float(cost) if isinstance(cost, (int, float)) and cost >= 0 else None)
+                     float(cost) if isinstance(cost, (int, float)) and cost >= 0 else None, known, kept)
 
 
 def connect(settings) -> dict[str, Chat]:
     """A client for every provider the routes need. Fails here, not halfway, when a key is missing."""
-    used = {m for r in settings.routes.values() for m in r.models} | {m for v in settings.writers.values() for m in v} | ({settings.judge} if settings.judge else set()) | set(settings.critics)
+    used = {m for r in settings.routes.values() for m in r.models} | {m for v in settings.writers.values() for m in v} | ({settings.judge} if settings.judge else set()) | set(settings.critics) | set(settings.scorers)
     needed = {settings.models[m].provider for m in used}
     return {name: Chat(settings.providers[name], env_secret(settings.providers[name].key_env)) for name in sorted(needed)}

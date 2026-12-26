@@ -15,7 +15,7 @@ import httpx
 import psycopg
 from psycopg.types.json import Jsonb
 
-from almanac import captions, detect, judge, places, profile, taxonomy
+from almanac import captions, detect, instance, judge, places, profile, taxonomy
 from almanac.config import Settings, cloud_allowed, immich_key
 from almanac.jobs import Job, NotReady, Queue
 from almanac.ledger import BudgetExceeded
@@ -242,6 +242,7 @@ def do_stack(conn: psycopg.Connection, settings: Settings, payload: dict) -> Non
 
 def handle(conn, settings, providers, queue: Queue, job: Job) -> None:
     try:
+        settings = instance.over(settings, conn)
         if job.kind == "publish":
             do_publish(conn, settings, job.payload)
         elif job.kind == "stack":

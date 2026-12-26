@@ -28,9 +28,14 @@ class ModelSpec:
     provider: str = "fireworks"
     extra: dict = field(default_factory=dict)      # more request fields, such as reasoning_effort
     typical_tokens: tuple[int, int] = (6000, 150)  # in and out for one detection, for the cost shown beforehand
+    usd_per_mtok_cached: float | None = None       # for the start of a request the provider still knows from the last one
+    usd_per_mtok_write: float | None = None        # for what it keeps for the next one, where that costs more
 
-    def cost(self, input_tokens: int, output_tokens: int) -> float:
-        return (input_tokens * self.usd_per_mtok_in + output_tokens * self.usd_per_mtok_out) / 1e6
+    def cost(self, input_tokens: int, output_tokens: int, cached: int = 0, written: int = 0) -> float:
+        """cached and written are parts of the input tokens."""
+        plain = self.usd_per_mtok_in
+        again, keep = (plain if x is None else x for x in (self.usd_per_mtok_cached, self.usd_per_mtok_write))
+        return ((input_tokens - cached - written) * plain + cached * again + written * keep + output_tokens * self.usd_per_mtok_out) / 1e6
 
 
 @dataclass(frozen=True)
@@ -40,6 +45,7 @@ class ProviderSpec:
     key_env: str
     extra: dict = field(default_factory=dict)
     max_tokens_field: str = "max_tokens"
+    marks_cache: bool = False  # it keeps only what is marked: the start that is the same for every request (OpenAI, from GPT-5.6 on)
     decisions_url: str = ""  # for models that answer questions with probabilities
 
 
@@ -78,6 +84,15 @@ class Settings:
     writers: dict[str, list[str]] = field(default_factory=dict)  # occasion, photo, album -> models. The first is used, others are compared
     judge: str | None = None           # the decision model that checks finished texts and weighs occasions; None: nobody does
     critics: list[str] = field(default_factory=list)  # draft a judgement of photo quality for a person to correct; several are averaged
+    scorers: list[str] = field(default_factory=list)  # score single trip photos with a short question: the first always, the next only where it is close. None: the critics
+    special: float = 6                 # the writers of key pictures and album texts are for trips this special (compose.rank); others are written by whoever writes occasions
+    keys: float = 1                    # more or fewer key pictures than worked out, for everybody
+    # The next ones are defaults for everybody, which an admin sets on the page: see almanac.instance.
+    every_hours: float = 12            # between two looks for changes in Immich
+    everybody: bool = False            # work on every library, not only of those who have been through the setup page
+    least: int | None = None           # new photos of all people together that a run by itself needs; None: worked out from the prices
+    longest: int = 14                  # days after which fewer are sent too
+    score_all: dict | None = None      # {"to", "what"}: score new trip photos of all who did not choose otherwise
     weather_dir: Path | None = None    # open weather records, see almanac.context
     immich_keys: dict[str, str] = field(default_factory=dict)  # user id -> environment variable with their API key. IMMICH_API_KEYS adds to it
 
@@ -118,8 +133,8 @@ class Settings:
             raise ValueError("writers names an unknown task or model")
         if self.judge is not None and (self.judge not in self.models or not self.providers[self.models[self.judge].provider].decisions_url):
             raise ValueError("judge must be a model whose provider has a decisions_url")
-        if set(self.critics) - set(self.models):
-            raise ValueError("critics names an unknown model")
+        if set(self.critics + self.scorers) - set(self.models):
+            raise ValueError("critics or scorers names an unknown model")
         if self.default_route is not None and self.default_route not in self.routes:
             raise ValueError("default_route is not a route")
 

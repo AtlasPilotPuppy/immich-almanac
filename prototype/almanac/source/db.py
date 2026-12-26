@@ -209,6 +209,10 @@ class ImmichDB:
             """SELECT a.id, e.iso, e."fNumber", e."exposureTime", e.latitude, e.longitude, a."fileCreatedAt", a."originalPath", e.state
             FROM public.asset a JOIN public.asset_exif e ON e."assetId" = a.id WHERE a.id = ANY(%s::uuid[])""", (ids,))}
 
+    def count(self, owner: UUID, since: date) -> int:
+        """Pictures since then, whatever they show."""
+        return self.conn.execute("SELECT count(*) FROM public.asset WHERE \"ownerId\"=%s AND type='IMAGE' AND \"deletedAt\" IS NULL AND \"localDateTime\" >= %s", (owner, since)).fetchone()[0]
+
     def state(self, owners: list[UUID], since: date) -> str:
         """Changes whenever a photo, face, name or share of these people does."""
         return "|".join(str(x) for x in self.conn.execute(

@@ -35,7 +35,8 @@ def version(kind: str, voice: str) -> str:
 
 def request(kind: str, card: dict, image: bytes | None = None, fault: str | None = None, voice: str = VOICES["plain"]["prompt"], names: bool = False) -> Request:
     """voice: the prompt of a voice. names: the card has first names, not P1 and P2."""
-    lines = [PROMPTS["rules"].strip(), PROMPTS["people_named" if names else "people_coded"], "YOUR VOICE", voice.strip(), PROMPTS[kind].strip(), "FACTS"]
+    lines = [PROMPTS["rules"].strip(), PROMPTS["people_named" if names else "people_coded"], "YOUR VOICE", voice.strip(), PROMPTS[kind].strip()]
+    fixed, lines = lines, ["FACTS"]  # what is the same for every caption in this voice comes first: providers charge little for it
     for grade in GRADES:
         lines += [f"{grade.upper()}: {x}" for x in card.get(grade, ())]
     if card.get("written"):
@@ -44,8 +45,8 @@ def request(kind: str, card: dict, image: bytes | None = None, fault: str | None
         lines.append(f"Your last answer was refused: {fault}. Write it again without that.")
     text = {"type": "string"}
     props = {"title": text, "text": text} if kind == "album" else {"caption": text}
-    return Request(kind, "\n".join(lines), {"type": "object", "properties": props, "required": list(props), "additionalProperties": False},
-                   (image,) if image else (), max_tokens=1500)
+    return Request(kind, "\n".join(fixed), {"type": "object", "properties": props, "required": list(props), "additionalProperties": False},
+                   (image,) if image else (), max_tokens=1500, about="\n".join(lines))
 
 
 def words(answer: dict) -> str:

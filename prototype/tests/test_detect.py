@@ -15,10 +15,11 @@ OWN = {"air": {"name": "x", "activities": {"wing_foil": "wing foiling"}}, "@scen
 
 def test_a_request_holds_own_names_and_only_the_agreed_place_detail():
     texts = {level: detect.request(CONTEXT, b"x", OWN, level) for level in ("off", "kind", "name", "coordinates")}
-    assert "Norway" not in texts["off"].prompt and "airfield nearby" not in texts["off"].prompt
-    assert "Norway" in texts["kind"].prompt and "Smallville" not in texts["kind"].prompt and "Strip" not in texts["kind"].prompt
-    assert "Smallville" in texts["name"].prompt and "44.5" not in texts["name"].prompt
-    assert "44.50" in texts["coordinates"].prompt
+    assert len({(r.prompt, json.dumps(r.schema)) for r in texts.values()}) == 1  # the same for every set, so providers can reuse it
+    assert "Norway" not in texts["off"].about and "airfield nearby" not in texts["off"].about
+    assert "Norway" in texts["kind"].about and "Smallville" not in texts["kind"].about and "Strip" not in texts["kind"].about
+    assert "Smallville" in texts["name"].about and "44.5" not in texts["name"].about
+    assert "44.50" in texts["coordinates"].about
     schema = texts["off"].schema["properties"]
     assert "air/wing_foil" in schema["activity"]["items"]["enum"] and "our_cabin" in schema["scene"]["items"]["enum"]
     assert "company" not in schema  # who someone was with never leaves the server

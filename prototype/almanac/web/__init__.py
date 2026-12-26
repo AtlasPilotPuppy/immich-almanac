@@ -12,13 +12,14 @@ import secrets
 import subprocess
 import threading
 import time
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import UUID
 
 import psycopg
 
-from almanac import captions, choose, compose, graph, profile, tags, taxonomy, worth
+from almanac import captions, choose, compose, costs, graph, instance, profile, tags, taxonomy, worth
 from almanac.jobs import Queue
 from almanac.ledger import Ledger
 from almanac.pipeline import Pipeline
@@ -46,6 +47,7 @@ class Site:
     def groups(self):
         """Read again every half minute: sharing in Immich can end while the page is open."""
         if time.monotonic() - self._read > 30 or not self._groups:
+            self.pipe.settings = instance.over(self.pipe.settings, self.pipe.conn)
             self._groups, self._read = self.pipe.groups_of(self.user), time.monotonic()
         return self._groups
 
@@ -180,7 +182,7 @@ class Site:
         route = self.pipe.route(self.user)
         return {"version": VERSION, "user": str(self.user), "names": self.names, "groups": [
                     {"source": g.source, "members": [str(m) for m in g.members]} for g in self.groups],
-                "profile": {k: getattr(p, k) for k in ("hobbies", "own", "household", "apart", "relations", "periods", "route", "places", "names", "signs", "judge_names", "graph", "score", "done", "consent")}, "scoring": {"to": ask.critics(s), "what": ask.NAMED if profile.judges_told([p], s) else ask.WHAT, "usd": score.usd(s)}, "graph": graph.summary(self.pipe.conn, self.user),
+                "profile": {k: getattr(p, k) for k in ("hobbies", "own", "household", "apart", "relations", "periods", "route", "places", "names", "signs", "judge_names", "graph", "score", "done", "consent")}, "scoring": {"to": score.to(s), "what": ask.WHAT, "usd": score.usd(s) if score.judges(s) else 0, "on": score.standing(s, p), "least": score.least(replace(s, least=None)) if score.judges(s) else 0}, "everyone": instance.shown(s), "graph": graph.summary(self.pipe.conn, self.user),
                 "alerts": profile.alerts(p, s, self.pipe.cloud_allowed(self.user)), "consent_default": s.consent_mode.value,
                 "activities": taxonomy.activities(own), "facets": taxonomy.facets(own, for_provider=True),
                 "routes": {k: {"about": r.about, "models": r.models, "how": r.how, "usd": s.usd_per_set(k)} for k, r in s.routes.items()},
@@ -317,8 +319,7 @@ class Site:
                 raise ValueError("not a trip of yours")
             if body.get("stop") is True:
                 return {"stopped": score.stop(self.pipe, self.user, trip), **self.progress()}
-            told = profile.judges_told([profile.load(self.pipe.conn, self.user)], self.pipe.settings)
-            if body.get("what") != (ask.NAMED if told else ask.WHAT):
+            if body.get("what") != ask.WHAT:
                 raise ValueError("what is sent has changed: please load the page again")
             return {"queued": score.lay_out(self.pipe, self.user, score.waiting(self.pipe, self.user, [trip]), [str(x) for x in body.get("to") or ()], body["what"]), **self.progress()}
         if path == "pick":
@@ -346,6 +347,19 @@ class Site:
             if p.graph and not now.graph:  # from now on with every run
                 graph.update(self.pipe, self.user)
             return self.state()
+        if path == "keys":
+            trip, n = str(body["trip"]), body.get("n")
+            if not self.pipe.conn.execute("SELECT 1 FROM almanac.trip WHERE id=%s AND %s = ANY(members) AND parent IS NULL AND source <> 'album' AND status <> 'refused'", (trip, self.user)).fetchone():
+                raise ValueError("not a trip of yours")
+            compose.wish(self.pipe.conn, trip, n)
+            compose.Composer(self.pipe).compose(trip)  # free: lays out what there is to write
+            return {"trip": self.pipe.trip(trip, viewer=self.user)}
+        if path == "everyone":  # whoever runs this page runs the server; there is no login of others yet
+            instance.save(self.pipe.conn, self.pipe.settings, self.user, body, lambda to, what: to == score.to(self.pipe.settings) and what == ask.WHAT)
+            self.pipe.settings = instance.over(self.pipe.settings, self.pipe.conn)
+            return self.state()
+        if path == "costs":
+            return costs.table(self.pipe)
         if path == "graph":
             if body != {"forget": True}:
                 raise ValueError("unknown request")
@@ -449,7 +463,7 @@ def serve(pipe: Pipeline, user: UUID, port: int = 8766, ready=print, build: list
 
         def do_POST(self):
             size, path = int(self.headers.get("Content-Length") or 0), self.inside()
-            if path not in ("profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "score") or not 0 < size < 400_000:
+            if path not in ("profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "score", "everyone", "costs", "keys") or not 0 < size < 400_000:
                 return self.reply(404)
             body = self.rfile.read(size)
             self.answer(lambda: site.post(path, json.loads(body)))

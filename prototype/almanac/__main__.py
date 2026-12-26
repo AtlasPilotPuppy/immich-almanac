@@ -38,7 +38,7 @@ def main(argv=None) -> None:
         if name == "serve":
             s.add_argument("--port", type=int, default=8766)
         if name == "watch":
-            s.add_argument("--every", type=int, default=900, help="seconds between two looks for changes in Immich")
+            s.add_argument("--every", type=int, help="seconds between two looks for changes in Immich; default: what an admin chose on the page")
             s.add_argument("--once", action="store_true", help="one round only")
         if name == "work":
             s.add_argument("--workers", type=int, default=12)
@@ -85,8 +85,10 @@ def main(argv=None) -> None:
             else:
                 print("photos and bursts to judge:", ask.prepare(pipe, user))
         elif a.command == "build":
+            from almanac.quality import score
             for g in pipe.groups_of(user):
                 print(g.source, "+".join(names[m] for m in g.members), pipe.build(g, a.sets, report=print), flush=True)
+            print("photos to score:", score.gather(pipe, pipe.pool_members(user)), flush=True)
             print("no longer in a trip, not to be sent:", pipe.withdraw_unlisted(user), flush=True)
         else:
             from almanac.web import serve

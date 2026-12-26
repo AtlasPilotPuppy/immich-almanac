@@ -1,17 +1,19 @@
 """Scores of trip photos by the critics, as a step of the pipeline: laid out here, sent by the worker, used by almanac.choose.
 
-Every photo is asked about once, so an update costs only what is new. Two ways to say yes: for the photos of one trip as they are now, or in
-"About you" for one's own trip photos from now on. The worker has neither Immich's database nor its photo folders: it finds a small copy and
+Every photo is asked about once, so an update costs only what is new. Of several frames that look the same only the best goes, and nothing the
+server is sure is not worth it. One small model is asked, and a second only where the first puts a photo near the line. Two ways to say yes: for the photos of one trip as they are now, or in
+"About you" for one's own trip photos from now on, or by an admin for everybody who did not choose otherwise. The worker has neither Immich's database nor its photo folders: it finds a small copy and
 the facts here, and sends them only while somebody with access keeps looking (`recheck`)."""
 from __future__ import annotations
 
 import hashlib
+from collections import defaultdict
 from uuid import UUID
 
 import psycopg
 from psycopg.types.json import Jsonb
 
-from almanac import choose, profile
+from almanac import choose, profile, worth
 from almanac.config import cloud_allowed
 from almanac.jobs import NotReady, Queue
 from almanac.models import InvalidModelOutput, RequestRejected
@@ -19,33 +21,73 @@ from almanac.quality import ask, critic, facts
 from almanac.source.paths import map_path
 
 HELD = "('maybe private','kept private','screenshot','document')"
+SHORT = "+short"       # ends the name of who judged with the short question
 CHECKED = "10 minutes"  # how fresh the last look at Immich's sharing must be when a photo is sent
+
+
+TOKENS = (1200, 45)  # in and out for one photo, measured
+OFTEN = 0.6          # so often the second model is asked, measured
+
+
+def judges(settings) -> list[str]:
+    return settings.scorers or settings.critics
+
+
+def to(settings) -> list[str]:
+    """The providers that may get the photos."""
+    return sorted({settings.models[m].provider for m in judges(settings)})
 
 
 def usd(settings) -> float:
     """What one photo costs, roughly."""
-    return sum(settings.models[m].cost(*settings.models[m].typical_tokens) for m in settings.critics)
+    first, *more = (settings.models[m].cost(*TOKENS) for m in judges(settings))
+    return first + OFTEN * sum(more)
 
 
 def waiting(pipe, user: UUID, trips: list[str] | None = None, owners=None) -> list[tuple[UUID, UUID]]:
     """[(photo, owner)] of open proposals nobody has scored, newest first: only photos of people on the trip who share their libraries and allow
     cloud models. One that was stopped waits again only for whoever stopped it, or its owner, and never for the setting (owners). What others put into a shared album is not ours to send. Nothing a person has decided on: a score would change nothing."""
-    rows = pipe.conn.execute(
-        """SELECT a.asset_id, m.owner_id FROM almanac.trip_asset a JOIN almanac.trip t ON t.id = a.trip_id
+    found = pipe.conn.execute(
+        """SELECT a.asset_id, m.owner_id, m.id, max(a.value) FROM almanac.trip_asset a JOIN almanac.trip t ON t.id = a.trip_id
            JOIN almanac.moment_asset x ON x.asset_id = a.asset_id JOIN almanac.moment m ON m.id = x.moment_id
            WHERE t.status='proposed' AND t.source <> 'album' AND %s = ANY(t.members) AND m.owner_id = ANY(t.members) AND (%s::text[] IS NULL OR t.id = ANY(%s))
              AND x.left_out IS NULL AND m.upload <> 'refused'
              AND NOT EXISTS (SELECT 1 FROM almanac.photo_score s WHERE s.asset_id = a.asset_id AND s.stopped_by IS NULL)
              AND NOT EXISTS (SELECT 1 FROM almanac.photo_mark k WHERE k.asset_id = a.asset_id AND k.said ? 'keep')
              AND NOT EXISTS (SELECT 1 FROM almanac.quality_task q WHERE q.photos = ARRAY[a.asset_id] AND (q.answer ? 'score' OR q.draft ? 'feeling'))
-           GROUP BY 1, 2 ORDER BY max(m.starts_at) DESC, 1""", (user, trips, trips)).fetchall()
+           GROUP BY 1, 2, 3 ORDER BY max(m.starts_at) DESC, 1""", (user, trips, trips)).fetchall()
+    rows = [(a, o) for a, o, *_ in found]
     may = {o for _, o in rows if (owners is None or o in owners) and pipe.cloud_allowed(o)}
     rows = [r for r in rows if r[1] in may]
     # Nor a photo of which another version, RAW or JPEG, is held back, or was stopped.
     held = {str(a) for a, in pipe.conn.execute(f"SELECT a.asset_id FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.left_out IN {HELD} AND m.owner_id = ANY(%s)", (list(may),))}
     held |= {str(a) for a in _stopped(pipe.conn, None if owners is not None else user)}
     also = held | {i for o in may for s in pipe.library(o, vectors=False).shots() if held & set(s) for i in s}
-    return [r for r in rows if str(r[0]) not in also]
+    left = {r[0] for r in rows if str(r[0]) not in also}
+    best = _one_of_each(pipe, [r for r in found if r[0] in left])
+    return [r for r in rows if r[0] in best]
+
+
+def _one_of_each(pipe, found: list[tuple]) -> set[UUID]:
+    """Of photos of one occasion that look the same, the one the server likes best, unless one of them went before; and only what is worth
+    a look. found: [(photo, owner, occasion, value on this server)]."""
+    vecs = {}
+    for o in {r[1] for r in found}:
+        p = pipe.library(o)
+        if p.vecs is not None:
+            vecs |= dict(zip(map(UUID, p.rows["id"]), p.vecs))
+    ours, shown = {r[0] for r in found}, defaultdict(list)
+    # One that was stopped stands for the others too: they are not sent in its place.
+    for a, m in pipe.conn.execute("SELECT s.asset_id, a.moment_id FROM almanac.photo_score s JOIN almanac.moment_asset a USING (asset_id) WHERE a.moment_id = ANY(%s)", (list({r[2] for r in found}),)):
+        if a not in ours:
+            shown[m].append(vecs.get(a))
+    out = set()
+    for a, _, m, value in sorted(found, key=lambda r: (-(r[3] if r[3] is not None else 10), r[0])):
+        if value is not None and value < choose.RULES["send"] or any(choose.alike(vecs.get(a), v) for v in shown[m]):
+            continue
+        shown[m].append(vecs.get(a))
+        out.add(a)
+    return out
 
 
 def _stopped(conn, user: UUID | None) -> set[UUID]:
@@ -53,15 +95,14 @@ def _stopped(conn, user: UUID | None) -> set[UUID]:
     return {a for v, in conn.execute("SELECT versions || asset_id FROM almanac.photo_score WHERE stopped_by IS NOT NULL AND (%s::uuid IS NULL OR %s NOT IN (stopped_by, owner_id))", (user, user)) for a in v}
 
 
-def _covers(settings, to, what) -> bool:
-    need = ask.critics(settings)
-    return bool(need) and set(need) <= set(to or ()) and what in (ask.WHAT, ask.NAMED)
+def _covers(settings, told, what) -> bool:
+    return bool(judges(settings)) and isinstance(told, list) and set(to(settings)) <= {str(x) for x in told} and what in (ask.WHAT, ask.NAMED)
 
 
-def lay_out(pipe, user: UUID, photos: list[tuple[UUID, UUID]], to: list[str], what: str, standing: bool = False) -> int:
-    """Make the small copies and facts of these photos and give them to the worker. to, what: the providers and the extent somebody said yes to."""
+def lay_out(pipe, user: UUID, photos: list[tuple[UUID, UUID]], told: list[str], what: str, standing: bool = False) -> int:
+    """Make the small copies and facts of these photos and give them to the worker. told, what: the providers and the extent somebody said yes to."""
     settings, conn = pipe.settings, pipe.conn
-    if not _covers(settings, to, what):
+    if not _covers(settings, told, what):
         raise ValueError("who gets the pictures, or what is sent with them, has changed: please load the page again")
     seen = ask.open_photos(pipe, user, [a for a, _ in photos])
     owner = {a: o for a, o in photos if a in seen}
@@ -80,42 +121,71 @@ def lay_out(pipe, user: UUID, photos: list[tuple[UUID, UUID]], to: list[str], wh
         if not path or i not in known or i not in said:
             continue
         try:
-            picture = critic.picture(map_path(path, settings.path_map))
+            picture = critic.picture(map_path(path, settings.path_map), critic.SMALL)
         except OSError:
             continue
         kind, sha = known[i].kind, hashlib.sha256(picture).hexdigest()
         versions = [UUID(x) for x in same.get(i, [i])]
         if barred & {a, *versions} or conn.execute("SELECT 1 FROM almanac.refused_asset WHERE asset_id = ANY(%s)", (versions,)).fetchone():
             continue
-        names = ask.who(conn, pipe, user, a, [owner[a]]) if what == ask.NAMED else []
         (folder / f"{i}.jpg").write_bytes(picture)
         (folder / f"{i}.jpg").chmod(0o600)
         with conn.transaction():
             conn.execute("DELETE FROM almanac.photo_score WHERE stopped_by IS NOT NULL AND asset_id <> %s AND versions && %s AND %s IN (stopped_by, owner_id)", (a, versions, user))  # a new yes is for the shot
-            new = conn.execute("INSERT INTO almanac.photo_score (asset_id, owner_id, user_id, standing, allowed_to, allowed_what, ask, names, versions, sha) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+            new = conn.execute("INSERT INTO almanac.photo_score (asset_id, owner_id, user_id, standing, allowed_to, allowed_what, ask, versions, sha) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) "
                                "ON CONFLICT (asset_id) DO UPDATE SET user_id=excluded.user_id, standing=excluded.standing, allowed_to=excluded.allowed_to, allowed_what=excluded.allowed_what, allowed_at=now(), ask=excluded.ask, "
-                               "names=excluded.names, versions=excluded.versions, sha=excluded.sha, checked_at=now(), stopped_by=NULL WHERE NOT excluded.standing AND photo_score.stopped_by IN (excluded.user_id, photo_score.owner_id) "
+                               "versions=excluded.versions, sha=excluded.sha, checked_at=now(), stopped_by=NULL WHERE NOT excluded.standing AND photo_score.stopped_by IN (excluded.user_id, photo_score.owner_id) "
                                "AND excluded.user_id IN (photo_score.stopped_by, photo_score.owner_id)",
-                               (a, owner[a], user, standing, to, what, Jsonb({"kind": kind, "measured": facts.of_pixels(kind, said[i]), "craft": craft.get(i)}), names, versions, sha)).rowcount
+                               (a, owner[a], user, standing, told, what, Jsonb({"kind": kind, "measured": facts.of_pixels(kind, said[i]), "craft": craft.get(i), "why": known[i].why}), versions, sha)).rowcount
             if new:
                 queue.enqueue("score", f"{i}:{sha[:16]}", {"photo": i, "sha": sha}, again=True)
         n += new
     return n
 
 
+def least(settings) -> int:
+    """How many photos make a run worth it. The start of the question is the same for every photo; the first one pays for it in full, and a
+    little more for keeping it. Worked out so that this adds at most a tenth."""
+    if settings.least is not None:
+        return settings.least
+    m, fixed = settings.models[judges(settings)[0]], 800
+    once = m.cost(fixed, 0, written=fixed) - m.cost(fixed, 0, cached=fixed)
+    return max(25, round(once / 0.1 / max(1e-12, m.cost(*TOKENS) - m.cost(fixed, 0) + m.cost(fixed, 0, cached=fixed))))
+
+
+def gather(pipe, owners) -> int:
+    """After every build: send the new photos of all these people together, once there are enough, or once they have waited long enough."""
+    conn, them = pipe.conn, [o for o in owners if standing(pipe.settings, profile.load(pipe.conn, o))]
+    n = sum(len(waiting(pipe, o, owners={o})) for o in them)
+    if not n:
+        conn.execute("DELETE FROM almanac.gathering WHERE kind='score'")
+        return 0
+    since = conn.execute("INSERT INTO almanac.gathering (kind) VALUES ('score') ON CONFLICT (kind) DO UPDATE SET kind=excluded.kind RETURNING since < now() - %s * interval '1 day'", (pipe.settings.longest,)).fetchone()[0]
+    if n < least(pipe.settings) and not since:
+        return 0
+    conn.execute("DELETE FROM almanac.gathering WHERE kind='score'")
+    return sum(update(pipe, o) for o in them)
+
+
 def update(pipe, owner: UUID) -> int:
-    """With every build: this person's own new trip photos, if they said so once for all. As many as the budget still allows."""
+    """This person's own new trip photos, if they, or an admin for everybody, said so once for all. As many as the budget still allows."""
     p = profile.load(pipe.conn, owner)
     if not standing(pipe.settings, p):
         return 0
     from almanac.ledger import Ledger
     queued = pipe.conn.execute("SELECT count(*) FROM almanac.photo_score WHERE draft IS NULL AND stopped_by IS NULL").fetchone()[0]
     room = int(max(0.0, pipe.settings.budget_usd - Ledger(pipe.conn).spent()) / max(1e-9, usd(pipe.settings))) - queued
-    return lay_out(pipe, owner, waiting(pipe, owner, owners={owner})[:max(0, room)], p.score["to"], p.score["what"], standing=True)
+    return lay_out(pipe, owner, waiting(pipe, owner, owners={owner})[:max(0, room)], chosen(pipe.settings, p)["to"], chosen(pipe.settings, p)["what"], standing=True)
+
+
+def chosen(settings, p) -> dict | None:
+    """What this person said, yes or no, else what holds for everybody."""
+    return (settings.score_all if p.score is None else p.score) or None
 
 
 def standing(settings, p) -> bool:
-    return bool(p.score) and _covers(settings, p.score.get("to"), p.score.get("what"))
+    said = chosen(settings, p)
+    return bool(said) and _covers(settings, said.get("to"), said.get("what"))
 
 
 def recheck(pipe, user: UUID) -> None:
@@ -161,7 +231,7 @@ def use(pipe, user: UUID) -> int:
 
 
 # Whether a photo may go now, looked up before each model: laid out and unscored, not held back, in nothing somebody refused.
-MAY = f"""SELECT s.owner_id, s.user_id, s.standing, s.allowed_to, s.allowed_what, s.ask, s.names, s.checked_at > now() - %s::interval FROM almanac.photo_score s
+MAY = f"""SELECT s.owner_id, s.user_id, s.standing, s.allowed_to, s.allowed_what, s.ask, s.checked_at > now() - %s::interval FROM almanac.photo_score s
     WHERE s.asset_id=%s AND s.sha=%s AND s.draft IS NULL AND s.stopped_by IS NULL AND EXISTS (SELECT 1 FROM almanac.moment_asset a WHERE a.asset_id = s.asset_id)
     AND NOT EXISTS (SELECT 1 FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.asset_id = ANY(s.versions) AND
                     (a.left_out IN {HELD} OR a.asset_id = s.asset_id AND a.left_out IS NOT NULL OR m.upload='refused'))
@@ -169,30 +239,38 @@ MAY = f"""SELECT s.owner_id, s.user_id, s.standing, s.allowed_to, s.allowed_what
     AND NOT EXISTS (SELECT 1 FROM almanac.photo_score o WHERE o.stopped_by IS NOT NULL AND o.versions && s.versions)"""
 
 
+def close(said: dict, why: list[str]) -> bool:
+    """Whether a second opinion could change what is chosen."""
+    value = worth.album_score(int(said["score"] + 0.5), [*why, *(["group"] if worth.crowd(said["kind"]) else [])], int(said["feeling"] + 0.5))
+    return abs(value - worth.RULES["album"]) < choose.RULES["second"] or said["feeling"] == worth.RULES["priceless"]["feeling"] - 1
+
+
 def do(conn: psycopg.Connection, settings, gateway, queue: Queue, job, lease: float) -> None:
-    """The worker's part: ask every critic about one photo."""
+    """The worker's part: ask about one photo."""
     photo, sha = UUID(job.payload["photo"]), job.payload["sha"]
-    file, out, kind = settings.data_dir / "score" / f"{photo}.jpg", [], None
-    for m in settings.critics:
+    file, out, kind, by = settings.data_dir / "score" / f"{photo}.jpg", [], None, []
+    for m in judges(settings):
+        if out and not close(critic.both(out, kind), asked.get("why") or []):
+            break
         row = conn.execute(MAY, (CHECKED, photo, sha)).fetchone()
         if not row or not queue.renew(job, lease):
             return
-        owner, user, by_setting, to, what, asked, names, fresh = row
+        owner, user, by_setting, told, what, asked, fresh = row
         them = [profile.load(conn, o) for o in {owner, user}]
-        if not _covers(settings, to, what) or by_setting and not standing(settings, profile.load(conn, owner)) or not all(cloud_allowed(settings.consent_mode, x.consent) for x in them):
+        if not _covers(settings, told, what) or by_setting and not standing(settings, profile.load(conn, owner)) or not all(cloud_allowed(settings.consent_mode, x.consent) for x in them):
             return
         if not fresh:
             raise NotReady("sharing is checked once more before a photo is sent: open the page, or run watch")
         picture, kind = file.read_bytes(), asked["kind"]
         if hashlib.sha256(picture).hexdigest() != sha:
             return
-        told = names if what == ask.NAMED and profile.judges_told(them, settings) else []
-        request = critic.request(picture, asked["measured"], asked["craft"], ask._now(conn, settings, photo, [owner]), told)
+        request = critic.short(picture, asked["measured"], asked["craft"], ask._now(conn, settings, photo, [owner], tagger=False))
         try:
-            out.append(critic.draft(gateway.run(settings.models[m], request, [owner]), names))
+            out.append(gateway.run(settings.models[m], request, [owner]))
+            by.append(m)
         except (InvalidModelOutput, RequestRejected):
             pass  # one model's bad reply does not lose the other's
     if not out:
         raise InvalidModelOutput("no critic gave a usable answer")
-    conn.execute("UPDATE almanac.photo_score SET draft=%s, drafted_by=%s, scored_at=now() WHERE asset_id=%s AND sha=%s", (Jsonb(critic.together(out, kind)), "+".join(settings.critics) + ask.TOLD, photo, sha))
+    conn.execute("UPDATE almanac.photo_score SET draft=%s, drafted_by=%s, scored_at=now() WHERE asset_id=%s AND sha=%s", (Jsonb(critic.both(out, kind)), "+".join(by) + SHORT, photo, sha))
     file.unlink(missing_ok=True)

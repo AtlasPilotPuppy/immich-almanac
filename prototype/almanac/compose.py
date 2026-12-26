@@ -23,6 +23,7 @@ from almanac.weather import Area
 
 TILES = 12
 SAME_KM, SAME_TIME = 1.0, timedelta(minutes=20)
+IN_ALL = 30                       # key pictures of a whole trip, unless a person wants more
 FEWEST, MOST, PER_DAY = 3, 6, 3   # key pictures of a chapter or trip, and of a big day
 TOWN_KM = 5   # further from its centre than this, a spot goes by the name of its village
 FACETS = ("scene", "subject", "light")
@@ -46,6 +47,32 @@ def occasions(sets: list[dict]) -> list[list[dict]]:
         else:
             out.append([s])
     return out
+
+
+def special(conn, trip: str) -> dict:
+    """What makes a trip special, counted: free, and known before anything is written about it."""
+    row = conn.execute("""SELECT t.last_day - t.first_day + 1, (SELECT count(*) FROM almanac.trip d WHERE d.parent = t.id AND d.kind = 'day'),
+          count(DISTINCT x.moment_id) FILTER (WHERE a.chosen IS NOT NULL AND a.why && '{birthday,day,celebration}'), count(DISTINCT x.moment_id) FILTER (WHERE a.value >= 7.5),
+          count(DISTINCT x.moment_id) FILTER (WHERE a.chosen IS NOT NULL AND a.why && '{family,friends,together}'), count(DISTINCT a.asset_id) FILTER (WHERE a.chosen IS NOT NULL OR a.value IS NULL), t.keys
+        FROM almanac.trip t LEFT JOIN almanac.trip_asset a ON a.trip_id = t.id LEFT JOIN almanac.moment_asset x ON x.asset_id = a.asset_id WHERE t.id=%s GROUP BY t.id""", (trip,)).fetchone()
+    return dict(zip(("days", "big", "feasts", "standout", "people", "chosen", "wish"), row))
+
+
+def rank(s: dict) -> float:
+    """One number for how special. A big day or a celebration counts far more than another ordinary day."""
+    return s["days"] ** 0.5 + 2 * s["big"] + 2 * s["feasts"] + min(6, s["standout"] ** 0.5) + min(3, s["people"] ** 0.5 / 2)
+
+
+def keys(s: dict, settings) -> tuple[int, int, bool]:
+    """(key pictures for the whole trip, how many it would be without a person's wish, whether the dearest writers work on this trip)"""
+    auto = max(1, min(IN_ALL, round(rank(s) * settings.keys), s["chosen"] // 4)) if s["chosen"] else 0
+    return auto if s["wish"] is None else s["wish"], auto, bool(s["wish"]) or rank(s) >= settings.special
+
+
+def wish(conn, trip: str, n: int | None) -> None:
+    if n is not None and (type(n) is not int or not 0 <= n <= 60):
+        raise ValueError("a number from 0 to 60")
+    conn.execute("UPDATE almanac.trip SET keys=%s WHERE id=%s AND parent IS NULL", (n, trip))
 
 
 def key_pictures(choices, most: int) -> list:
@@ -174,7 +201,20 @@ class Composer:
             most = PER_DAY if kind == "day" else min(MOST, max(FEWEST, len({x[2] for x in mine}) // 3))
             for a in key_pictures(mine, most):
                 picked.setdefault(a, next(x[2] for x in mine if x[0] == a))
-        for a, cid in picked.items():
+        # Every one is written by the dearest model, so there is a limit for the whole trip. What is written already stays.
+        had = {a for a, in c.execute("SELECT c.photos[1] FROM almanac.caption c WHERE c.trip_id=%s AND c.kind='photo' AND EXISTS (SELECT 1 FROM almanac.caption_text t WHERE t.caption_id = c.id)", (root,))}
+        all_ = {a: next(x[1:] for x in choices if x[0] == a) for a in picked}
+        s = special(c, root)
+        n = keys(s, self.settings)[0]
+        best = key_pictures([(a, *x) for a, x in all_.items()], n)
+        if s["wish"] and len(best) < n:  # a person wants more than the parts would have
+            best = key_pictures(choices, n)
+            picked = {a: next(x[2] for x in choices if x[0] == a) for a in best} | picked
+        final = {*(a for a in picked if a in had and s["wish"] is None), *best}
+        for a in picked:
+            if a not in final:
+                continue
+            cid = picked[a]
             base = by_cid[cid]
             pid = self._id(root, "photo", [str(a)])
             card = self._photo_card(base["card"], a, on, texts, shots, who, level)
@@ -473,12 +513,12 @@ class Composer:
         return sent
 
     def missing(self, root: str, voice: str, prompt: str, sample: dict[str, int] | None = None) -> list[tuple[str, str, str]]:
-        """(kind, caption, model) still to be written in this voice, with these very words."""
-        out = []
+        """(kind, caption, model) still to be written in this voice, with these very words. The dear writers are for special trips only."""
+        out, big = [], keys(special(self.conn, root), self.settings)[2]
         for kind in ("occasion", "photo", "album"):
             if not self.settings.writers.get(kind):
                 continue
-            model = self.settings.writers[kind][0]
+            model = self.settings.writers[kind if big else "occasion"][0] if self.settings.writers.get("occasion") else self.settings.writers[kind][0]
             ids = [r[0] for r in self.conn.execute("SELECT id FROM almanac.caption WHERE trip_id=%s AND kind=%s ORDER BY position, id", (root, kind))]
             if sample is not None:
                 ids = _even(ids, sample.get(kind, 0)) if sample.get(kind) else []

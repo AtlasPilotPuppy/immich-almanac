@@ -25,6 +25,9 @@ Implemented in `contracts/migrations`:
 | `0023_picks` | what of a trip goes into its album, what is worth a print, and why |
 | `0024_photo_score` | what the critics think of each trip photo, with whose yes; how a library looked at the last build; one word per person and photo |
 | `0025_score_stopped` | who took back the yes for a photo that was not sent yet |
+| `0026_instance` | defaults for everybody, set by an admin on the page; tokens the provider still knew |
+| `0027_batches` | since when new photos wait for enough others |
+| `0028_keys` | how many key pictures a person wants for a trip |
 | `0017_stacks_first` | the frame that stands for a picture taken several times; the photos on each contact sheet, also with each answer |
 | `0018_graph` | a person's knowledge graph: `node`, `edge`, and `graph_moment` with the stamp of what each occasion's links were made from |
 | `0019_photo_mark` | what a person said about one photo: kind, sharpness, subject, light, whether to keep it, and which frame stands for a picture |

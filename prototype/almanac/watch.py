@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import time
 
-from almanac import profile
+from almanac import instance, profile
 from almanac.pipeline import Pipeline
 from almanac.quality import score
 
@@ -13,8 +13,8 @@ LOOK = 60  # seconds between looks at what waits for the worker, and at new scor
 
 
 def people(pipe) -> list:
-    """Those who have been through the setup page: nobody's library is worked on unasked."""
-    return [u for u in pipe.db.user_names() if profile.load(pipe.conn, u).done]
+    """Those who have been through the setup page, or everybody if an admin said so. Otherwise nobody's library is worked on unasked."""
+    return [u for u in pipe.db.user_names() if pipe.settings.everybody or profile.load(pipe.conn, u).done]
 
 
 def build(pipe, report=print) -> int:
@@ -29,6 +29,8 @@ def build(pipe, report=print) -> int:
             state.pop(u)
     for g in due.values():
         report(g.source, len(g.members), pipe.build(g, 0))
+    if new := score.gather(pipe, people(pipe)):
+        report("photos to score:", new)
     for u, now in state.items():
         pipe.withdraw_unlisted(u)
         pipe.conn.execute("INSERT INTO almanac.watched (user_id, state) VALUES (%s,%s) ON CONFLICT (user_id) DO UPDATE SET state=excluded.state, at=now()", (u, now))
@@ -42,12 +44,13 @@ def look(pipe) -> None:
         score.use(pipe, u)
 
 
-def run(settings, db, conn, every: int = 900, once: bool = False) -> None:
+def run(settings, db, conn, every: int | None = None, once: bool = False) -> None:
+    """every: seconds between two looks for changes; None: as an admin chose on the page, 12 hours if nobody did."""
     while True:
         pipe, began = Pipeline(settings, db, conn), time.monotonic()  # a new one each time: it remembers libraries
         build(pipe)
         look(pipe)
-        while not once and time.monotonic() - began < every:
+        while not once and time.monotonic() - began < (every or instance.over(settings, conn).every_hours * 3600):
             time.sleep(LOOK)
             look(pipe)
         if once:

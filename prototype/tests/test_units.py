@@ -98,3 +98,9 @@ def test_a_drive_is_named_from_where_it_set_out_but_a_flight_from_where_the_plan
     title = lambda start, seen=(): describe.title(describe.facts(stops, seen, start=start))
     assert title(None) == "Middle to Far" and title("Home") == "Home to Far" and title("Far") == "Middle to Far"
     assert title("Home", [{next(iter(describe.FLYING))}]) == "Flying from Middle to Far"
+
+
+def test_reused_and_kept_tokens_have_their_own_price():
+    m = ModelSpec("m", 1, 5, 0, usd_per_mtok_cached=0.05, usd_per_mtok_write=1.25)
+    assert m.cost(1000, 100) == pytest.approx(0.0015) and m.cost(1000, 100, cached=600, written=300) == pytest.approx((100 + 600 * 0.05 + 300 * 1.25 + 500) / 1e6)
+    assert ModelSpec("m", 1, 5, 0).cost(1000, 100, 600, 300) == pytest.approx(0.0015)

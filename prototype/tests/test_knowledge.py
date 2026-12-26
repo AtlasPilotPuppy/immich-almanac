@@ -31,8 +31,8 @@ def test_dishes_are_cleaned_and_the_best_known_come_first():
 
 def test_models_get_words_to_choose_from_only_as_far_as_places_may_be_told():
     context = {"photos": 5, "taken": "Taken: x", "towns": ["Town, India"], "tags": "", "places": [], "spot": None, "region": {"food": ["dosa"], "customs": ["havan"]}}
-    assert "Food: dosa. Customs: havan." in detect.request(context, b"", {}, "kind").prompt
-    assert "dosa" not in detect.request(context, b"", {}, "off").prompt
+    assert "Food: dosa. Customs: havan." in detect.request(context, b"", {}, "kind").about
+    assert "dosa" not in detect.request(context, b"", {}, "off").about
 
 
 def test_what_only_one_model_saw_is_no_agreement():

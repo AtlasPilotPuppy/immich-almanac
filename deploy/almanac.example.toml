@@ -14,9 +14,11 @@ voice = "travel"             # who writes captions: travel, photographer, storyt
 look_first = true            # a person looks at every contact sheet before it is sent
 share_partners = true        # partners who share both ways are one library
 share_albums = true          # photos in an album that everyone in the group is in count too
-default_route = "thorough"   # users can pick another
+default_route = "terra"   # users can pick another
 judge = "luna"                # checks every text against the facts, and weighs occasions. Leave out: nobody does
 critics = ["glm-flash", "hy4-flash"]   # draft the scores on the page "Photo quality", for a person to correct
+scorers = ["hy4-flash", "glm-flash"]   # score trip photos: the first is always asked, the next only where it is close to the line of the album
+special = 6                  # the writers of key pictures and album texts below are for trips this special (about 2 for a quiet weekend, 30 for a great journey); the others get the writer of occasions
 
 [path_map]
 "/usr/src/app/upload" = "/immich"
@@ -33,6 +35,7 @@ url = "https://api.openai.com/v1/chat/completions"
 key_env = "OPENAI_API_KEY"
 max_tokens_field = "max_completion_tokens"
 decisions_url = "https://api.openai.com/v1/decisions"
+marks_cache = true
 
 # Prices are USD per million tokens, checked 2026-12-25. typical_tokens: in and out for one contact sheet.
 [models.glm-flash]
@@ -57,6 +60,8 @@ extra = { reasoning_effort = "none" }
 provider = "openai"
 id = "gpt-6-luna"
 usd_per_mtok_in = 0.10
+usd_per_mtok_cached = 0.01
+usd_per_mtok_write = 0.125
 usd_per_mtok_out = 0.5
 tokens_per_image = 2500
 typical_tokens = [6500, 135]
@@ -77,15 +82,21 @@ extra = { reasoning_effort = "low" }
 [models.terra]
 provider = "openai"
 id = "gpt-6.1-terra"
-usd_per_mtok_in = 1.0
-usd_per_mtok_out = 5.0
+usd_per_mtok_in = 0.5             # "flex": half the price, and it may take a little longer. Without it: 1.0, 0.05, 1.25, 5.0
+usd_per_mtok_cached = 0.025
+usd_per_mtok_write = 0.625
+usd_per_mtok_out = 2.5
 tokens_per_image = 1500
-extra = { reasoning_effort = "low" }
+typical_tokens = [2000, 90]       # what is new in a set; the rest of the question is known already
+extra = { reasoning_effort = "low", service_tier = "flex" }
+
 
 [models.sol]
 provider = "openai"
 id = "gpt-6.2-sol"
 usd_per_mtok_in = 2.0
+usd_per_mtok_cached = 0.1
+usd_per_mtok_write = 2.5
 usd_per_mtok_out = 10.0
 tokens_per_image = 1500
 extra = { reasoning_effort = "low" }
@@ -95,6 +106,10 @@ occasion = ["terra"]
 photo = ["sol", "terra"]
 album = ["sol"]
 
+[routes.terra]
+models = ["terra", "hy4-flash"]
+how = "cascade"
+about = "One larger model, and a small one where it was unsure. Half the price of three small ones."
 [routes.thorough]
 models = ["glm-flash", "luna", "hy4-flash"]
 how = "vote"

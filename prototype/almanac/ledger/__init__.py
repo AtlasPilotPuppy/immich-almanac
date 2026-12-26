@@ -87,13 +87,13 @@ class Ledger:
                 (cache_key, tier, model, owner_ids, estimate)).fetchone()[0]
 
     def settle(self, call_id: int, status: str, cost: float | None = None, response: dict | None = None,
-               input_tokens: int | None = None, output_tokens: int | None = None) -> None:
+               input_tokens: int | None = None, output_tokens: int | None = None, cached: int = 0) -> None:
         """cost=None keeps the reservation: use it when we cannot know whether we were billed."""
         self.conn.execute(
             "UPDATE almanac.model_call SET status=%s, cost_usd=COALESCE(%s, cost_usd), response=%s, "
-            "input_tokens=%s, output_tokens=%s WHERE id=%s",
+            "input_tokens=%s, output_tokens=%s, cached_tokens=%s WHERE id=%s",
             (status, cost, None if response is None else Jsonb(response), input_tokens,
-             output_tokens, call_id))
+             output_tokens, cached, call_id))
 
     def cached(self, cache_key: str) -> dict | None:
         row = self.conn.execute(

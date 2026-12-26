@@ -14,12 +14,9 @@ ASK = ("What are the people doing, or what is being visited, in these photos tak
 
 
 def request(context: dict, sheet: bytes, own: dict, level: str, tiles: int | None = None) -> Request:
-    """Every dimension in one request, so the photos are paid for once."""
-    where = context["towns"] if level in ("name", "coordinates") else sorted({x.split(", ")[-1] for x in context["towns"]})
-    lines = ["A contact sheet of photos taken on one occasion.\n" + context["taken"]
-             + ("" if level == "off" else "\nPlace: " + ("; ".join(where) or "unknown"))
-             + "\nLocal image tagger, match strength: " + context["tags"] + places.text(context, level) + (region.day_text(context) if level != "off" else "")
-             + ("\nChoose a celebration or holiday only if the photos show it; a day in the calendar alone is no reason." if context.get("days") and level != "off" else "")]
+    """Every dimension in one request, so the photos are paid for once. What is the same for every set comes first: providers charge
+    little for a beginning they still know."""
+    lines = ["A contact sheet of photos taken on one occasion. Answer from the photos; what is known of the occasion follows at the end."]
     options = {f"{g}/{k}": f"{v['name']}: {d}" for g, v in taxonomy.activities(own).items() for k, d in v["activities"].items()}
     props: dict = {}
 
@@ -31,18 +28,22 @@ def request(context: dict, sheet: bytes, own: dict, level: str, tiles: int | Non
     ask("activity", ASK, options, True)
     for f, v in taxonomy.facets(own, for_provider=True).items():
         ask(f, v["ask"], {k: d.split(" | ")[-1] for k, d in v["options"].items()}, v.get("max") != 1)
+    lines.append("seen: In one sentence of at most 25 words, what is literally visible across the tiles? No guesses, names or mood.")
+    lines.append("best: Which tiles would you put in an album? At most three, best first. Tile 1 is top left, counting along each row.")
+    props["seen"] = {"type": "string"}
+    props["best"] = {"type": "array", "items": {"type": "integer", "enum": list(range(1, TILES + 1))}}
+    schema = {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
+
+    where = context["towns"] if level in ("name", "coordinates") else sorted({x.split(", ")[-1] for x in context["towns"]})
+    about = ["THE OCCASION\n" + context["taken"] + ("" if level == "off" else "\nPlace: " + ("; ".join(where) or "unknown"))
+             + "\nLocal image tagger, match strength: " + context["tags"] + places.text(context, level) + (region.day_text(context) if level != "off" else "")
+             + ("\nChoose a celebration or holiday only if the photos show it; a day in the calendar alone is no reason." if context.get("days") and level != "off" else "")]
     known = context.get("region") if level != "off" else None
     if known and (known["food"] or known["customs"]):  # as words to choose from, not as something to find
-        lines.append("Common in this country. Use such a word in `seen` only if the thing itself is plainly visible; most photos show none of them. "
+        about.append("Common in this country. Use such a word in `seen` only if the thing itself is plainly visible; most photos show none of them. "
                      + " ".join(f"{k.capitalize()}: {', '.join(known[k])}." for k in ("food", "customs") if known[k]))
-    # Last, so that it changes nothing about the labels: what later writers build on, and which pictures stand out.
-    tiles = tiles or min(context["photos"], TILES) if "photos" in context else TILES
-    lines.append("seen: In one sentence of at most 25 words, what is literally visible across the tiles? No guesses, names or mood.")
-    lines.append(f"best: Which tiles would you put in an album? At most three, best first. Tile 1 is top left, counting along each row; there are {tiles}.")
-    props["seen"] = {"type": "string"}
-    props["best"] = {"type": "array", "items": {"type": "integer", "enum": list(range(1, tiles + 1))}}
-    schema = {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
-    return Request("detect", "\n".join(lines), schema, (sheet,), max_tokens=3000)
+    about.append(f"The sheet has {tiles or min(context.get('photos', TILES), TILES)} tiles.")
+    return Request("detect", "\n".join(lines), schema, (sheet,), max_tokens=3000, about="\n".join(about))
 
 
 def seen(answers: dict[str, dict]) -> list[str]:

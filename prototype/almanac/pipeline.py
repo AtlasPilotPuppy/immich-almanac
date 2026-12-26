@@ -14,7 +14,7 @@ import numpy as np
 import psycopg
 from psycopg.types.json import Jsonb
 
-from almanac import choose, compose, detect, graph, groups, health, household, places, profile, region, taxonomy
+from almanac import choose, compose, detect, graph, groups, health, household, instance, places, profile, region, taxonomy
 from almanac.config import Settings, cloud_allowed
 from almanac.jobs import Queue
 from almanac.context import seconds
@@ -60,7 +60,7 @@ def _render(job):
 
 class Pipeline:
     def __init__(self, settings: Settings, db: ImmichDB, conn: psycopg.Connection, index=None):
-        self.settings, self.db, self.conn = settings, db, conn
+        self.settings, self.db, self.conn = instance.over(settings, conn), db, conn
         self.sheets = settings.data_dir / "sheets"
         self.sheets.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.tagger = Tagger(settings.ml_url, settings.data_dir / "text-vectors")
@@ -555,9 +555,6 @@ class Pipeline:
         for o in group.contributors if not group.pool and not alone else ():
             if said := graph.update(self, o):  # only for people who asked for it
                 report("  graph:", said["written"])
-        for o in group.contributors if not group.pool else ():
-            if n_new := score.update(self, o):  # only for people who asked for it
-                report("  photos to score:", n_new)
         route = self.route(group.members[0])
         if not group.pool and not sets and route:
             left = self.settings.budget_usd - Ledger(self.conn).spent()
@@ -831,7 +828,9 @@ class Pipeline:
         dates = describe.when((first - EPOCH).days, (last - EPOCH).days)
         wrote = compose.shown(self, tid, [*members, viewer] if guest else members, profiles, self.knows(viewer) if guest else None) if source != "album" else None
         chosen, prints = self.conn.execute("SELECT count(*) FILTER (WHERE chosen IS NOT NULL OR value IS NULL), count(*) FILTER (WHERE chosen='print') FROM almanac.trip_asset WHERE trip_id=%s", (tid,)).fetchone()
-        return {"chosen": chosen, "prints": prints, "written": wrote is not None, "flags": wrote["flags"] if wrote and title is None else [], "id": tid, "kind": kind, "parent": parent, "maybe": saved["maybe"], "titled": saved.get("titled", []), "first": str(first), "last": str(last), "members": [str(m) for m in members], "source": source, "status": status, "dates": dates, "weight": saved.get("weight"),
+        k = compose.special(self.conn, tid) if parent is None and source != "album" and not guest else None
+        n, auto, top = compose.keys(k, self.settings) if k else (0, 0, False)
+        return {"keys": {"n": n, "auto": auto, "wish": k["wish"], "top": top, **{x: k[x] for x in ("days", "big", "feasts", "standout")}} if k else None, "chosen": chosen, "prints": prints, "written": wrote is not None, "flags": wrote["flags"] if wrote and title is None else [], "id": tid, "kind": kind, "parent": parent, "maybe": saved["maybe"], "titled": saved.get("titled", []), "first": str(first), "last": str(last), "members": [str(m) for m in members], "source": source, "status": status, "dates": dates, "weight": saved.get("weight"),
                 "title": title or f"{wrote['title'] if wrote else describe.title(f)}, {dates}", "typed": title is not None,
                 "description": text if text is not None else wrote["description"] if wrote else (describe.description(f, own) + (ASK if source == "album" else "")).strip(),
                 "ideas": describe.ideas(f), "looked_at": len(seen),

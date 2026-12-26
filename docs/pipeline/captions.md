@@ -11,7 +11,7 @@ what is visible. Only after that do larger models write, from facts and labels t
 | Layer | Makes | By | Sends |
 |---|---|---|---|
 | 0 Facts | a context card per occasion | this server | nothing |
-| 1 Labels | activity, scene, subject, light; `seen`: one literal sentence; `best`: up to three tiles | three small models, two must agree | contact sheet |
+| 1 Labels | activity, scene, subject, light; `seen`: one literal sentence; `best`: up to three tiles | mid model (GPT-6.1 Terra), and a small one where it was unsure | contact sheet |
 | 2 Occasion | one or two sentences on what was going on | mid model (GPT-6.1 Terra) | contact sheet, card, labels |
 | 3 Key image | a caption for a picture worth showing alone | top model (GPT-6.2 Sol) | that picture at 512 px, card, occasion caption |
 | 4 Album | title, text, one line per chapter | top model (GPT-6.2 Sol) | text only: outline, occasion captions, label counts |
@@ -127,22 +127,12 @@ Captions stay in Almanac and in album descriptions a person approved. Writing th
 ## Which pictures get one
 
 Key images only: the `best` votes, then variety over the chapter's occasions and days. Three to six per chapter,
-one to three per big day. The others keep the caption of their occasion, for search.
+one to three per big day, and in all as many as the trip is special; a person can change the number on the Trips page. The others keep the caption of their occasion, for search.
 
 ## Cost
 
-List prices of 2026-12-25 per million tokens in / out: Terra $1 / $5, Sol $2 / $10. A contact sheet measured 860 tokens on both.
-Terra costs half with Flex. Sol's half price needs the Batch API, which stores files for a while, so it is not used.
-
-| Unit | Tokens in / out (assumed) | USD each |
-|---|---|---|
-| Labels, three models, one sheet | measured | 0.002 |
-| Occasion, Terra | 2,400 / 300 | 0.004, Flex 0.002 |
-| Key image, Sol | 2,000 / 250 | 0.0065 |
-| Album, Sol | 4,000 / 600 | 0.014 |
-
-Measured on the first journey (74 sets, 68 occasions, 30 key images, 10 albums): labels 0.0021 a set, occasion 0.0018, key image 0.0023, album 0.0036.
-In the travel voice, which is longer: occasion 0.0025, key image 0.003, album 0.006; one journey about $0.33.
+Prices, what is sent and how it is kept low: [costs](../costs.md). Sol writes only for special trips, and the more special, the more key pictures.
+Terra writes everything else, and gives the labels.
 
 ## Pilot before the whole library
 

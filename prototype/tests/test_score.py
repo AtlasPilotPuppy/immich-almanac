@@ -6,7 +6,6 @@ from uuid import UUID
 import pytest
 from test_frames import burst
 from test_pipeline import world  # noqa: F401
-from test_quality import said_by
 
 from almanac import choose, profile, tags, watch, worker
 from almanac.jobs import Queue
@@ -16,13 +15,19 @@ from almanac.web import Site
 
 
 class Critic:
-    def __init__(self, meanwhile=lambda: None):
-        self.asked, self.meanwhile = [], meanwhile
+    def __init__(self, meanwhile=lambda: None, says=6, feeling=3):
+        self.asked, self.meanwhile, self.says, self.feeling = [], meanwhile, says, feeling
 
     def complete(self, model, request):
-        self.asked.append((model.id, request.prompt, request.images[0]))
+        self.asked.append((model.id, request.text + request.about, request.images[0]))
         self.meanwhile()
-        return Reply(json.dumps(said_by(7, [])), 1000, 10)
+        return Reply(json.dumps({"kind": "candid", "expresses": ["nothing"], "feeling": self.feeling, "score": self.says}), 1000, 10)
+
+
+@pytest.fixture(autouse=True)
+def all_worth_it(monkeypatch):
+    """The made-up photos here are poor ones; whether a photo is worth a look has its own test."""
+    monkeypatch.setitem(choose.RULES, "send", 0)
 
 
 def ready(world):  # noqa: F811
@@ -56,12 +61,12 @@ def test_a_trip_is_scored_once_after_a_yes_and_the_album_follows(world):  # noqa
     assert len(list(folder.glob("*.jpg"))) == seen["unscored"]
     asked = send(world, Critic()).asked
     assert len(asked) >= 2 and {m for m, *_ in asked} == {"x", "y"} and not list(folder.glob("*.jpg"))  # the copies are gone
-    assert world.conn.execute("SELECT count(*) FROM almanac.photo_score WHERE (draft->>'score')::real = 7").fetchone()[0] == seen["unscored"]
+    assert world.conn.execute("SELECT count(*) FROM almanac.photo_score WHERE (draft->>'score')::real = 6").fetchone()[0] == seen["unscored"]
     # Used once, for free; and nothing is asked twice.
     assert score.use(world.pipe, world.a) == 1 and score.use(world.pipe, world.a) == 0
     after = site.post("picks", {"trip": trip})
     assert not after["unscored"] and not after["scoring"] and any(x["chosen"] for x in after["photos"])
-    assert world.conn.execute("SELECT count(*) FROM almanac.trip_asset WHERE value >= 7").fetchone()[0] >= seen["unscored"]
+    assert world.conn.execute("SELECT count(*) FROM almanac.trip_asset WHERE value >= 6").fetchone()[0] >= seen["unscored"]
     world.pipe.build(world.group(), 0)
     assert not score.waiting(world.pipe, world.a, [trip]) and not send(world, Critic()).asked
 
@@ -114,6 +119,9 @@ def test_new_trip_photos_are_scored_by_themselves_only_for_who_wants_it(world, c
     site.post("profile", {"consent": True})  # an older page does not know it
     assert profile.load(conn, world.a).score
     world.pipe.build(world.group(), 0)
+    assert not score.gather(world.pipe, [world.a, world.b]) and conn.execute("SELECT count(*) FROM almanac.gathering").fetchone()[0] == 1  # too few to be worth a run
+    conn.execute("UPDATE almanac.gathering SET since = now() - interval '15 days'")
+    assert score.gather(world.pipe, [world.a, world.b]) and not conn.execute("SELECT count(*) FROM almanac.gathering").fetchone()[0]  # but nobody waits for ever
     owners = lambda: {o for o, in conn.execute("SELECT DISTINCT owner_id FROM almanac.photo_score")}
     assert owners() == {world.a}  # not those of the partner, who did not say so
     n = conn.execute("SELECT count(*) FROM almanac.photo_score").fetchone()[0]
@@ -123,7 +131,7 @@ def test_new_trip_photos_are_scored_by_themselves_only_for_who_wants_it(world, c
     # Never more than the budget allows.
     conn.execute("DELETE FROM almanac.photo_score")
     site.post("profile", {"consent": True, "score": {"to": ["p"], "what": ask.WHAT}})
-    world.pipe.settings = replace(world.settings, budget_usd=2.5 * score.usd(world.settings))
+    world.pipe.settings = replace(world.settings, budget_usd=2.6 * score.usd(world.settings))
     assert score.update(world.pipe, world.a) == 2
 
 
@@ -232,3 +240,86 @@ def test_a_stop_is_the_owners_once_they_say_so_and_covers_the_whole_shot(world):
     conn.execute("DELETE FROM almanac.photo_score WHERE asset_id=%s", (raw,))
     assert score.lay_out(world.pipe, world.a, photo, ["p"], ask.WHAT) == 1  # the owner says yes again: for the shot
     assert not conn.execute("SELECT 1 FROM almanac.photo_score WHERE stopped_by IS NOT NULL AND asset_id=%s", (first,)).fetchone()
+
+
+def test_one_frame_of_each_view_goes_and_only_what_is_worth_it(world, monkeypatch):  # noqa: F811
+    site, trip, _ = ready(world)
+    conn, pipe = world.conn, world.pipe
+    wait = lambda: [a for a, _ in score.waiting(pipe, world.a, [trip])]
+    first = wait()
+    lib = pipe.library(world.a)
+    of = dict(conn.execute("SELECT asset_id, moment_id FROM almanac.moment_asset").fetchall())
+    one, two = next((a, b) for a in first for b in first if a != b and of[a] == of[b] and {str(a), str(b)} <= set(lib.rows["id"]))
+    at = {a: i for i, a in enumerate(lib.rows["id"])}
+    lib.vecs[at[str(two)]] = lib.vecs[at[str(one)]]
+    conn.execute("UPDATE almanac.trip_asset SET value=5.5 WHERE asset_id=%s", (one,))
+    conn.execute("UPDATE almanac.trip_asset SET value=5.9 WHERE asset_id=%s", (two,))
+    assert two in wait() and one not in wait()  # the better of the two
+    low = next(a for a in first if a not in (one, two))
+    conn.execute("UPDATE almanac.trip_asset SET value=4.9 WHERE asset_id=%s", (low,))
+    assert low in wait()
+    monkeypatch.setitem(choose.RULES, "send", 5)
+    assert low not in wait()
+    monkeypatch.setitem(choose.RULES, "send", 0)
+    site.post("score", {"trip": trip, "to": ["p"], "what": ask.WHAT})
+    assert one not in wait()  # its twin went, or was stopped: it does not take its place
+    send(world, Critic(says=5))
+    known = choose.look(pipe, tuple(sorted((world.a, world.b))), "partners", [str(one), str(two)])
+    assert known[str(one)].by == "models" and known[str(one)].quality < known[str(two)].quality
+
+
+def test_a_second_model_is_asked_only_where_it_could_change_something(world):  # noqa: F811
+    site, trip, _ = ready(world)
+    for says, feeling, both in ((3, 1, False), (9, 3, False), (6, 1, True), (3, 7, True)):
+        world.conn.execute("DELETE FROM almanac.photo_score")
+        world.conn.execute("DELETE FROM almanac.model_call")
+        world.conn.execute("DELETE FROM almanac.job")
+        site.post("score", {"trip": trip, "to": ["p"], "what": ask.WHAT})
+        world.conn.execute("UPDATE almanac.photo_score SET ask = ask || '{\"why\": []}'")
+        assert {m for m, *_ in send(world, Critic(says=says, feeling=feeling)).asked} == ({"x", "y"} if both else {"x"}), (says, feeling)
+
+
+def test_an_admin_switches_it_on_for_everybody_and_a_person_can_say_no(world):  # noqa: F811
+    site, trip, _ = ready(world)
+    conn = world.conn
+    conn.execute("DELETE FROM almanac.user_setting")
+    yes = {"cloud": True, "everybody": True, "every_hours": 6, "score": {"to": ["p"], "what": ask.WHAT}}
+    for bad in ({**yes, "every_hours": 0.1}, {**yes, "cloud": None}, {**yes, "score": {"to": ["q"], "what": ask.WHAT}}, {**yes, "score": {"to": ["p"], "what": "less"}}):
+        with pytest.raises(ValueError):
+            site.post("everyone", bad)
+    assert not score.update(world.pipe, world.a) and not watch.people(world.pipe)
+    assert site.post("everyone", yes)["everyone"]["every_hours"] == 6
+    assert {world.a, world.b} <= set(watch.people(world.pipe)) and world.pipe.cloud_allowed(world.b)
+    assert score.update(world.pipe, world.a) and send(world, Critic()).asked  # the worker looks it up by itself
+    profile.save(conn, world.b, profile.Profile(consent=False))
+    assert not score.update(world.pipe, world.b)
+    profile.save(conn, world.b, profile.Profile(score=False))
+    assert not score.update(world.pipe, world.b)
+    profile.save(conn, world.b, profile.Profile())
+    assert score.update(world.pipe, world.b)
+    assert site.post("everyone", {**yes, "score": None}) and not send(world, Critic()).asked  # switched off before they went
+
+
+def test_costs_count_what_is_sent_and_not_the_whole_library(world):  # noqa: F811
+    site, trip, _ = ready(world)
+    site.post("everyone", {"cloud": True, "everybody": True, "every_hours": 12, "score": None})
+    said = site.post("costs", {})
+    row = next(r for r in said["rows"] if r["step"] == "Score")
+    assert 0 < row["n"] < said["images"] and row["per_million_images"] < row["per_million_sent"] and row["done"] == 0
+    assert said["rows"][0]["each"] == 0 and abs(said["usd"] - sum(r["n"] * r["each"] for r in said["rows"])) < 1e-9
+
+
+def test_a_run_waits_for_enough_photos_of_all_people(world):  # noqa: F811
+    site, _, _ = ready(world)
+    yes = {"cloud": True, "everybody": True, "every_hours": 12, "least": None, "longest": 14, "score": {"to": ["p"], "what": ask.WHAT}}
+    for bad in ({**yes, "least": 3}, {**yes, "least": True}, {**yes, "longest": 0}):
+        with pytest.raises(ValueError):
+            site.post("everyone", bad)
+    site.post("everyone", yes)
+    pipe, them = world.pipe, [world.a, world.b]
+    n = [len(score.waiting(pipe, o, owners={o})) for o in them]
+    assert score.least(pipe.settings) == 25 and all(n)
+    pipe.settings = replace(pipe.settings, least=sum(n) + 1)
+    assert not score.gather(pipe, them)
+    pipe.settings = replace(pipe.settings, least=sum(n))  # neither has so many alone
+    assert score.gather(pipe, them) == sum(n)

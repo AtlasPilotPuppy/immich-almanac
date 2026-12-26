@@ -172,20 +172,20 @@ def _about(pipe, ids: list) -> dict[UUID, tuple[UUID, dict]]:
     return {a: (o, c) for a, o, c in pipe.conn.execute("SELECT a.asset_id, m.owner_id, m.context FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.asset_id = ANY(%s)", (ids,))}
 
 
-def about(context: dict, level: str) -> str:
+def about(context: dict, level: str, tagger: bool = True) -> str:
     """The occasion in words for a critic, as far as its owner lets models know the place."""
     if "taken" not in context:
         return ""
     towns = context["towns"] if level in ("name", "coordinates") else sorted({t.split(", ")[-1] for t in context["towns"]})
     return ("One photo of an occasion. " + context["taken"] + ("" if level == "off" or not towns else "\nPlace: " + "; ".join(towns))
-            + "\nLocal image tagger, match strength: " + _tags(context["tags"]) + places.text(context, level) + (region.day_text(context) if level != "off" else ""))
+            + ("\nLocal image tagger, match strength: " + _tags(context["tags"]) if tagger else "") + places.text(context, level) + (region.day_text(context) if level != "off" else ""))
 
 
-def _now(conn, settings, photo: UUID, owners: list[UUID]) -> str:
+def _now(conn, settings, photo: UUID, owners: list[UUID], tagger: bool = True) -> str:
     """The occasion of a photo as it stands at this moment, told by the strictest place setting of everybody whose photo or occasion it is."""
     rows = conn.execute("SELECT m.owner_id, m.context FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.asset_id=%s ORDER BY m.id", (photo,)).fetchall()
     level = min((profile.load(conn, o).places or settings.places_level for o in {*owners, *(r[0] for r in rows)}), key=places.LEVELS.index)
-    return about(rows[0][1], level) if rows else ""
+    return about(rows[0][1], level, tagger) if rows else ""
 
 
 def who(conn, pipe, user: UUID, photo: UUID, owners: list[UUID]) -> list[str]:

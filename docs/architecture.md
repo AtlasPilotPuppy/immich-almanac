@@ -87,10 +87,11 @@ responsive.
 
 `python -m almanac watch` keeps everything up to date, `python -m almanac work` holds the keys. Together they are the whole pipeline:
 
-1. **Look** (every 15 minutes): did photos, faces, names or shares in Immich change for anybody who is set up? If not, nothing runs.
+1. **Look** (every 6, 12 or 24 hours, chosen on the page): did photos, faces, names or shares in Immich change for anybody who is set up, or for
+   everybody if an admin said so? If not, nothing runs.
 2. **Build** what changed, free: moments, stacks, trips, days, and the knowledge graph for whoever ticked it.
-3. **Score** new trip photos of people who said so in "About you" (off at first). Each photo is asked about once, so a round costs only what is
-   new, and never more than the budget. For a trip that is there already: a button on the Trips page, with the number and the price.
+3. **Score** new trip photos, one of each view, of people who said so in "About you", or of all who did not say no if an admin switched it on. It waits
+   until enough have come together. Each photo is asked about once, so a round costs only what is new, and never more than the budget: [costs](costs.md). For a trip that is there already: a button on the Trips page, with the number and the price.
 4. **Choose** albums and prints again once scores are in. A person's own choices stand.
 5. **Propose.** An album is made only after a person's yes.
 

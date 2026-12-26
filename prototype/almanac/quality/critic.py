@@ -18,10 +18,14 @@ Do not praise. What the people mean to the family you cannot know; judge what th
 You see a small copy. Trust the MEASURED lines about sharpness, grain and exposure more than your eyes."""
 
 
-def picture(path) -> bytes:
+SMALL = 512      # for the short question
+SHORT = """You judge photographs like an experienced photo editor choosing for a family's album. Judge against all photographs, not snapshots only. Be strict: most family photos are 4, 5 or 6, 7 is rare, 8 is one in a hundred. One serious flaw holds a photo at 4 or 5."""
+
+
+def picture(path, side: int = SIDE) -> bytes:
     """What is sent: small, and without anything the camera wrote into the file."""
     image = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
-    image.thumbnail((SIDE, SIDE), Image.Resampling.LANCZOS)
+    image.thumbnail((side, side), Image.Resampling.LANCZOS)
     clean, out = Image.new("RGB", image.size), io.BytesIO()
     clean.paste(image)
     clean.save(out, "JPEG", quality=88)
@@ -56,6 +60,27 @@ def request(image: bytes, measured: dict[str, list[str]], technical: float | Non
               "why: at most 25 words, first what holds the photo back, then what lifts it.",
               "\nMEASURED on the full picture:", *(known or ["nothing"])]
     return Request("critic", "\n".join(lines), {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}, (image,), max_tokens=3000)
+
+
+def short(image: bytes, measured: dict[str, list[str]], technical: float | None, about: str = "") -> Request:
+    """Only what an album is chosen by: how good, what it means, and what kind. A fifth of the price of the long question. No names are sent.
+    What is the same for every photo comes first."""
+    f = quality.FEELING
+    fixed = [SHORT, "score, the photo as a whole; moment and story weigh more than craft: " + " ".join(f"{n} = {x}." for n, x in quality.SCALE.items()),
+             f"feeling, a separate question, not about quality: {f['ask']} A dark or blurred photo may have an 8, a flawless one a 2. " + " ".join(f"{n} = {x}." for n, x in f["scale"].items()),
+             "expresses: the one or two that plainly show: " + ", ".join(f["options"]), "kind: " + "; ".join(f"{k} = {v['name']}" for k, v in quality.KINDS.items())]
+    known = ". ".join(x for v in measured.values() for x in v) or "nothing"
+    ten = {"type": "integer", "enum": list(range(11))}
+    props = {"kind": {"type": "string", "enum": list(quality.KINDS)}, "expresses": {"type": "array", "items": {"type": "string", "enum": list(f["options"])}}, "feeling": ten, "score": ten}
+    return Request("score", "\n".join(fixed), {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}, (image,), max_tokens=1500,
+                   about=(f"Known: {about}\n" if about else "") + f"Measured: {known}" + ("" if technical is None else f"; craft {technical:.1f} of 10"))
+
+
+def both(drafts: list[dict], kind: str) -> dict:
+    """One score from the short answers of one or two models. kind: what the server took it for, unless they agree on something else."""
+    said, mean = {d["kind"] for d in drafts}, lambda k: round(sum(d[k] for d in drafts) / len(drafts), 1)
+    shows = [x for x in dict.fromkeys(drafts[0]["expresses"]) if x != "nothing" and all(x in d["expresses"] for d in drafts)] or drafts[0]["expresses"][:1]
+    return {"kind": said.pop() if len(said) == 1 else kind, "score": mean("score"), "feeling": mean("feeling"), "expresses": shows[:3]}
 
 
 def nameless(text: str, names: list[str]) -> str:
