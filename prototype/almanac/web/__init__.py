@@ -6,6 +6,7 @@ decisions to the almanac schema, and almanac.worker acts on them.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -461,7 +462,7 @@ TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=u
 RULES = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 
 
-def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str | None = None, web: Path | None = None) -> ThreadingHTTPServer:
+def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str | None = None, web: Path | None = None, proxy: bool = False) -> ThreadingHTTPServer:
     """token: a secret address that signs the first person in. Only for a page that listens on this machine alone.
 
     /api/... answers in JSON, /classic/ is the older page with the parts that have not moved yet, everything else are the built pages."""
@@ -484,9 +485,15 @@ def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str
             return got.value if got else None
 
         def place(self) -> str:
-            """The address somebody comes from. A proxy on this machine adds it at the end; what stands before could be made up."""
-            peer, told = self.client_address[0], self.headers.get("X-Forwarded-For")
-            return told.rsplit(",", 1)[-1].strip()[:60] if told and peer in ("127.0.0.1", "::1") else peer
+            """The address somebody comes from. Behind a proxy (`--behind-proxy`) it is what the proxy adds at the end; what stands before could be made up."""
+            where = self.client_address[0]
+            if proxy:
+                where = (self.headers.get("X-Forwarded-For") or where).rsplit(",", 1)[-1].strip()
+            try:
+                ip = ipaddress.ip_address(where)
+                return str(ipaddress.ip_network((ip, 64), strict=False)) if ip.version == 6 else str(ip)  # one household has a whole /64
+            except ValueError:
+                return "unknown"
 
         def safe(self) -> str:
             return "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" or (self.headers.get("Origin") or "").startswith("https:") else ""
@@ -579,7 +586,7 @@ def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str
                     said = json.loads(body)
                     return self.reply(200, "application/json", b"{}", Set_Cookie=self.session(access.sign_in(str(said["email"]), str(said["password"]), self.place())))
                 if path == "signin/away":
-                    url, mark = access.leave(self.headers["Origin"] + "/signin/back")
+                    url, mark = access.leave(self.headers["Origin"] + "/signin/back", self.place())
                     return self.reply(200, "application/json", json.dumps({"url": url}).encode(), Set_Cookie=f"{MARK}={mark}; Path=/signin; HttpOnly; SameSite=Lax; Max-Age=600{self.safe()}")
                 user = access.who(self.cookie())
                 if user is None:
@@ -606,9 +613,9 @@ def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str
     return ThreadingHTTPServer((host, port), Handler)
 
 
-def serve(people: People, host: str = "127.0.0.1", port: int = 8766, ready=print) -> None:
+def serve(people: People, host: str = "127.0.0.1", port: int = 8766, ready=print, proxy: bool = False) -> None:
     here = host in ("127.0.0.1", "::1", "localhost")
     token = (os.environ.get("ALMANAC_PAGE_SECRET") or secrets.token_urlsafe(16)) if here else None
-    page = server(people, host, port, token)
+    page = server(people, host, port, token, proxy=proxy)
     ready(f"http://{host}:{port}/{token + '/' if token else ''}", flush=True)
     page.serve_forever()

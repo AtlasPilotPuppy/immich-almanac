@@ -106,6 +106,12 @@ def test_guessing_passwords_is_slow_and_a_silent_immich_lets_nobody_in(world, do
         door.sign_in(str(world.a), "right")
     assert len(immich.asked) == n
     assert door.sign_in(str(world.a), "right", "elsewhere")  # a stranger's guesses lock out nobody but the stranger
+    monkeypatch.setattr(access, "EVERYWHERE", 8)
+    for i in range(8):  # but not from ever new places
+        with pytest.raises(NoAccess):
+            door.sign_in(str(world.a), "wrong", f"place {i}")
+    with pytest.raises(NoAccess, match="Too many"):
+        door.sign_in(str(world.a), "right", "one more")
     monkeypatch.setattr(access, "WAIT", 0)
     assert door.sign_in(str(world.a), "right")
     immich.down = True
@@ -157,3 +163,13 @@ def test_the_button_immich_shows_works_here_too(world, door, immich, ask):  # no
     status, page, cookie = ask(f"/signin/back?code={world.b}&state={immich.away['state']}", cookie=mark)
     assert b"url=/\"" in page and json.loads(ask("/api/home", cookie=cookie.split(";")[0])[1])["user"] == str(world.b)
     assert ask("/api/signin/away", {}, origin="http://elsewhere")[0] == 403
+
+
+def test_nobody_pushes_out_somebody_who_is_signing_in(world, door, immich):  # noqa: F811
+    _, mark = door.leave("http://here/signin/back", "home")
+    said = immich.away
+    for _ in range(300):
+        door.leave("http://here/signin/back", "a stranger")
+    assert len(door._away) == access.AWAY + 1
+    immich.away = said
+    assert door.who(door.back(mark, f"code={world.a}&state={said['state']}")) == world.a

@@ -13,7 +13,8 @@ server: it starts work, shows what it costs and how far it is. Of other people i
 - The session opened in Immich is closed again at once. Our own lasts 30 days without use; the database keeps only a hash of it.
 - Access is looked up at each request, so taking it away, or deleting the account in Immich, ends it at once.
 - Each person looks with their own eyes: photos they cannot open in Immich do not show here either.
-- Five wrong passwords for one login from one place mean five minutes of waiting there. What changes anything must come from the page itself (`Origin`).
+- Five wrong passwords for one login from one place mean five minutes of waiting there. Fifty from everywhere together do the same for that
+  login. Behind a proxy say so with `--behind-proxy`, or everybody counts as one place. What changes anything must come from the page itself (`Origin`).
 
 ## A run
 

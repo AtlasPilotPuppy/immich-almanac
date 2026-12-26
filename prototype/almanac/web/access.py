@@ -13,6 +13,7 @@ from uuid import UUID
 
 import httpx
 
+EVERYWHERE, CEILING, AWAY = 50, 400, 8  # wrong passwords for one login from all places, and for all logins; sign-ins at the provider from one place
 DAYS, TRIES, ALL_TRIES, WAIT, ASKING = 30, 5, 20, 300, 4  # a session; wrong passwords from one place for one login and in all, within so many seconds; questions to Immich at once
 
 
@@ -25,7 +26,7 @@ class Access:
         """db and conn belong to this object alone, so that nobody waits at the door for a long question of somebody else."""
         self.db, self.conn, self.first, self.lock = db, conn, first, threading.Lock()
         self.url, self.transport, self._wrong = (immich_url or "").rstrip("/"), transport, []
-        self._away: dict[str, tuple[float, str, str, str]] = {}  # people who are at the provider Immich uses
+        self._away: dict[str, tuple[float, str, str, str, str]] = {}  # people who are at the provider Immich uses
         self._asking = threading.BoundedSemaphore(ASKING)
         self._ways: tuple[float, dict] = (0.0, {})
 
@@ -59,7 +60,7 @@ class Access:
             now = time.monotonic()
             self._wrong = [w for w in self._wrong if now - w[0] < WAIT]
             here = [e for _, e, p in self._wrong if p == place]
-            if len(here) >= ALL_TRIES or here.count(email) >= TRIES:
+            if len(here) >= ALL_TRIES or here.count(email) >= TRIES or sum(w[1] == email for w in self._wrong) >= EVERYWHERE or len(self._wrong) >= CEILING:
                 raise NoAccess("Too many tries. Please wait five minutes.")
             self._wrong.append((now, email, place))  # counted before Immich answers, so that many at once do not slip through
         with self._asking:
@@ -118,13 +119,13 @@ class Access:
         self._ways = (time.monotonic(), known)
         return known
 
-    def leave(self, back: str) -> tuple[str, str]:
+    def leave(self, back: str, place: str = "") -> tuple[str, str]:
         """Off to the provider Immich uses. back: our address the provider sends people to, which it has to know. Returns where to go, and the
         browser's own mark, without which an answer from there is worth nothing."""
         mark, state, proof = (secrets.token_urlsafe(32) for _ in range(3))
         challenge = base64.urlsafe_b64encode(hashlib.sha256(proof.encode()).digest()).rstrip(b"=").decode()
         try:
-            with self._immich() as immich:
+            with self._asking, self._immich() as immich:
                 url = immich.post("/oauth/authorize", json={"redirectUri": back, "state": state, "codeChallenge": challenge}).raise_for_status().json()["url"]
         except NoAccess:
             raise
@@ -134,18 +135,20 @@ class Access:
             raise NoAccess("Immich gave no address to sign in at.")
         with self.lock:
             now = time.monotonic()
-            self._away = {k: v for k, v in list(self._away.items())[-200:] if now - v[0] < 2 * WAIT}
-            self._away[mark] = (now, state, proof, back)
+            self._away = {k: v for k, v in self._away.items() if now - v[0] < 2 * WAIT}
+            for old in [k for k, v in self._away.items() if v[4] == place][:-(AWAY - 1)]:  # one's own oldest, never somebody else's
+                del self._away[old]
+            self._away[mark] = (now, state, proof, back, place)
         return url, mark
 
     def back(self, mark: str | None, query: str) -> str:
         """Somebody comes back with an answer. Immich checks it, and tells who it is."""
         with self.lock:
-            at, state, proof, back = self._away.pop(mark or "", (0.0, "", "", ""))
+            at, state, proof, back, _ = self._away.pop(mark or "", (0.0, "", "", "", ""))
         if not state or time.monotonic() - at > 2 * WAIT:
             raise NoAccess("This sign-in took too long, or began in another browser. Please try again.")
         try:
-            with self._immich() as immich:
+            with self._asking, self._immich() as immich:
                 r = immich.post("/oauth/callback", json={"url": f"{back}?{query}", "state": state, "codeVerifier": proof})
                 if r.status_code in (400, 401, 403):
                     raise NoAccess("Immich did not accept this sign-in.")
