@@ -65,7 +65,7 @@ class Site:
                      AND m.id IN (SELECT payload->>'moment' FROM almanac.job WHERE kind='detect' AND state IN ('queued','running')), (array_agg(x.trip_id ORDER BY t.kind))[1]
             FROM almanac.moment m JOIN almanac.trip_moment x ON x.moment_id = m.id JOIN almanac.trip t ON t.id = x.trip_id AND """ + self.pipe.THEIRS + """
             WHERE m.sheet_sha IS NOT NULL AND m.upload <> 'refused' AND m.owner_id = ANY(%s)
-              AND NOT EXISTS (SELECT 1 FROM almanac.answer a WHERE a.moment_id = m.id)
+              AND (m.upload = 'waiting' OR NOT EXISTS (SELECT 1 FROM almanac.answer a WHERE a.moment_id = m.id))
             GROUP BY m.id ORDER BY m.starts_at DESC""", (self.user, list(self.pipe.pool_members(self.user)), sorted(self.may_send()))).fetchall()
         ok_to_see = self.pipe.viewable(self.user, [r[0] for r in rows])
         return [{"id": i, "sha": sha, "owner": str(o), "about": c.get("taken", ""), "towns": c.get("towns", []),

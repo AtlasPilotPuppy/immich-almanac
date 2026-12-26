@@ -216,6 +216,26 @@ def test_a_photo_added_later_needs_a_new_look(world, dsn):
     assert len(work(world, dsn).images) == 2 * 2  # three days were allowed, one has changed
 
 
+def test_a_labelled_set_that_changed_comes_back_for_a_look(world, dsn):
+    world.consent(world.a)
+    pipe, group = world.pipe, world.group()
+    pipe.build(group, 10)
+    site = Site(pipe, world.a)
+    first = site.sets()[0]
+    site.post("look", {"to": ["p"], "allow": {first["id"]: first["sha"]}, "refuse": []})
+    asked = len(work(world, dsn).images)
+    assert asked and first["id"] not in {s["id"] for s in site.sets()}      # labelled, and done with
+    gone = world.conn.execute("SELECT asset_id FROM almanac.moment_asset WHERE moment_id=%s AND left_out IS NULL ORDER BY position LIMIT 1", (first["id"],)).fetchone()[0]
+    pipe.review({world.a}, [], [str(gone)])                                 # "keep private": the go-ahead ends
+    assert first["id"] not in {s["id"] for s in site.sets()} and site.picture(f"sheets/{first['id']}.jpg") is None
+    pipe.build(group, 1)                                                    # the next update draws it without that photo
+    again = next(s for s in site.sets() if s["id"] == first["id"])
+    assert again["sha"] != first["sha"] and not again["allowed"]
+    site.post("look", {"to": ["p"], "allow": {again["id"]: again["sha"]}, "refuse": []})
+    assert not work(world, dsn).images                                      # its labels are kept, nothing is paid twice
+    assert first["id"] not in {s["id"] for s in site.sets()}
+
+
 def test_the_page_stops_showing_what_is_no_longer_shared(world):
     world.consent(world.a, world.b)
     pipe, group = world.pipe, world.group()

@@ -482,7 +482,7 @@ class Pipeline:
         if not group.pool and not sets and route:
             left = self.settings.budget_usd - Ledger(self.conn).spent()
             sets = int(max(0.0, left) * 0.97 / max(1e-9, self.settings.usd_per_set(route)))
-        made = self.prepare(self.choose(group, sets)) if sets else 0
+        made = self.prepare([*self.lapsed(group), *(self.choose(group, sets) if sets else [])])
         return {"trips": n, "sets": made}
 
     # --- RAW and JPEG of one shot -----------------------------------------------------------------------------
@@ -512,6 +512,13 @@ class Pipeline:
                 queue.enqueue("stack", f"{owner}:{hashlib.sha256(json.dumps(part).encode()).hexdigest()[:24]}", {"owner": str(owner), "shots": part}, again=on is True)
 
     # --- choosing what to look at -----------------------------------------------------------------------------
+
+    def lapsed(self, group: groups.Group) -> list[str]:
+        """Moments that were labelled once and changed since: their go-ahead is gone, so they need a new sheet to look at."""
+        return [m for m, in self.conn.execute(
+            "SELECT DISTINCT m.id FROM almanac.moment m JOIN almanac.trip_moment x ON x.moment_id = m.id JOIN almanac.trip t ON t.id = x.trip_id "
+            "WHERE t.members=%s AND t.source=%s AND t.status='proposed' AND m.owner_id = ANY(%s) AND m.upload='waiting' AND m.sheet_sha IS NULL "
+            "AND EXISTS (SELECT 1 FROM almanac.answer a WHERE a.moment_id = m.id)", (list(group.members), group.source, list(group.contributors)))]
 
     def choose(self, group: groups.Group, limit: int) -> list[str]:
         """Moments worth a paid look: trips first, newest first, spread over each trip's days."""
