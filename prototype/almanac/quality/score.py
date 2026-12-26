@@ -35,16 +35,22 @@ def waiting(pipe, user: UUID, trips: list[str] | None = None, owners=None) -> li
            JOIN almanac.moment_asset x ON x.asset_id = a.asset_id JOIN almanac.moment m ON m.id = x.moment_id
            WHERE t.status='proposed' AND t.source <> 'album' AND %s = ANY(t.members) AND m.owner_id = ANY(t.members) AND (%s::text[] IS NULL OR t.id = ANY(%s))
              AND x.left_out IS NULL AND m.upload <> 'refused'
-             AND NOT EXISTS (SELECT 1 FROM almanac.photo_score s WHERE s.asset_id = a.asset_id AND (%s OR s.stopped_by IS NULL OR %s NOT IN (s.stopped_by, s.owner_id)))
+             AND NOT EXISTS (SELECT 1 FROM almanac.photo_score s WHERE s.asset_id = a.asset_id AND s.stopped_by IS NULL)
              AND NOT EXISTS (SELECT 1 FROM almanac.photo_mark k WHERE k.asset_id = a.asset_id AND k.said ? 'keep')
              AND NOT EXISTS (SELECT 1 FROM almanac.quality_task q WHERE q.photos = ARRAY[a.asset_id] AND (q.answer ? 'score' OR q.draft ? 'feeling'))
-           GROUP BY 1, 2 ORDER BY max(m.starts_at) DESC, 1""", (user, trips, trips, owners is not None, user)).fetchall()
+           GROUP BY 1, 2 ORDER BY max(m.starts_at) DESC, 1""", (user, trips, trips)).fetchall()
     may = {o for _, o in rows if (owners is None or o in owners) and pipe.cloud_allowed(o)}
     rows = [r for r in rows if r[1] in may]
-    # Nor a photo of which another version, RAW or JPEG, is held back.
+    # Nor a photo of which another version, RAW or JPEG, is held back, or was stopped.
     held = {str(a) for a, in pipe.conn.execute(f"SELECT a.asset_id FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.left_out IN {HELD} AND m.owner_id = ANY(%s)", (list(may),))}
-    also = {i for o in may for s in pipe.library(o, vectors=False).shots() if held & set(s) for i in s}
+    held |= {str(a) for a in _stopped(pipe.conn, None if owners is not None else user)}
+    also = held | {i for o in may for s in pipe.library(o, vectors=False).shots() if held & set(s) for i in s}
     return [r for r in rows if str(r[0]) not in also]
+
+
+def _stopped(conn, user: UUID | None) -> set[UUID]:
+    """Every version of the photos somebody stopped, except those this person may bring back: what they stopped, and their own. None: the setting may not."""
+    return {a for v, in conn.execute("SELECT versions || asset_id FROM almanac.photo_score WHERE stopped_by IS NOT NULL AND (%s::uuid IS NULL OR %s NOT IN (stopped_by, owner_id))", (user, user)) for a in v}
 
 
 def _covers(settings, to, what) -> bool:
@@ -66,6 +72,7 @@ def lay_out(pipe, user: UUID, photos: list[tuple[UUID, UUID]], to: list[str], wh
     said = ask.measured(pipe, ids)
     craft = ask.technical(pipe, said, {i: p.kind for i, p in known.items()})
     same = {i: s for o in set(owner.values()) for s in pipe.library(o).shots() for i in s}
+    barred = _stopped(conn, None if standing else user)
     folder, queue, n = settings.data_dir / "score", Queue(conn), 0
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     for a, path in zip(ids, pipe.db.previews(ids)):
@@ -78,12 +85,13 @@ def lay_out(pipe, user: UUID, photos: list[tuple[UUID, UUID]], to: list[str], wh
             continue
         kind, sha = known[i].kind, hashlib.sha256(picture).hexdigest()
         versions = [UUID(x) for x in same.get(i, [i])]
-        if conn.execute("SELECT 1 FROM almanac.refused_asset WHERE asset_id = ANY(%s)", (versions,)).fetchone():
+        if barred & {a, *versions} or conn.execute("SELECT 1 FROM almanac.refused_asset WHERE asset_id = ANY(%s)", (versions,)).fetchone():
             continue
         names = ask.who(conn, pipe, user, a, [owner[a]]) if what == ask.NAMED else []
         (folder / f"{i}.jpg").write_bytes(picture)
         (folder / f"{i}.jpg").chmod(0o600)
         with conn.transaction():
+            conn.execute("DELETE FROM almanac.photo_score WHERE stopped_by IS NOT NULL AND asset_id <> %s AND versions && %s AND %s IN (stopped_by, owner_id)", (a, versions, user))  # a new yes is for the shot
             new = conn.execute("INSERT INTO almanac.photo_score (asset_id, owner_id, user_id, standing, allowed_to, allowed_what, ask, names, versions, sha) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
                                "ON CONFLICT (asset_id) DO UPDATE SET user_id=excluded.user_id, standing=excluded.standing, allowed_to=excluded.allowed_to, allowed_what=excluded.allowed_what, allowed_at=now(), ask=excluded.ask, "
                                "names=excluded.names, versions=excluded.versions, sha=excluded.sha, checked_at=now(), stopped_by=NULL WHERE NOT excluded.standing AND photo_score.stopped_by IN (excluded.user_id, photo_score.owner_id) "
@@ -132,9 +140,10 @@ def drop(pipe, photos: list[UUID]) -> int:
 
 
 def stop(pipe, user: UUID, trip: str) -> int:
-    """This person's word that the rest of a trip is not sent: what waits on their yes, and photos of theirs whoever said yes. It lasts."""
+    """This person's word that the rest of a trip is not sent: what waits on their yes, and photos of theirs whoever said yes, or stopped
+    them before: then only the owner can bring them back. It lasts, and is for every version of the shot."""
     gone = [a for a, in pipe.conn.execute("UPDATE almanac.photo_score s SET stopped_by=%s FROM almanac.trip_asset a WHERE a.asset_id = s.asset_id AND a.trip_id=%s AND s.draft IS NULL "
-                                          "AND s.stopped_by IS NULL AND %s IN (s.user_id, s.owner_id) RETURNING s.asset_id", (user, trip, user))]
+                                          "AND (s.stopped_by IS NULL AND s.user_id=%s OR s.owner_id=%s AND s.stopped_by IS DISTINCT FROM s.owner_id) RETURNING s.asset_id", (user, trip, user, user))]
     for a in gone:
         (pipe.settings.data_dir / "score" / f"{a}.jpg").unlink(missing_ok=True)
     return len(gone)
@@ -156,7 +165,8 @@ MAY = f"""SELECT s.owner_id, s.user_id, s.standing, s.allowed_to, s.allowed_what
     WHERE s.asset_id=%s AND s.sha=%s AND s.draft IS NULL AND s.stopped_by IS NULL AND EXISTS (SELECT 1 FROM almanac.moment_asset a WHERE a.asset_id = s.asset_id)
     AND NOT EXISTS (SELECT 1 FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.asset_id = ANY(s.versions) AND
                     (a.left_out IN {HELD} OR a.asset_id = s.asset_id AND a.left_out IS NOT NULL OR m.upload='refused'))
-    AND NOT EXISTS (SELECT 1 FROM almanac.refused_asset r WHERE r.asset_id = ANY(s.versions))"""
+    AND NOT EXISTS (SELECT 1 FROM almanac.refused_asset r WHERE r.asset_id = ANY(s.versions))
+    AND NOT EXISTS (SELECT 1 FROM almanac.photo_score o WHERE o.stopped_by IS NOT NULL AND o.versions && s.versions)"""
 
 
 def do(conn: psycopg.Connection, settings, gateway, queue: Queue, job, lease: float) -> None:

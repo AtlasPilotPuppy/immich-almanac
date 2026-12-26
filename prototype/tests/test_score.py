@@ -200,3 +200,35 @@ def test_a_photo_is_not_offered_while_another_version_of_it_is_held_back(world):
     world.conn.execute("UPDATE almanac.photo_score SET checked_at=now() - interval '5 minutes'")
     score.recheck(world.pipe, world.a)
     assert not there() and not world.conn.execute("SELECT 1 FROM almanac.photo_score WHERE asset_id=%s", (first,)).fetchone()
+
+
+def test_a_stop_is_the_owners_once_they_say_so_and_covers_the_whole_shot(world):  # noqa: F811
+    site, trip, (raw, first, (sharp, last), _) = ready(world)
+    owner, conn = Site(world.pipe, world.b), world.conn
+    go = lambda s: s.post("score", {"trip": trip, "to": ["p"], "what": ask.WHAT})["queued"]
+    go(site)
+    site.post("score", {"trip": trip, "stop": True})  # by the partner first
+    theirs = owner.post("picks", {"trip": trip})["paused"]
+    assert theirs and owner.post("score", {"trip": trip, "stop": True})["stopped"] == theirs
+    assert not owner.post("picks", {"trip": trip})["paused"]
+    assert go(site) and not conn.execute("SELECT 1 FROM almanac.photo_score WHERE owner_id=%s AND stopped_by IS NULL", (world.b,)).fetchone()
+
+    # The JPEG was stopped; now the RAW of the same shot stands in the album.
+    conn.execute("DELETE FROM almanac.photo_score")
+    conn.execute("DELETE FROM almanac.job")
+    conn.execute("UPDATE almanac.trip_asset SET asset_id=%s WHERE trip_id=%s AND asset_id=%s", (first, trip, sharp))
+    go(site)
+    conn.execute("UPDATE almanac.photo_score SET stopped_by=%s WHERE asset_id=%s", (world.b, first))  # by somebody else than who asks
+    conn.execute("UPDATE almanac.trip_asset SET asset_id=%s WHERE trip_id=%s AND asset_id=%s", (raw, trip, first))
+    photo = [(raw, world.a)]
+    offered = lambda **more: raw in {a for a, _ in score.waiting(world.pipe, world.b, [trip], **more)}
+    conn.execute("UPDATE almanac.photo_score SET stopped_by=%s WHERE asset_id=%s", (world.a, first))
+    assert not offered() and not score.lay_out(world.pipe, world.b, photo, ["p"], ask.WHAT)  # the partner may not
+    assert not score.lay_out(world.pipe, world.a, photo, ["p"], ask.WHAT, standing=True)  # nor the setting
+    # Laid out before the stop: the worker looks too.
+    conn.execute("INSERT INTO almanac.photo_score (asset_id, owner_id, user_id, standing, allowed_to, allowed_what, ask, names, versions, sha) "
+                 "SELECT %s, owner_id, user_id, false, allowed_to, allowed_what, ask, names, versions, 'x' FROM almanac.photo_score WHERE asset_id=%s", (raw, first))
+    assert not conn.execute(score.MAY, ("10 minutes", raw, "x")).fetchone()
+    conn.execute("DELETE FROM almanac.photo_score WHERE asset_id=%s", (raw,))
+    assert score.lay_out(world.pipe, world.a, photo, ["p"], ask.WHAT) == 1  # the owner says yes again: for the shot
+    assert not conn.execute("SELECT 1 FROM almanac.photo_score WHERE stopped_by IS NOT NULL AND asset_id=%s", (first,)).fetchone()

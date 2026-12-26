@@ -309,7 +309,8 @@ class Site:
             self._listed = {a: t for a, t in self._listed.items() if now - t < LISTED} | {UUID(x["id"]): now for x in said["photos"]}
             open_ = self.pipe.conn.execute("SELECT status='proposed' FROM almanac.trip WHERE id=%s", (str(body["trip"]),)).fetchone()[0]
             wait = self.pipe.conn.execute("SELECT count(*) FROM almanac.photo_score s JOIN almanac.trip_asset a USING (asset_id) WHERE a.trip_id=%s AND s.draft IS NULL AND s.stopped_by IS NULL AND %s IN (s.user_id, s.owner_id)", (str(body["trip"]), self.user)).fetchone()[0]
-            return {**said, "change": change and open_, "unscored": len(score.waiting(self.pipe, self.user, [str(body["trip"])])) if change and open_ else 0, "scoring": wait}
+            paused = self.pipe.conn.execute("SELECT count(*) FROM almanac.photo_score s JOIN almanac.trip_asset a USING (asset_id) WHERE a.trip_id=%s AND s.draft IS NULL AND s.owner_id=%s AND s.stopped_by <> s.owner_id", (str(body["trip"]), self.user)).fetchone()[0]
+            return {**said, "paused": paused, "change": change and open_, "unscored": len(score.waiting(self.pipe, self.user, [str(body["trip"])])) if change and open_ else 0, "scoring": wait}
         if path == "score":
             trip = str(body["trip"])
             if not self._tagged(trip)[1]:
