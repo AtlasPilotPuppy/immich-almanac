@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 from almanac import instance
-from almanac.web import People, access, server
+from almanac.web import People, access, place, server
 from almanac.web.access import Access, NoAccess
 from test_pipeline import world  # noqa: F401
 
@@ -112,6 +112,7 @@ def test_guessing_passwords_is_slow_and_a_silent_immich_lets_nobody_in(world, do
             door.sign_in(str(world.a), "wrong", f"place {i}")
     with pytest.raises(NoAccess, match="Too many"):
         door.sign_in(str(world.a), "right", "one more")
+    assert door.sign_in(str(world.a), "right", "elsewhere")  # where they signed in before, they still can
     monkeypatch.setattr(access, "WAIT", 0)
     assert door.sign_in(str(world.a), "right")
     immich.down = True
@@ -167,9 +168,20 @@ def test_the_button_immich_shows_works_here_too(world, door, immich, ask):  # no
 
 def test_nobody_pushes_out_somebody_who_is_signing_in(world, door, immich):  # noqa: F811
     _, mark = door.leave("http://here/signin/back", "home")
-    said = immich.away
-    for _ in range(300):
-        door.leave("http://here/signin/back", "a stranger")
+    said, n = immich.away, 0
+    with pytest.raises(NoAccess, match="Too many"):
+        for n in range(300):
+            door.leave("http://here/signin/back", "a stranger")
+    assert n == access.ALL_TRIES
     assert len(door._away) == access.AWAY + 1
     immich.away = said
     assert door.who(door.back(mark, f"code={world.a}&state={said['state']}")) == world.a
+
+
+def test_where_somebody_comes_from():
+    ours = "10.0.0.0/8"
+    assert place("10.0.0.2", ["1.1.1.1, 2.2.2.2", "3.3.3.3"], ours) == "3.3.3.3"  # what the proxy added last
+    assert place("9.9.9.9", ["3.3.3.3"], ours) == place("9.9.9.9", ["3.3.3.3"], None) == "9.9.9.9"  # not our proxy
+    assert place("::ffff:10.0.0.2", ["::ffff:3.3.3.3"], ours) == place("10.0.0.2", ["3.3.3.3:5123"], ours) == "3.3.3.3"
+    assert place("10.0.0.2", ["[2001:db8::1]:443"], ours) == place("2001:db8::2", [], ours) == "2001:db8::/64"
+    assert place("10.0.0.2", ["nonsense"], ours) == "unknown"

@@ -9,6 +9,7 @@ import hashlib
 import secrets
 import threading
 import time
+from contextlib import contextmanager
 from uuid import UUID
 
 import httpx
@@ -27,7 +28,9 @@ class Access:
         self.db, self.conn, self.first, self.lock = db, conn, first, threading.Lock()
         self.url, self.transport, self._wrong = (immich_url or "").rstrip("/"), transport, []
         self._away: dict[str, tuple[float, str, str, str, str]] = {}  # people who are at the provider Immich uses
-        self._asking = threading.BoundedSemaphore(ASKING)
+        self._asking, self._leaving = threading.BoundedSemaphore(ASKING), threading.BoundedSemaphore(ASKING)
+        self._known: dict[str, None] = {}  # places somebody has signed in from: strangers' guesses elsewhere do not count against them
+        self._left: list[tuple[float, str]] = []
         self._ways: tuple[float, dict] = (0.0, {})
 
     def may(self, user: UUID) -> bool:
@@ -60,14 +63,28 @@ class Access:
             now = time.monotonic()
             self._wrong = [w for w in self._wrong if now - w[0] < WAIT]
             here = [e for _, e, p in self._wrong if p == place]
-            if len(here) >= ALL_TRIES or here.count(email) >= TRIES or sum(w[1] == email for w in self._wrong) >= EVERYWHERE or len(self._wrong) >= CEILING:
+            if len(here) >= ALL_TRIES or here.count(email) >= TRIES or place not in self._known and (sum(w[1] == email for w in self._wrong) >= EVERYWHERE or len(self._wrong) >= CEILING):
                 raise NoAccess("Too many tries. Please wait five minutes.")
             self._wrong.append((now, email, place))  # counted before Immich answers, so that many at once do not slip through
-        with self._asking:
+        with self._turn(self._asking):
             user = self._ask_immich(email, password)
         with self.lock:
             self._wrong = [w for w in self._wrong if w[1:] != (email, place)]
-        return self.open(user)
+        token = self.open(user)
+        with self.lock:
+            self._known = dict.fromkeys([*[p for p in self._known if p != place][-999:], place])
+        return token
+
+    @staticmethod
+    @contextmanager
+    def _turn(gate: threading.BoundedSemaphore):
+        """A few questions to Immich at once, and nobody waits long for a turn."""
+        if not gate.acquire(timeout=10):
+            raise NoAccess("Too many people are signing in at the moment. Please try again.")
+        try:
+            yield
+        finally:
+            gate.release()
 
     def open(self, user: UUID) -> str:
         """A session for somebody Immich, or the secret address, has vouched for."""
@@ -122,10 +139,16 @@ class Access:
     def leave(self, back: str, place: str = "") -> tuple[str, str]:
         """Off to the provider Immich uses. back: our address the provider sends people to, which it has to know. Returns where to go, and the
         browser's own mark, without which an answer from there is worth nothing."""
+        with self.lock:
+            now = time.monotonic()
+            self._left = [x for x in self._left if now - x[0] < WAIT]
+            if sum(p == place for _, p in self._left) >= ALL_TRIES:
+                raise NoAccess("Too many tries. Please wait five minutes.")
+            self._left.append((now, place))
         mark, state, proof = (secrets.token_urlsafe(32) for _ in range(3))
         challenge = base64.urlsafe_b64encode(hashlib.sha256(proof.encode()).digest()).rstrip(b"=").decode()
         try:
-            with self._asking, self._immich() as immich:
+            with self._turn(self._leaving), self._immich() as immich:
                 url = immich.post("/oauth/authorize", json={"redirectUri": back, "state": state, "codeChallenge": challenge}).raise_for_status().json()["url"]
         except NoAccess:
             raise
@@ -148,7 +171,7 @@ class Access:
         if not state or time.monotonic() - at > 2 * WAIT:
             raise NoAccess("This sign-in took too long, or began in another browser. Please try again.")
         try:
-            with self._asking, self._immich() as immich:
+            with self._turn(self._asking), self._immich() as immich:
                 r = immich.post("/oauth/callback", json={"url": f"{back}?{query}", "state": state, "codeVerifier": proof})
                 if r.status_code in (400, 401, 403):
                     raise NoAccess("Immich did not accept this sign-in.")

@@ -462,7 +462,26 @@ TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=u
 RULES = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 
 
-def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str | None = None, web: Path | None = None, proxy: bool = False) -> ThreadingHTTPServer:
+def place(peer: str, told: list[str], proxy: str | None) -> str:
+    """The address somebody comes from. If it is our proxy that asks, then what the proxy added at the very end; what stands before could be made up."""
+    def read(text: str):
+        text = text.strip()
+        if text.startswith("["):  # [address]:port
+            text = text[1:].partition("]")[0]
+        elif text.count(":") == 1:
+            text = text.partition(":")[0]
+        ip = ipaddress.ip_address(text.partition("%")[0])
+        return getattr(ip, "ipv4_mapped", None) or ip
+    try:
+        ip = read(peer)
+        if proxy and told and (net := ipaddress.ip_network(proxy, strict=False)).version == ip.version and ip in net:
+            ip = read(",".join(told).rsplit(",", 1)[-1])
+        return str(ipaddress.ip_network((ip, 64), strict=False)) if ip.version == 6 else str(ip)  # one household has a whole /64
+    except ValueError:
+        return "unknown"
+
+
+def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str | None = None, web: Path | None = None, proxy: str | None = None) -> ThreadingHTTPServer:
     """token: a secret address that signs the first person in. Only for a page that listens on this machine alone.
 
     /api/... answers in JSON, /classic/ is the older page with the parts that have not moved yet, everything else are the built pages."""
@@ -485,15 +504,7 @@ def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str
             return got.value if got else None
 
         def place(self) -> str:
-            """The address somebody comes from. Behind a proxy (`--behind-proxy`) it is what the proxy adds at the end; what stands before could be made up."""
-            where = self.client_address[0]
-            if proxy:
-                where = (self.headers.get("X-Forwarded-For") or where).rsplit(",", 1)[-1].strip()
-            try:
-                ip = ipaddress.ip_address(where)
-                return str(ipaddress.ip_network((ip, 64), strict=False)) if ip.version == 6 else str(ip)  # one household has a whole /64
-            except ValueError:
-                return "unknown"
+            return place(self.client_address[0], self.headers.get_all("X-Forwarded-For") or [], proxy)
 
         def safe(self) -> str:
             return "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" or (self.headers.get("Origin") or "").startswith("https:") else ""
@@ -613,7 +624,7 @@ def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str
     return ThreadingHTTPServer((host, port), Handler)
 
 
-def serve(people: People, host: str = "127.0.0.1", port: int = 8766, ready=print, proxy: bool = False) -> None:
+def serve(people: People, host: str = "127.0.0.1", port: int = 8766, ready=print, proxy: str | None = None) -> None:
     here = host in ("127.0.0.1", "::1", "localhost")
     token = (os.environ.get("ALMANAC_PAGE_SECRET") or secrets.token_urlsafe(16)) if here else None
     page = server(people, host, port, token, proxy=proxy)
