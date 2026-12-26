@@ -308,14 +308,14 @@ class Site:
             said, now = choose.page(self.pipe, self.user, str(body["trip"])), time.monotonic()
             self._listed = {a: t for a, t in self._listed.items() if now - t < LISTED} | {UUID(x["id"]): now for x in said["photos"]}
             open_ = self.pipe.conn.execute("SELECT status='proposed' FROM almanac.trip WHERE id=%s", (str(body["trip"]),)).fetchone()[0]
-            wait = self.pipe.conn.execute("SELECT count(*) FROM almanac.photo_score s JOIN almanac.trip_asset a USING (asset_id) WHERE a.trip_id=%s AND s.draft IS NULL", (str(body["trip"]),)).fetchone()[0]
+            wait = self.pipe.conn.execute("SELECT count(*) FROM almanac.photo_score s JOIN almanac.trip_asset a USING (asset_id) WHERE a.trip_id=%s AND s.draft IS NULL AND s.stopped_by IS NULL AND %s IN (s.user_id, s.owner_id)", (str(body["trip"]), self.user)).fetchone()[0]
             return {**said, "change": change and open_, "unscored": len(score.waiting(self.pipe, self.user, [str(body["trip"])])) if change and open_ else 0, "scoring": wait}
         if path == "score":
             trip = str(body["trip"])
             if not self._tagged(trip)[1]:
                 raise ValueError("not a trip of yours")
             if body.get("stop") is True:
-                return {"stopped": score.drop(self.pipe, [a for a, in self.pipe.conn.execute("SELECT s.asset_id FROM almanac.photo_score s JOIN almanac.trip_asset a USING (asset_id) WHERE a.trip_id=%s AND s.user_id=%s", (trip, self.user))]), **self.progress()}
+                return {"stopped": score.stop(self.pipe, self.user, trip), **self.progress()}
             told = profile.judges_told([profile.load(self.pipe.conn, self.user)], self.pipe.settings)
             if body.get("what") != (ask.NAMED if told else ask.WHAT):
                 raise ValueError("what is sent has changed: please load the page again")

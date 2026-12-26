@@ -86,7 +86,10 @@ def test_nothing_goes_once_the_yes_or_the_sharing_ended(world):  # noqa: F811
     done = conn.execute("SELECT count(*) FROM almanac.photo_score WHERE draft IS NOT NULL").fetchone()[0]
     assert done
     # Stopped by hand, or with the consent.
-    assert site.post("score", {"trip": trip, "stop": True})["stopped"] and not left()
+    n = len(left())
+    assert site.post("score", {"trip": trip, "stop": True})["stopped"] == n and not send(world, Critic()).asked
+    assert not score.update(world.pipe, world.a) and len(score.waiting(world.pipe, world.a, [trip])) >= 1  # only a new yes of theirs brings it back
+    assert not {a for a, _ in score.waiting(world.pipe, world.a, owners={world.a})} & left()
     conn.execute("DELETE FROM almanac.photo_score")
     go()
     profile.save(conn, world.a, profile.Profile(consent=False))
@@ -165,3 +168,35 @@ def test_photos_others_put_into_a_shared_album_are_not_sent_but_can_be_taken_out
     assert choose.words(world.conn, world.group().members, "partners", [foreign])[str(foreign)]["keep"] == "keep"
     with pytest.raises(ValueError):
         Site(world.pipe, world.stranger).post("pick", {"photo": str(foreign), "chosen": "album"})
+
+
+def test_the_owner_can_stop_what_a_partner_allowed_and_only_they_bring_it_back(world):  # noqa: F811
+    site, trip, _ = ready(world)
+    owner, conn = Site(world.pipe, world.b), world.conn
+    go = lambda s: s.post("score", {"trip": trip, "to": ["p"], "what": ask.WHAT})["queued"]
+    n = go(site)
+    theirs = conn.execute("SELECT count(*) FROM almanac.photo_score WHERE owner_id=%s", (world.b,)).fetchone()[0]
+    assert 0 < theirs < n and owner.post("picks", {"trip": trip})["scoring"] == theirs
+    assert owner.post("score", {"trip": trip, "stop": True})["stopped"] == theirs
+    profile.save(conn, world.b, profile.Profile(consent=True, score={"to": ["p"], "what": ask.WHAT}))
+    assert go(site) == 0 and score.update(world.pipe, world.b) == 0
+    send(world, Critic())
+    assert conn.execute("SELECT count(*) FROM almanac.photo_score WHERE draft IS NULL AND owner_id=%s", (world.b,)).fetchone()[0] == theirs
+    assert go(owner) == theirs
+    # A partner who no longer shares both ways, though this person still sees the photos.
+    conn.execute('DELETE FROM public.partner WHERE "sharedById"=%s AND "sharedWithId"=%s', (world.a, world.b))
+    conn.execute("UPDATE almanac.photo_score SET user_id=%s, checked_at=now() - interval '1 hour'", (world.a,))
+    world.pipe._groups = None
+    score.recheck(world.pipe, world.a)
+    assert conn.execute("SELECT count(*) FROM almanac.photo_score WHERE draft IS NULL").fetchone()[0] == 0
+
+
+def test_a_photo_is_not_offered_while_another_version_of_it_is_held_back(world):  # noqa: F811
+    site, trip, (raw, first, (sharp, last), others) = ready(world)
+    world.conn.execute("UPDATE almanac.trip_asset SET asset_id=%s WHERE trip_id=%s AND asset_id=%s", (first, trip, sharp))
+    there = lambda: first in {a for a, _ in score.waiting(world.pipe, world.a, [trip])}
+    assert there() and site.post("score", {"trip": trip, "to": ["p"], "what": ask.WHAT})["queued"]
+    world.conn.execute("UPDATE almanac.moment_asset SET left_out='maybe private' WHERE asset_id=%s", (raw,))
+    world.conn.execute("UPDATE almanac.photo_score SET checked_at=now() - interval '5 minutes'")
+    score.recheck(world.pipe, world.a)
+    assert not there() and not world.conn.execute("SELECT 1 FROM almanac.photo_score WHERE asset_id=%s", (first,)).fetchone()

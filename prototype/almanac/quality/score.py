@@ -18,6 +18,7 @@ from almanac.models import InvalidModelOutput, RequestRejected
 from almanac.quality import ask, critic, facts
 from almanac.source.paths import map_path
 
+HELD = "('maybe private','kept private','screenshot','document')"
 CHECKED = "10 minutes"  # how fresh the last look at Immich's sharing must be when a photo is sent
 
 
@@ -28,18 +29,22 @@ def usd(settings) -> float:
 
 def waiting(pipe, user: UUID, trips: list[str] | None = None, owners=None) -> list[tuple[UUID, UUID]]:
     """[(photo, owner)] of open proposals nobody has scored, newest first: only photos of people on the trip who share their libraries and allow
-    cloud models. What others put into a shared album is not ours to send. Nothing a person has decided on: a score would change nothing."""
+    cloud models. One that was stopped waits again only for whoever stopped it, or its owner, and never for the setting (owners). What others put into a shared album is not ours to send. Nothing a person has decided on: a score would change nothing."""
     rows = pipe.conn.execute(
         """SELECT a.asset_id, m.owner_id FROM almanac.trip_asset a JOIN almanac.trip t ON t.id = a.trip_id
            JOIN almanac.moment_asset x ON x.asset_id = a.asset_id JOIN almanac.moment m ON m.id = x.moment_id
            WHERE t.status='proposed' AND t.source <> 'album' AND %s = ANY(t.members) AND m.owner_id = ANY(t.members) AND (%s::text[] IS NULL OR t.id = ANY(%s))
              AND x.left_out IS NULL AND m.upload <> 'refused'
-             AND NOT EXISTS (SELECT 1 FROM almanac.photo_score s WHERE s.asset_id = a.asset_id)
+             AND NOT EXISTS (SELECT 1 FROM almanac.photo_score s WHERE s.asset_id = a.asset_id AND (%s OR s.stopped_by IS NULL OR %s NOT IN (s.stopped_by, s.owner_id)))
              AND NOT EXISTS (SELECT 1 FROM almanac.photo_mark k WHERE k.asset_id = a.asset_id AND k.said ? 'keep')
              AND NOT EXISTS (SELECT 1 FROM almanac.quality_task q WHERE q.photos = ARRAY[a.asset_id] AND (q.answer ? 'score' OR q.draft ? 'feeling'))
-           GROUP BY 1, 2 ORDER BY max(m.starts_at) DESC, 1""", (user, trips, trips)).fetchall()
+           GROUP BY 1, 2 ORDER BY max(m.starts_at) DESC, 1""", (user, trips, trips, owners is not None, user)).fetchall()
     may = {o for _, o in rows if (owners is None or o in owners) and pipe.cloud_allowed(o)}
-    return [r for r in rows if r[1] in may]
+    rows = [r for r in rows if r[1] in may]
+    # Nor a photo of which another version, RAW or JPEG, is held back.
+    held = {str(a) for a, in pipe.conn.execute(f"SELECT a.asset_id FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.left_out IN {HELD} AND m.owner_id = ANY(%s)", (list(may),))}
+    also = {i for o in may for s in pipe.library(o, vectors=False).shots() if held & set(s) for i in s}
+    return [r for r in rows if str(r[0]) not in also]
 
 
 def _covers(settings, to, what) -> bool:
@@ -79,7 +84,10 @@ def lay_out(pipe, user: UUID, photos: list[tuple[UUID, UUID]], to: list[str], wh
         (folder / f"{i}.jpg").write_bytes(picture)
         (folder / f"{i}.jpg").chmod(0o600)
         with conn.transaction():
-            new = conn.execute("INSERT INTO almanac.photo_score (asset_id, owner_id, user_id, standing, allowed_to, allowed_what, ask, names, versions, sha) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+            new = conn.execute("INSERT INTO almanac.photo_score (asset_id, owner_id, user_id, standing, allowed_to, allowed_what, ask, names, versions, sha) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
+                               "ON CONFLICT (asset_id) DO UPDATE SET user_id=excluded.user_id, standing=excluded.standing, allowed_to=excluded.allowed_to, allowed_what=excluded.allowed_what, allowed_at=now(), ask=excluded.ask, "
+                               "names=excluded.names, versions=excluded.versions, sha=excluded.sha, checked_at=now(), stopped_by=NULL WHERE NOT excluded.standing AND photo_score.stopped_by IN (excluded.user_id, photo_score.owner_id) "
+                               "AND excluded.user_id IN (photo_score.stopped_by, photo_score.owner_id)",
                                (a, owner[a], user, standing, to, what, Jsonb({"kind": kind, "measured": facts.of_pixels(kind, said[i]), "craft": craft.get(i)}), names, versions, sha)).rowcount
             if new:
                 queue.enqueue("score", f"{i}:{sha[:16]}", {"photo": i, "sha": sha}, again=True)
@@ -93,7 +101,7 @@ def update(pipe, owner: UUID) -> int:
     if not standing(pipe.settings, p):
         return 0
     from almanac.ledger import Ledger
-    queued = pipe.conn.execute("SELECT count(*) FROM almanac.photo_score WHERE draft IS NULL").fetchone()[0]
+    queued = pipe.conn.execute("SELECT count(*) FROM almanac.photo_score WHERE draft IS NULL AND stopped_by IS NULL").fetchone()[0]
     room = int(max(0.0, pipe.settings.budget_usd - Ledger(pipe.conn).spent()) / max(1e-9, usd(pipe.settings))) - queued
     return lay_out(pipe, owner, waiting(pipe, owner, owners={owner})[:max(0, room)], p.score["to"], p.score["what"], standing=True)
 
@@ -103,18 +111,30 @@ def standing(settings, p) -> bool:
 
 
 def recheck(pipe, user: UUID) -> None:
-    """What waits on this person's yes: can they still open it, and is it not held back? What fails is not sent any more."""
-    rows = pipe.conn.execute("SELECT asset_id, owner_id FROM almanac.photo_score WHERE draft IS NULL AND user_id=%s AND checked_at < now() - interval '2 minutes'", (user,)).fetchall()
+    """What waits on this person's yes: do they and its owner still form one library, can they open it, and is it not held back? What fails
+    is not sent any more; it may be laid out again once that has changed."""
+    rows = pipe.conn.execute("SELECT asset_id, owner_id FROM almanac.photo_score WHERE draft IS NULL AND stopped_by IS NULL AND user_id=%s AND checked_at < now() - interval '2 minutes'", (user,)).fetchall()
     if rows:
         fine = ask.open_photos(pipe, user, [a for a, _ in rows])
-        fine = {a for a, o in rows if a in fine and pipe.cloud_allowed(o)}
+        circle = pipe.pool_members(user)
+        held = {a for a, in pipe.conn.execute(f"SELECT s.asset_id FROM almanac.photo_score s JOIN almanac.moment_asset a ON a.asset_id = ANY(s.versions) WHERE s.asset_id = ANY(%s) AND a.left_out IN {HELD}", ([a for a, _ in rows],))}
+        fine = {a for a, o in rows if a in fine and a not in held and o in circle and pipe.cloud_allowed(o)}
         pipe.conn.execute("UPDATE almanac.photo_score SET checked_at=now() WHERE asset_id = ANY(%s)", (list(fine),))
         drop(pipe, [a for a, _ in rows if a not in fine])
 
 
 def drop(pipe, photos: list[UUID]) -> int:
-    """Take back what was not sent yet."""
+    """Forget what was not sent yet."""
     gone = [a for a, in pipe.conn.execute("DELETE FROM almanac.photo_score WHERE draft IS NULL AND asset_id = ANY(%s) RETURNING asset_id", (photos,))]
+    for a in gone:
+        (pipe.settings.data_dir / "score" / f"{a}.jpg").unlink(missing_ok=True)
+    return len(gone)
+
+
+def stop(pipe, user: UUID, trip: str) -> int:
+    """This person's word that the rest of a trip is not sent: what waits on their yes, and photos of theirs whoever said yes. It lasts."""
+    gone = [a for a, in pipe.conn.execute("UPDATE almanac.photo_score s SET stopped_by=%s FROM almanac.trip_asset a WHERE a.asset_id = s.asset_id AND a.trip_id=%s AND s.draft IS NULL "
+                                          "AND s.stopped_by IS NULL AND %s IN (s.user_id, s.owner_id) RETURNING s.asset_id", (user, trip, user))]
     for a in gone:
         (pipe.settings.data_dir / "score" / f"{a}.jpg").unlink(missing_ok=True)
     return len(gone)
@@ -132,10 +152,10 @@ def use(pipe, user: UUID) -> int:
 
 
 # Whether a photo may go now, looked up before each model: laid out and unscored, not held back, in nothing somebody refused.
-MAY = """SELECT s.owner_id, s.user_id, s.standing, s.allowed_to, s.allowed_what, s.ask, s.names, s.checked_at > now() - %s::interval FROM almanac.photo_score s
-    WHERE s.asset_id=%s AND s.sha=%s AND s.draft IS NULL AND EXISTS (SELECT 1 FROM almanac.moment_asset a WHERE a.asset_id = s.asset_id)
+MAY = f"""SELECT s.owner_id, s.user_id, s.standing, s.allowed_to, s.allowed_what, s.ask, s.names, s.checked_at > now() - %s::interval FROM almanac.photo_score s
+    WHERE s.asset_id=%s AND s.sha=%s AND s.draft IS NULL AND s.stopped_by IS NULL AND EXISTS (SELECT 1 FROM almanac.moment_asset a WHERE a.asset_id = s.asset_id)
     AND NOT EXISTS (SELECT 1 FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.asset_id = ANY(s.versions) AND
-                    (a.left_out IN ('maybe private','kept private','screenshot','document') OR a.asset_id = s.asset_id AND a.left_out IS NOT NULL OR m.upload='refused'))
+                    (a.left_out IN {HELD} OR a.asset_id = s.asset_id AND a.left_out IS NOT NULL OR m.upload='refused'))
     AND NOT EXISTS (SELECT 1 FROM almanac.refused_asset r WHERE r.asset_id = ANY(s.versions))"""
 
 
