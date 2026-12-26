@@ -328,17 +328,19 @@ class Composer:
                 "plain": ", ".join(x for x in (town, f"{first.day} {first:%B}", _part_of_day(first.hour)) if x)}
 
     def _labels(self, labels, own, grade, facets=("activity", *FACETS)) -> list[str]:
-        out, every = [], taxonomy.facets(own, for_provider=True)
+        # a tag nobody here added, or that is no longer there, is left out: its key alone could tell something
+        out, every, told = [], taxonomy.facets(own, for_provider=True), taxonomy.names(own)
         for f in facets:
-            keys = [k for k in labels.get(f, {}).get(grade, []) if k not in ("other/other", "other", "none")]
-            text = [describe.short(k, own) if f == "activity" else every.get(f, {"options": {}})["options"].get(k, k).split(" | ")[0] for k in keys]
+            keys = [k for k in labels.get(f, {}).get(grade, []) if k not in ("other/other", "other", "none") and k in (told if f == "activity" else every.get(f, {"options": {}})["options"])]
+            text = [describe.short(k, own) if f == "activity" else every[f]["options"][k].split(" | ")[0] for k in keys]
             if text:
                 out.append(f"{f}{'' if grade == 'yes' else ', seen by one model only'}: {', '.join(text)}")
         return out
 
     def _gist(self, o, own) -> str:
         towns = [t.split(",")[0] for s in o for t in s["towns"]][:1]
-        acts = [describe.short(k, own) for s in o for k in s["labels"].get("activity", {}).get("yes", []) if k != "other/other"][:2]
+        told = taxonomy.names(own)
+        acts = [describe.short(k, own) for s in o for k in s["labels"].get("activity", {}).get("yes", []) if k != "other/other" and k in told][:2]
         return ", ".join(dict.fromkeys(acts + towns)) or "nothing known"
 
     def _where_in(self, parts, part, root, o, groups, facts) -> str:

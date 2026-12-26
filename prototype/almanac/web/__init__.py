@@ -244,20 +244,23 @@ class Site:
         data = path.read_bytes()  # and only the very file that was drawn from those photos
         return data if hashlib.sha256(data).hexdigest() == row[1] else None
 
-    def _tagged(self, trip: str) -> tuple[bool, bool]:
-        """(this person may see the tags of a trip, and correct them). Whoever was on it may do both."""
-        row = self.pipe.conn.execute("SELECT t.members FROM almanac.trip t WHERE t.id=%s AND " + self.pipe.THEIRS, (trip, self.user, list(self.pipe.pool_members(self.user)))).fetchone()
+    def _tagged(self, trip: str) -> tuple[bool, bool, list[UUID]]:
+        """(this person may see the tags of a trip, and correct them, who was on it). Those who share one library do both. In an album
+        of several people, and as a guest, one only looks."""
+        row = self.pipe.conn.execute("SELECT t.members, t.source FROM almanac.trip t WHERE t.id=%s AND " + self.pipe.THEIRS, (trip, self.user, list(self.pipe.pool_members(self.user)))).fetchone()
         if not row:
-            return False, False
+            return False, False, []
         if self.user in row[0]:
-            ours = any(g.members == tuple(sorted(row[0])) for g in self.groups)
-            return ours, ours
-        return self.pipe.open_to(self.user, trip), False
+            ours = any((g.source, g.members) == (row[1], tuple(sorted(row[0]))) for g in self.groups)
+            return ours, ours and row[1] != "album", row[0]
+        return self.pipe.open_to(self.user, trip), False, row[0]
 
     def _tag_set(self, moment: str, change: bool = True) -> UUID | None:
-        """Whose set it is, if this person can open all of it and it is in a trip whose tags they may correct (or see)."""
+        """Whose set it is, if this person can open all of it and it is in a trip whose tags they may correct (or see). Correcting is
+        only for those who share a library with its owner."""
         rows = self.pipe.conn.execute("SELECT m.owner_id, x.trip_id FROM almanac.moment m JOIN almanac.trip_moment x ON x.moment_id = m.id WHERE m.id=%s", (moment,)).fetchall()
-        return rows[0][0] if rows and any(self._tagged(t)[change] for _, t in rows) and moment in self.pipe.viewable(self.user, [moment]) else None
+        fine = any((may and owner in members) if change else see for owner, t in rows for see, may, members in [self._tagged(t)])
+        return rows[0][0] if fine and moment in self.pipe.viewable(self.user, [moment]) else None
 
     def _shown_tag(self, asset: UUID) -> bool:
         """Whether a picture of the tags page may be sent. The trip was checked when the page was made, half a minute ago at most; whether
@@ -276,10 +279,11 @@ class Site:
 
     def post(self, path: str, body: dict) -> dict:
         if path == "tags":
-            see, change = self._tagged(str(body["trip"]))
+            see, change, members = self._tagged(str(body["trip"]))
             if not see:
                 raise ValueError("not a trip of yours")
-            said, now = tags.page(self.pipe, self.user, str(body["trip"]), max(0, int(body.get("skip") or 0)), body.get("unsure") is True), time.monotonic()
+            said, now = tags.page(self.pipe, self.user, str(body["trip"]), max(0, int(body.get("skip") or 0)), body.get("unsure") is True,
+                                        members, not change), time.monotonic()
             self._listed = {a: t for a, t in self._listed.items() if now - t < LISTED} | {UUID(a): now for s in said["sets"] for x in s["photos"] for a in x["frames"]}
             return {**said, "change": change}
         if path == "tag":

@@ -1,13 +1,14 @@
 """Looking through tags and correcting them: a person's word wins, and only who was there may say it."""
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import numpy as np
 import pytest
+from psycopg.types.json import Jsonb
 from test_frames import burst
 from test_pipeline import world  # noqa: F401
-from test_pipeline import work
+from test_pipeline import HOME, work
 
-from almanac import detect, tags
+from almanac import detect, profile, tags
 from almanac.similarity import frames
 from almanac.web import Site
 
@@ -122,3 +123,66 @@ def test_a_new_sheet_ends_the_go_ahead_and_the_models_are_asked_again(world, dsn
     assert pipe.prepare([mid]) == 0 and pipe.redraw([mid]) == 1
     assert conn.execute("SELECT upload, allowed_sha, sheet_sha IS NOT NULL FROM almanac.moment WHERE id=%s", (mid,)).fetchone() == ("waiting", None, True)
     assert mid in {s["id"] for s in Site(pipe, world.a).sets()}
+
+
+def shared_album(world, *people):  # noqa: F811
+    album = uuid4()
+    world.conn.execute('INSERT INTO public.album (id, "albumName", description) VALUES (%s,\'Lake\',\'\')', (album,))
+    for n, u in enumerate(people):
+        world.conn.execute('INSERT INTO public.album_user ("albumId","userId",role) VALUES (%s,%s,%s)', (album, u, "owner" if n == 0 else "editor"))
+    world.conn.execute("""INSERT INTO public.album_asset ("albumId","assetId") SELECT %s, id FROM public.asset
+        WHERE "ownerId" = ANY(%s) AND "localDateTime"::date IN ('2023-06-01','2023-06-02')""", (album, list(people)))
+    for n in range(40):  # so that the trip is not simply the whole album
+        i = world.photo(people[1], n % 25, HOME, "Hometown", "Home", minutes=n + 5)
+        world.conn.execute('INSERT INTO public.album_asset ("albumId","assetId") VALUES (%s,%s)', (album, i))
+
+
+def test_people_of_an_album_only_look_and_get_no_words_of_the_owner(world):  # noqa: F811
+    own = {"own_x": {"name": "Secret club", "activities": {"meet": "secret meeting"}}}
+    profile.save(world.conn, world.a, profile.Profile(consent=True, own=own))
+    shared_album(world, world.a, world.b, world.stranger)
+    world.pipe.tagger.text = lambda phrases: np.eye(512, dtype=np.float32)[: len(phrases)] * 0.5
+    for g in world.pipe.groups_of(world.a):
+        world.pipe.build(g, 0)
+    trip = world.pipe.trips(world.group("album").members, "album")[0]["id"]
+    sets = [m for m, in world.conn.execute("SELECT x.moment_id FROM almanac.trip_moment x JOIN almanac.moment m ON m.id = x.moment_id WHERE x.trip_id=%s AND m.owner_id=%s", (trip, world.a))]
+    for m in sets:
+        for who in ("x", "y"):
+            world.conn.execute("INSERT INTO almanac.answer (moment_id, photos, source, answer) SELECT %s, array_agg(asset_id), %s, %s FROM almanac.moment_asset WHERE moment_id=%s AND left_out IS NULL",
+                               (m, who, Jsonb({"activity": ["own_x/meet", "trail/camping"], "seen": "The secret club meets."}), m))
+    other = Site(world.pipe, world.stranger)
+    said = other.post("tags", {"trip": trip})
+    assert sets and {s["id"] for s in said["sets"]} >= set(sets) and not said["change"] and not any(s["change"] for s in said["sets"])
+    assert "camping" in str(said) and "secret" not in str(said).lower() and "own_x" not in str(said)
+    photo = next(s for s in said["sets"] if s["id"] == sets[0])["photos"][0]["id"]
+    assert other.picture(f"tag/{photo}.jpg")
+    for path, body in (("tag", {"set": sets[0], "labels": {"activity": []}}), ("tag", {"set": sets[0], "labels": None}), ("mark", {"photo": photo, "said": {"keep": "out"}})):
+        with pytest.raises(ValueError):
+            other.post(path, body)
+    # What a person said of photos taken out since is not told either.
+    world.conn.execute("DELETE FROM almanac.answer WHERE moment_id = ANY(%s)", (sets,))
+    left = world.conn.execute("SELECT asset_id FROM almanac.moment_asset WHERE moment_id=%s ORDER BY position LIMIT 1", (sets[0],)).fetchone()[0]
+    tags.correct(world.pipe, sets[0], {"activity": ["trail/hiking"]})
+    assert "trail/hiking" in str(other.post("tags", {"trip": trip}))
+    world.conn.execute("UPDATE almanac.moment_asset SET left_out='kept private' WHERE asset_id=%s", (left,))
+    assert "trail/hiking" not in str(other.post("tags", {"trip": trip}))
+
+
+def test_a_partners_own_word_goes_on_no_photo_that_others_read(world):  # noqa: F811
+    trip, mid, *_ = laid(world)
+    owner = world.conn.execute("SELECT owner_id FROM almanac.moment WHERE id=%s", (mid,)).fetchone()[0]
+    other = world.b if owner == world.a else world.a
+    own = {"own_x": {"name": "Secret club", "activities": {"meet": "secret meeting"}}}
+    profile.save(world.conn, other, profile.Profile(consent=True, own=own))
+    site, say = Site(world.pipe, other), {"set": mid, "labels": {"activity": ["own_x/meet"]}}
+    site.post("tag", say)  # the two share with nobody else
+    assert "own_x/meet" in str(site.post("tags", {"trip": trip})["sets"])
+    world.conn.execute('INSERT INTO public.partner ("sharedById","sharedWithId","inTimeline") VALUES (%s,%s,true),(%s,%s,true) ON CONFLICT DO NOTHING', (owner, world.c, world.c, owner))
+    site = Site(world.pipe, other)
+    assert world.pipe.word_givers(owner) == {owner}
+    with pytest.raises(ValueError):
+        site.post("tag", say)
+    now = next(s for s in site.post("tags", {"trip": trip})["sets"] if s["id"] == mid)
+    assert "activity:own_x/meet" in now["closed"] and not any(t["key"] == "own_x/meet" for t in now["tags"])
+    site.post("tag", {"set": mid, "labels": {"light": []}})  # and one said before is not kept
+    assert "own_x" not in str(world.conn.execute("SELECT answer FROM almanac.answer WHERE moment_id=%s AND source='person'", (mid,)).fetchone())

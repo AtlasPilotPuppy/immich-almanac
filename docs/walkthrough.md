@@ -55,7 +55,9 @@ a town, counted only from allowed sets whose photos everybody on the trip may se
 "Tags" on the page shows a trip occasion by occasion: every label with how many models saw it, each model's sentence, and each photo with its kind,
 sharpness, light and the number of frames behind it (`almanac/tags.py`). Labels can be switched off, added or confirmed. For a photo one can set the
 kind, sharpness, subject, light, "one of the best" or "leave out", and choose which frame stands for the picture. A person's word wins and stays through
-every rebuild. Frames and album photos follow with the next build, captions when they are written again. Nothing leaves the server. "Maybe soft" only
+every rebuild. Frames and album photos follow with the next build, captions when they are written again. Nothing leaves the server. Only people who share
+one library correct tags; in an album of several people, and on a partner's own trip, one only looks and sees no added tags or sentences that only the
+owner has. "Maybe soft" only
 means among the softest eighth of its kind, not that the photo is bad.
 
 ## Weak spots

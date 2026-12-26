@@ -110,6 +110,10 @@ class Pipeline:
         shared = [set(g.members) for g in self.groups() if g.source == "partners" and owner in g.members]
         return {owner} | (set.intersection(*shared) if shared else set())
 
+    def words(self, owner: UUID) -> dict:
+        """The added tags that may be put on this person's photos, and so be sent and read by everyone who shares them."""
+        return self.own([m for m in sorted(self.word_givers(owner)) if m == owner or self.cloud_allowed(m)])[0]
+
     def deciders(self, group: groups.Group) -> tuple[UUID, ...]:
         """Whose photos decide which trips this group had."""
         return self.pool_members(group.members[0]) if group.source == "own" else group.contributors
