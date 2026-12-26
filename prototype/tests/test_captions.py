@@ -565,7 +565,8 @@ def test_captions_of_a_partners_own_trip_can_be_read_and_not_changed(world):
         with pytest.raises(ValueError):
             a.post(path, body)
     b.post("caption", {"id": cid, "which": 0, "verdict": "right"})
-    # What its owner typed stays out of the texts.
+    # What its owner typed stays out of the texts, also when they share with nobody yet.
+    world.conn.execute('DELETE FROM public.partner')
     world.conn.execute("UPDATE almanac.trip SET title='Dear diary', typed=true, typed_by=%s WHERE id=%s", (world.b, trip))
     composer.compose(trip)
     assert "diary" not in json.dumps([r[0] for r in world.conn.execute("SELECT card FROM almanac.caption")])
