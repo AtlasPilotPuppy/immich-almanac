@@ -138,7 +138,7 @@ def test_a_person_judges_photos_that_stay_theirs_to_see(world):  # noqa: F811
     site, other = Site(world.pipe, world.a), Site(world.pipe, world.stranger)
     said = site.quality()
     assert n == len(said["tasks"]) > 0 and not other.quality()["tasks"]
-    assert all(set(t) == {"id", "photos", "kind", "answer", "draft", "file", "measured", "technical"} for t in said["tasks"])  # not how the server ranked them
+    assert all(set(t) == {"id", "photos", "kind", "answer", "allowed", "draft", "file", "measured", "technical"} for t in said["tasks"])  # not how the server ranked them
     task = said["tasks"][0]
     photo = task["photos"][0]
     assert site.picture(f"quality/{photo}.jpg") and not other.picture(f"quality/{photo}.jpg")
@@ -176,32 +176,44 @@ def test_critics_draft_and_a_person_corrects(world):  # noqa: F811
         world.pipe.build(g, 0)
     for owner in (world.a, world.b):
         world.pipe.library(owner).vecs[:] = vec
-    ask.prepare(world.pipe, world.a, each=4, bursts=0)
+    ask.prepare(world.pipe, world.a, each=8, bursts=0)
     ids = [t["photos"][0] for t in ask.tasks(world.pipe, world.a)]
-    assert len(ids) > 2
+    assert len(ids) > 4
     world.conn.execute("UPDATE almanac.moment_asset SET left_out='maybe private' WHERE asset_id=%s", (UUID(ids[0]),))
     sent = []
 
     class Two:
+        conn = world.conn
+
         def run(self, model, request, owners):
             sent.append((model.id, request, owners))
+            if model.id == "two" and len(sent) == 2:  # while it runs, somebody refuses the next one
+                world.conn.execute("INSERT INTO almanac.refused_asset SELECT a.asset_id, m.owner_id FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.asset_id=%s", (UUID(ids[3]),))
             return said_by(6, ["dull"]) if model.id == "one" else said_by(7, [])
     spec = lambda i: ModelSpec(provider="x", id=i, usd_per_mtok_in=1, usd_per_mtok_out=1, tokens_per_image=1)
     world.pipe.settings = replace(world.pipe.settings, critics=["one", "two"], models={"one": spec("one"), "two": spec("two")})
+    assert ask.draft(world.pipe, world.a, Two, workers=1) == {} and not sent  # laid out is not allowed
+    site, other = Site(world.pipe, world.a), Site(world.pipe, world.stranger)
+    tasks = [t["id"] for t in ask.tasks(world.pipe, world.a)]
+    assert site.quality()["critics"] == ["x"] and other.post("drafts", {"tasks": tasks, "to": ["x"]}) == {"allowed": 0}
+    with pytest.raises(ValueError):
+        site.post("drafts", {"tasks": tasks, "to": ["y"]})  # the page named somebody else
+    assert site.post("drafts", {"tasks": tasks[:-1], "to": ["x"]}) == {"allowed": len(tasks) - 1}  # one stays here
+    world.conn.execute("UPDATE almanac.moment_asset SET left_out='maybe private' WHERE asset_id=%s", (UUID(ids[1]),))
     done = ask.draft(world.pipe, world.a, Two, workers=1)
-    assert done == {"not sent": 1, "drafted": len(ids) - 1} and len(sent) == 2 * (len(ids) - 1)  # what is held back since is not sent
+    assert done == {"not sent": 2, "drafted": len(tasks) - 3} and len(sent) == 2 * (len(tasks) - 3)  # not the held back, the refused, the one kept here
+    n = len(sent)
     small = Image.open(io.BytesIO(sent[0][1].images[0]))
     assert max(small.size) <= 768 and not small.getexif() and all(len(o) == 1 for _, _, o in sent)
     for _, r, _ in sent:  # nothing of the file but what was measured
         assert not any(x in r.prompt for x in ("Sun ", "ISO 1", "f/", *ids))
-    site = Site(world.pipe, world.a)
-    first, *rest = site.quality()["tasks"]
+    first = next(t for t in site.quality()["tasks"] if t["draft"])
     assert first["draft"]["score"] == 6.5 and first["draft"]["marks"] == {"light": ["golden"]} and first["draft"]["kind"] == "animal"
     good = {"kind": "animal", "score": 8, "keep": "album", "scores": {k: 7 for k in quality.DIMENSIONS} | {"light": 3}}
     shift = site.post("quality", {"id": first["id"], "answer": good})["shift"]
     assert shift["score"] == 0.3 and shift["light"] == -0.7  # one correction moves the drafts a little
     ask.draft(world.pipe, world.a, Two, workers=1)
-    assert len(sent) == 2 * (len(ids) - 1)  # nothing is paid for twice
+    assert len(sent) == n  # nothing is paid for twice
 
 
 def test_critics_who_disagree_leave_the_kind_to_the_server():

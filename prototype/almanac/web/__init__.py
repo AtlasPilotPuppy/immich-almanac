@@ -186,7 +186,7 @@ class Site:
     def quality(self) -> dict:
         """Photos to judge, with the questions. Free, and stays on this server."""
         return {"kinds": {k: {"name": v["name"], "good": v["good"], "weigh": v["weigh"]} for k, v in KINDS.items()}, "questions": QUESTIONS, "scale": SCALE,
-                "dimensions": {k: {x: v.get(x, {}) for x in ("name", "part", "low", "high", "faults", "strengths")} for k, v in DIMENSIONS.items()}, "tasks": ask.tasks(self.pipe, self.user), "shift": ask.shift(self.pipe.conn, self.user)}
+                "dimensions": {k: {x: v.get(x, {}) for x in ("name", "part", "low", "high", "faults", "strengths")} for k, v in DIMENSIONS.items()}, "tasks": ask.tasks(self.pipe, self.user), "shift": ask.shift(self.pipe.conn, self.user), "critics": ask.critics(self.pipe.settings)}
 
     def stacks(self) -> dict:
         return self.pipe.stacks(self.user)
@@ -355,6 +355,9 @@ class Site:
                 raise ValueError("yes or no")
             self.pipe.stack(self.user, body["on"], body.get("bursts", False))
             return self.stacks()
+        if path == "drafts":
+            ids, told = ([str(x) for x in body.get(k) or ()] for k in ("tasks", "to"))
+            return {"allowed": ask.allow(self.pipe, self.user, ids, told)}
         if path == "quality":
             ask.answer(self.pipe, self.user, str(body["id"]), body.get("answer"))
             return {"shift": ask.shift(self.pipe.conn, self.user)}
@@ -406,7 +409,7 @@ def serve(pipe: Pipeline, user: UUID, port: int = 8766, ready=print, build: list
 
         def do_POST(self):
             size, path = int(self.headers.get("Content-Length") or 0), self.inside()
-            if path not in ("profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "stacks", "graph", "tags", "tag", "mark") or not 0 < size < 400_000:
+            if path not in ("profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark") or not 0 < size < 400_000:
                 return self.reply(404)
             body = self.rfile.read(size)
             self.answer(lambda: site.post(path, json.loads(body)))

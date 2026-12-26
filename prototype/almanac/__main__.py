@@ -4,7 +4,7 @@
     python -m almanac check   --user NAME          how good the library is, and what to improve first. Free
     python -m almanac build   --user NAME          moments, trips and contact sheets. Free and local
     python -m almanac quality --user NAME          photos for you to judge, of every kind. Free and local
-    python -m almanac quality --user NAME --draft  the critics fill in the scores for you to correct. Paid, and sends small copies of those photos
+    python -m almanac quality --user NAME --draft  the critics fill in the scores of the photos you allowed on the page. Paid
     python -m almanac serve   --user NAME          the page: check, setup, quick look, trips
     python -m almanac work                         the worker that holds the keys
     python -m almanac undo    TRIP                 take back an album, if nobody has changed it
@@ -33,7 +33,7 @@ def main(argv=None) -> None:
         if name == "build":
             s.add_argument("--sets", type=int, default=0, help="contact sheets to draw for detection; default: what the budget allows")
         if name == "quality":
-            s.add_argument("--draft", action="store_true", help="send the photos laid out before to the critics")
+            s.add_argument("--draft", action="store_true", help="send the photos allowed on the page to the critics")
         if name == "serve":
             s.add_argument("--port", type=int, default=8766)
         if name == "work":

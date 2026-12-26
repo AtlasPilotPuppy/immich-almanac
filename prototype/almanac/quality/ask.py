@@ -126,7 +126,7 @@ def prepare(pipe, user: UUID, each: int = EACH, bursts: int = BURSTS, seed: int 
 def tasks(pipe, user: UUID) -> list[dict]:
     """What there is to judge, with what the camera wrote into the file, what was measured, and a draft to correct: of a photo by a vision
     model, where one was asked, and of a burst the frame that is measurably sharper."""
-    rows = pipe.conn.execute("SELECT id, photos, guess->>'kind', answer, draft, guess->'best' FROM almanac.quality_task WHERE user_id=%s ORDER BY position, id", (user,)).fetchall()
+    rows = pipe.conn.execute("SELECT id, photos, guess->>'kind', answer, draft, guess->'best', allowed_by IS NOT NULL FROM almanac.quality_task WHERE user_id=%s ORDER BY position, id", (user,)).fetchall()
     seen = open_photos(pipe, user, [a for r in rows for a in r[1]])
     rows = [r for r in rows if set(r[1]) <= seen]
     one = [r[1][0] for r in rows if len(r[1]) == 1]
@@ -137,9 +137,9 @@ def tasks(pipe, user: UUID) -> list[dict]:
         if photos[0] in known and kind in quality.KINDS and (f := quality.focus(kind, known[photos[0]])) is not None:
             others[kind].append(f)
     others, craft = {k: sorted(v) for k, v in others.items()}, technical(pipe, known, {str(r[1][0]): r[2] for r in rows})
-    return [{"id": i, "photos": [str(a) for a in photos], "kind": kind, "answer": answer, "draft": draft or ({"best": [best]} if type(best) is int else None), "file": facts.of_file(files[photos[0]]) if photos[0] in files else [],
+    return [{"id": i, "photos": [str(a) for a in photos], "kind": kind, "answer": answer, "allowed": allowed, "draft": draft or ({"best": [best]} if type(best) is int else None), "file": facts.of_file(files[photos[0]]) if photos[0] in files else [],
              "measured": facts.of_pixels(kind, known[photos[0]], others.get(kind)) if photos[0] in known and kind in quality.KINDS else {},
-             "technical": craft.get(str(photos[0]))} for i, photos, kind, answer, draft, best in rows]
+             "technical": craft.get(str(photos[0]))} for i, photos, kind, answer, draft, best, allowed in rows]
 
 
 def open_photos(pipe, user: UUID, ids: list[UUID]) -> set[UUID]:
@@ -161,23 +161,47 @@ def shift(conn, user: UUID) -> dict[str, float]:
     return {k: round(sum(v) / (len(v) + CAREFUL), 2) for k, v in off.items()}
 
 
+def critics(settings) -> list[str]:
+    """The providers that get the photos to draft."""
+    return sorted({settings.models[m].provider for m in settings.critics})
+
+
+# Whether one photo may go to one provider now: allowed by the person it is laid out for, to this provider, not held back, and in
+# nothing somebody refused to send. The last list: every version of the same shot, RAW and JPEG.
+MAY = """SELECT 1 FROM almanac.quality_task t WHERE t.id=%s AND t.allowed_by = t.user_id AND %s = ANY(t.allowed_to)
+    AND EXISTS (SELECT 1 FROM almanac.moment_asset a WHERE a.asset_id = t.photos[1])
+    AND NOT EXISTS (SELECT 1 FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.asset_id = t.photos[1] AND (a.left_out IS NOT NULL OR m.upload='refused'))
+    AND NOT EXISTS (SELECT 1 FROM almanac.refused_asset r WHERE r.asset_id = ANY(%s::uuid[]))"""
+
+
+def allow(pipe, user: UUID, tasks: list[str], told: list[str]) -> int:
+    """Record that these photos may be sent. Only what this person can see now, and only to providers the page named."""
+    to = critics(pipe.settings)
+    if not to or not set(to) <= set(told):
+        raise ValueError("who gets the pictures has changed: please load the page again")
+    rows = pipe.conn.execute("SELECT id, photos[1] FROM almanac.quality_task WHERE user_id=%s AND id = ANY(%s) AND cardinality(photos)=1 AND draft IS NULL", (user, tasks)).fetchall()
+    seen = open_photos(pipe, user, [a for _, a in rows])
+    return pipe.conn.execute("UPDATE almanac.quality_task SET allowed_by=%s, allowed_to=%s, allowed_at=now() WHERE id = ANY(%s)", (user, to, [i for i, a in rows if a in seen])).rowcount
+
+
 def draft(pipe, user: UUID, gateway, limit: int = 1000, workers: int = 6) -> dict[str, int]:
-    """Have the critics draft the photos laid out for this person. Paid, and it sends a small copy of each photo: only after they said so.
-    Photos held back since are not sent, and the gateway refuses those of owners without consent. gateway: makes one for a thread, with
+    """Have the critics draft the photos laid out for this person. Paid, and it sends a small copy of each photo: only those they allowed (`allow`),
+    looked up again just before each is sent. The gateway refuses those of owners without consent. gateway: makes one for a thread, with
     a database connection of its own."""
-    rows = pipe.conn.execute("SELECT id, photos[1], guess->>'kind' FROM almanac.quality_task WHERE user_id=%s AND cardinality(photos)=1 AND draft IS NULL ORDER BY position LIMIT %s", (user, limit)).fetchall()
+    rows = pipe.conn.execute("SELECT id, photos[1], guess->>'kind' FROM almanac.quality_task WHERE user_id=%s AND cardinality(photos)=1 AND draft IS NULL AND allowed_by=user_id ORDER BY position LIMIT %s", (user, limit)).fetchall()
     ids, models = [r[1] for r in rows], pipe.settings.critics
     if not ids or not models:
         return {}
-    may = open_photos(pipe, user, ids) & {a for a, in pipe.conn.execute("SELECT asset_id FROM almanac.moment_asset WHERE asset_id = ANY(%s) AND left_out IS NULL", (ids,))}
+    may = open_photos(pipe, user, ids)
     said = measured(pipe, [a for a in ids if a in may])
     craft = technical(pipe, said, {str(a): k for _, a, k in rows})
     paths = {a: p and map_path(p, pipe.settings.path_map) for a, p in zip(ids, pipe.db.previews(ids))}
     ready = [(task, a, kind, sorted(pipe.db.owners_of([a]))) for task, a, kind in rows if a in may and str(a) in said and paths[a]]
+    same = {i: s for o in {o for *_, owners in ready for o in owners} for s in pipe.library(o).shots() for i in s}
     own = threading.local()
 
     def one(job):
-        _, a, kind, owners = job
+        task, a, kind, owners = job
         if not hasattr(own, "gateway"):
             own.gateway = gateway()
         out = []
@@ -186,6 +210,8 @@ def draft(pipe, user: UUID, gateway, limit: int = 1000, workers: int = 6) -> dic
         except OSError:
             return None
         for m in models:
+            if not own.gateway.conn.execute(MAY, (task, pipe.settings.models[m].provider, same.get(str(a), [str(a)]))).fetchone() or a not in open_photos(pipe, user, [a]):
+                return False
             try:
                 out.append(critic.draft(own.gateway.run(pipe.settings.models[m], req, owners)))
             except (InvalidModelOutput, RequestRejected):
@@ -194,7 +220,7 @@ def draft(pipe, user: UUID, gateway, limit: int = 1000, workers: int = 6) -> dic
     done = Counter({"not sent": len(rows) - len(ready)})
     with ThreadPoolExecutor(workers) as pool:
         for (task, *_), said_ in zip(ready, pool.map(one, ready)):
-            done["drafted" if said_ else "failed"] += 1
+            done["drafted" if said_ else "not sent" if said_ is False else "failed"] += 1
             if said_:
                 pipe.conn.execute("UPDATE almanac.quality_task SET draft=%s, drafted_by=%s WHERE id=%s AND user_id=%s", (Jsonb(said_), "+".join(models), task, user))
     return dict(done)
