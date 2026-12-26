@@ -2,7 +2,8 @@
 
 **State:** photos are measured and laid out for a person to judge (`python -m almanac quality`, then "Photo quality" on the page). **Nothing is picked
 or rejected by quality yet.** Albums keep every photo that is not private, received or a paper, and of a burst the first frame, unless another is a
-favourite. Key pictures are chosen by the label models from 256 px tiles, which cannot show whether a photo is sharp.
+favourite. Key pictures are chosen by the label models from 256 px tiles, which cannot show whether a photo is sharp. The "Tags" page shows what the server thinks of each photo and takes corrections: a photo a person
+leaves out is in no album, one they call one of the best comes first, and a frame they choose stands for its picture.
 
 ## Good depends on the kind of photo
 `contracts/quality.toml` lists twelve kinds, each with what good means and what has to be sharp:

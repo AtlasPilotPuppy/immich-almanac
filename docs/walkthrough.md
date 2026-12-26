@@ -50,9 +50,18 @@ only if they ask for it, kept, and brought up to date with every run by comparin
 people on old prints stay out. Switched off, it is kept but no longer updated, and can be deleted. Writers get one thing from it: earlier visits to
 a town, counted only from allowed sets whose photos everybody on the trip may see; the text ends with their go-ahead.
 
+## Looking through the tags
+
+"Tags" on the page shows a trip occasion by occasion: every label with how many models saw it, each model's sentence, and each photo with its kind,
+sharpness, light and the number of frames behind it (`almanac/tags.py`). Labels can be switched off, added or confirmed. For a photo one can set the
+kind, sharpness, subject, light, "one of the best" or "leave out", and choose which frame stands for the picture. A person's word wins and stays through
+every rebuild. Frames and album photos follow with the next build, captions when they are written again. Nothing leaves the server. "Maybe soft" only
+means among the softest eighth of its kind, not that the photo is bad.
+
 ## Weak spots
 
-1. Sheets that were allowed before stacking came first still show the same picture more than once. A new sheet needs a new look.
+1. Sheets that were allowed before stacking came first still show the same picture more than once. `Pipeline.redraw` draws new ones, but each
+   needs a new look, and the models are asked again.
 2. The choice of the sharper frame has not been compared with people's own choices yet: see [quality gate](pipeline/quality-gate.md).
 3. Moments of fewer than four different pictures get no labels and no caption, though they are in the album.
 4. The local tag hint can be wrong and is still shown to the models.

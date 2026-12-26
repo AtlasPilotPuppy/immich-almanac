@@ -22,8 +22,9 @@ def stacked(p, shown) -> list[list[int]]:
 
 
 def best_first(stack: list[int], liked, kind: str, measured: list[dict | None]) -> list[int]:
-    """The one a person marked, else the one that is clearly sharper where this kind of photo has to be sharp, else the first."""
+    """liked: as almanac.moments.trips.Photos.rank. The one a person marked, else the one that is clearly sharper where this kind of photo has to be sharp, else the first."""
     top = max(range(len(stack)), key=lambda n: (liked[stack[n]], -n))
-    if not liked[stack[top]] and all(measured):
-        top = quality.sharpest(kind, measured) or 0
+    fine = [n for n in range(len(stack)) if liked[stack[n]] >= 0]  # not what a person wants left out
+    if liked[stack[top]] == 0 and all(measured[n] for n in fine):
+        top = fine[quality.sharpest(kind, [measured[n] for n in fine]) or 0]
     return [stack[top], *(x for n, x in enumerate(stack) if n != top)]

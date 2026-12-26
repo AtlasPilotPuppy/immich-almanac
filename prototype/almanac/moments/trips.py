@@ -35,6 +35,8 @@ class Photos:
     held: set = field(default_factory=set)  # photos of shots held back in any version, see almanac.similarity.raw
     prints: set = field(default_factory=set)  # photos taken of old printed photographs: true of the day, but they show another time
     behind: dict[str, str] = field(default_factory=dict)  # frame -> the better frame of the same picture, see almanac.similarity.frames
+    marks: dict[str, dict] = field(default_factory=dict)  # photo -> what a person said of it, see almanac.tags
+    kinds: dict | None = None  # photo -> kind of photo, worked out when it is first needed
     _bases: tuple | None = None
     _shots: list | None = None
     _finished: dict | None = None
@@ -52,10 +54,17 @@ class Photos:
                 vecs[at[i]] = v
         return cls(cols, when, raw, fill(when, raw) if len(when) else raw, ((when - NIGHT) // DAY).astype(int), vecs)
 
+    def rank(self) -> list[int]:
+        """How much a person wants each photo: more than 0 if they marked it, here or in Immich, and less if it is to be left out."""
+        def one(a, liked):
+            said = self.marks.get(a, {})
+            return 1000 if said.get("top") else -1 if said.get("keep") == "out" else liked + 500 * (said.get("keep") == "best")
+        return [one(a, x) for a, x in zip(self.rows["id"], self.rows["liked"])] if self.marks else self.rows["liked"]
+
     def shots(self) -> list[list[str]]:
         """Photos saved both as RAW and as a finished picture; see almanac.similarity.raw."""
         if self._shots is None:
-            self._shots = raw.shots(self.rows["id"], self.rows["file"], self.when, self.rows["liked"])
+            self._shots = raw.shots(self.rows["id"], self.rows["file"], self.when, self.rank())
         return self._shots
 
     def finished(self) -> dict[str, list[str]]:
@@ -79,7 +88,7 @@ class Photos:
         own = self.own_place[keep]
         return Photos(rows, self.when[keep], own, fill(self.when[keep], own) if keep.any() else own, self.day[keep],
                       None if self.vecs is None else self.vecs[keep], self.left_out,
-                      None if self.guest is None else self.guest[keep], self.bases(), held=self.held, prints=self.prints, behind=self.behind)
+                      None if self.guest is None else self.guest[keep], self.bases(), held=self.held, prints=self.prints, behind=self.behind, marks=self.marks)
 
     def counts(self, i) -> bool:
         """Whether this photo says anything about where this person was and with whom."""
@@ -292,7 +301,8 @@ def for_album(photos, lib):
     """Photos worth showing: no strays, no private ones, no RAW file beside its finished picture, one of each burst, stack or
     shared copy."""
     kept, checksums = [], {}
-    shows = lambda p, i: not (p.rows["id"][i] in p.left_out or p.rows["id"][i] in p.held or not p.counts(i) or p.rows["spare"][i] or not p.rows["preview"][i])
+    rank = {o: lib(o).rank() for o in {o for o, _ in photos}}
+    shows = lambda p, i: not (p.marks.get(p.rows["id"][i], {}).get("keep") == "out" or p.rows["id"][i] in p.left_out or p.rows["id"][i] in p.held or not p.counts(i) or p.rows["spare"][i] or not p.rows["preview"][i])
     there = {lib(o).rows["id"][i] for o, i in photos if shows(lib(o), i)}
     for o, i in photos:
         p = lib(o)
@@ -305,7 +315,7 @@ def for_album(photos, lib):
                      and float(p.vecs[i] @ p.vecs[kept[k][1]]) >= ALIKE), None)
         if twin is None:
             kept.append((o, i))
-        elif r["liked"][i] > r["liked"][kept[twin][1]]:
+        elif rank[o][i] > rank[o][kept[twin][1]]:
             kept[twin] = (o, i)
     days = defaultdict(list)
     for o, i in kept:
@@ -313,8 +323,8 @@ def for_album(photos, lib):
             days[int(lib(o).day[i])].append((o, i))
     drop = set()
     for v in days.values():  # those somebody marked, then some from the whole day
-        ranked = sorted(v, key=lambda x: -lib(x[0]).rows["liked"][x[1]])
-        marked = [x for x in ranked if lib(x[0]).rows["liked"][x[1]]][:PRINTS]
+        ranked = sorted(v, key=lambda x: -rank[x[0]][x[1]])
+        marked = [x for x in ranked if rank[x[0]][x[1]] > 0][:PRINTS]
         rest = [x for x in v if x not in marked]
         room = PRINTS - len(marked)
         drop |= set(v) - set(marked) - set(even(rest, room) if room > 1 else rest[:room])

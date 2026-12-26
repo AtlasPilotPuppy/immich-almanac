@@ -121,6 +121,7 @@ class Pipeline:
             since = self.settings.date_floor
             self._libraries[owner] = Photos.of(self.db.library(owner, since), self.db.vectors(owner, since) if vectors else ())
             origin.sort_out(self._libraries[owner])
+            self._libraries[owner].marks = self._marks(owner)
             self._libraries[owner].left_out = {str(a): why for a, why in self.conn.execute(
                 "SELECT asset_id, left_out FROM almanac.moment_asset JOIN almanac.moment m ON m.id = moment_id "
                 "WHERE m.owner_id=%s AND left_out IS NOT NULL", (owner,))}
@@ -130,6 +131,14 @@ class Pipeline:
             self._libraries[owner].prints = {str(a) for a, in self.conn.execute(
                 "SELECT asset_id FROM almanac.moment_asset JOIN almanac.moment m ON m.id = moment_id WHERE m.owner_id=%s AND print", (owner,))}
         return self._libraries[owner]
+
+    def _marks(self, owner: UUID) -> dict[str, dict]:
+        return {a: said for a, said in self.conn.execute("SELECT p.asset_id::text, p.said FROM almanac.photo_mark p JOIN almanac.moment_asset a ON a.asset_id = p.asset_id "
+                                                         "JOIN almanac.moment m ON m.id = a.moment_id WHERE m.owner_id=%s", (owner,))}
+
+    def reread_marks(self, owner: UUID) -> None:
+        if p := self._libraries.get(owner):
+            p.marks, p._shots, p._finished = self._marks(owner), None, None
 
     def held_shots(self, owner: UUID) -> set[str]:
         """Both versions of every shot saved as RAW and JPEG of which one is held back. Read afresh: a person may just have said so."""
@@ -148,7 +157,9 @@ class Pipeline:
             faces, shutter = self.db.face_counts(owner), self.db.shutters(owner, self.settings.date_floor)
             kind = dict(zip(flat, kinds(p.vecs[flat], self.tagger.text, np.array([faces.get(ids[i], 0) for i in flat]),
                                         np.array([seconds(shutter.get(ids[i])) or np.nan for i in flat], float))[0]))
-            many = [frames.best_first(s, p.rows["liked"], kind[s[0]], [said.get(ids[i]) for i in s]) for s in many]
+            kind |= {i: p.marks[ids[i]]["kind"] for i in flat if "kind" in p.marks.get(ids[i], {})}
+            rank = p.rank()
+            many = [frames.best_first(s, rank, kind[s[0]], [said.get(ids[i]) for i in s]) for s in many]
         behind = {ids[i]: ids[s[0]] for s in many for i in s[1:]}
         top = {ids[i] for i in shown}
         return behind | {r: behind.get(f, f) for r, finished in p.finished().items() if r in top for f in finished[:1] if f in top}
@@ -607,6 +618,12 @@ class Pipeline:
                         if len(out) >= limit:
                             return out
         return out
+
+    def redraw(self, moments: list[str]) -> int:
+        """Draw new sheets also for sets somebody allowed. Their go-ahead was for the old sheet, so it ends, and what was written from
+        it waits until the new one was looked at."""
+        self.conn.execute("UPDATE almanac.moment SET upload='waiting', allowed_sha=NULL WHERE id = ANY(%s) AND upload='allowed'", (moments,))
+        return self.prepare(moments)
 
     def prepare(self, chosen: list[str]) -> int:
         """Draw the contact sheets. Only what is drawn here can be allowed, and only what is allowed can be sent."""

@@ -210,6 +210,8 @@ class Composer:
             for who, a in answers.items():  # tile numbers count on the sheet that model saw
                 sheet = saw.get(who) or _even(photos)
                 best.update(sheet[t] for t in detect.best({who: a}) if 0 <= t < len(sheet))
+            for a, in self.conn.execute("SELECT asset_id FROM almanac.photo_mark WHERE said->>'keep' = 'best' AND asset_id = ANY(%s)", (tiles,)).fetchall():
+                best[a] += 4  # more than all models together: a person called it one of the best
             start, end = start.astimezone(timezone.utc), end.astimezone(timezone.utc)  # local time at the place, stored as if it were UTC
             out.append({"id": mid, "owner": owner, "start": start, "end": end,
                         "day": f"{start:%A} {_part_of_day(start.hour)}",

@@ -18,7 +18,7 @@ from uuid import UUID
 
 import psycopg
 
-from almanac import captions, compose, graph, profile, taxonomy
+from almanac import captions, compose, graph, profile, tags, taxonomy
 from almanac.jobs import Queue
 from almanac.ledger import Ledger
 from almanac.pipeline import Pipeline
@@ -27,6 +27,7 @@ from almanac.source.paths import map_path
 
 PAGE = Path(__file__).with_name("page.html")
 VERSION = 1
+LISTED = 30  # seconds
 
 
 class Site:
@@ -37,6 +38,7 @@ class Site:
         self.pipe, self.user, self.lock = pipe, user, threading.RLock()
         self.names = {str(k): v for k, v in pipe.db.user_names().items()}
         self._groups, self._read, self._recalled = [], 0.0, 0.0
+        self._listed: dict[UUID, float] = {}  # photos the tags page has just shown, and when
         self.health_file = pipe.settings.data_dir / f"health-{user}.json"
 
     @property
@@ -208,9 +210,14 @@ class Site:
         if kind == "quality" and re.fullmatch(r"[0-9a-f-]{36}", key):  # large: a small copy hides whether it is sharp
             asset = UUID(key)
             asked = self.pipe.conn.execute("SELECT 1 FROM almanac.quality_task WHERE user_id=%s AND %s = ANY(photos)", (self.user, asset)).fetchone()
-            if not asked or asset not in ask.open_photos(self.pipe, self.user, [asset]):
+            if not (asset in ask.open_photos(self.pipe, self.user, [asset]) if asked else self._tag_photo(asset, change=False)):
                 return None
             path = self.pipe.db.previews([asset])[0]
+            path = path and map_path(path, self.pipe.settings.path_map)
+            return Path(path).read_bytes() if path and Path(path).is_file() else None
+        if kind == "tag" and re.fullmatch(r"[0-9a-f-]{36}", key):
+            asset = UUID(key)
+            path = self.pipe.db.thumbnails([asset])[0] if self._shown_tag(asset) else None
             path = path and map_path(path, self.pipe.settings.path_map)
             return Path(path).read_bytes() if path and Path(path).is_file() else None
         if kind == "caps":
@@ -237,7 +244,55 @@ class Site:
         data = path.read_bytes()  # and only the very file that was drawn from those photos
         return data if hashlib.sha256(data).hexdigest() == row[1] else None
 
+    def _tagged(self, trip: str) -> tuple[bool, bool]:
+        """(this person may see the tags of a trip, and correct them). Whoever was on it may do both."""
+        row = self.pipe.conn.execute("SELECT t.members FROM almanac.trip t WHERE t.id=%s AND " + self.pipe.THEIRS, (trip, self.user, list(self.pipe.pool_members(self.user)))).fetchone()
+        if not row:
+            return False, False
+        if self.user in row[0]:
+            ours = any(g.members == tuple(sorted(row[0])) for g in self.groups)
+            return ours, ours
+        return self.pipe.open_to(self.user, trip), False
+
+    def _tag_set(self, moment: str, change: bool = True) -> UUID | None:
+        """Whose set it is, if this person can open all of it and it is in a trip whose tags they may correct (or see)."""
+        rows = self.pipe.conn.execute("SELECT m.owner_id, x.trip_id FROM almanac.moment m JOIN almanac.trip_moment x ON x.moment_id = m.id WHERE m.id=%s", (moment,)).fetchall()
+        return rows[0][0] if rows and any(self._tagged(t)[change] for _, t in rows) and moment in self.pipe.viewable(self.user, [moment]) else None
+
+    def _shown_tag(self, asset: UUID) -> bool:
+        """Whether a picture of the tags page may be sent. The trip was checked when the page was made, half a minute ago at most; whether
+        the photo is still shared and not held back is always asked again."""
+        if time.monotonic() - self._listed.get(asset, -LISTED) < LISTED:
+            return bool(self.pipe.db.visible_to(self.user, [asset])) and self.pipe.conn.execute("SELECT 1 FROM almanac.moment_asset WHERE asset_id=%s AND left_out IS NULL", (asset,)).fetchone() is not None
+        if self._tag_photo(asset, change=False):
+            self._listed[asset] = time.monotonic()
+            return True
+        return False
+
+    def _tag_photo(self, asset: UUID, change: bool = True) -> UUID | None:
+        row = self.pipe.conn.execute("SELECT moment_id FROM almanac.moment_asset WHERE asset_id=%s AND left_out IS NULL", (asset,)).fetchone()
+        owner = self._tag_set(row[0], change) if row else None
+        return owner if owner and asset in ask.open_photos(self.pipe, self.user, [asset]) else None
+
     def post(self, path: str, body: dict) -> dict:
+        if path == "tags":
+            see, change = self._tagged(str(body["trip"]))
+            if not see:
+                raise ValueError("not a trip of yours")
+            said, now = tags.page(self.pipe, self.user, str(body["trip"]), max(0, int(body.get("skip") or 0)), body.get("unsure") is True), time.monotonic()
+            self._listed = {a: t for a, t in self._listed.items() if now - t < LISTED} | {UUID(a): now for s in said["sets"] for x in s["photos"] for a in x["frames"]}
+            return {**said, "change": change}
+        if path == "tag":
+            if not self._tag_set(str(body["set"])):
+                raise ValueError("not a set of yours")
+            tags.correct(self.pipe, str(body["set"]), body["labels"])
+            return {"ok": True}
+        if path == "mark":
+            asset = UUID(str(body["photo"]))
+            if not (owner := self._tag_photo(asset)):
+                raise ValueError("not a photo of yours")
+            tags.mark(self.pipe, self.user, owner, asset, body["said"])
+            return {"ok": True}
         if path == "profile":
             now = profile.load(self.pipe.conn, self.user)
             p = profile.clean({"apart": now.apart, "relations": now.relations, "periods": now.periods, "names": now.names, "signs": now.signs, "graph": now.graph} | body | {"voice": now.voice, "voices": now.voices}, self.pipe.settings)
@@ -346,7 +401,7 @@ def serve(pipe: Pipeline, user: UUID, port: int = 8766, ready=print, build: list
 
         def do_POST(self):
             size, path = int(self.headers.get("Content-Length") or 0), self.inside()
-            if path not in ("profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "stacks", "graph") or not 0 < size < 400_000:
+            if path not in ("profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "stacks", "graph", "tags", "tag", "mark") or not 0 < size < 400_000:
                 return self.reply(404)
             body = self.rfile.read(size)
             self.answer(lambda: site.post(path, json.loads(body)))

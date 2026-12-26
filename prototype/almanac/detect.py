@@ -105,6 +105,12 @@ def ask(gateway: Gateway, settings: Settings, route: str, req: Request, owner, k
         raise failed
 
 
+def asked(conn, moment: str) -> dict[str, dict]:
+    """{model: answer} given for the very sheet this set has now: those models need not be asked again."""
+    same = {r[0] for r in conn.execute("SELECT a.source FROM almanac.answer a JOIN almanac.moment m ON m.id = a.moment_id WHERE m.id=%s AND a.tiles IS NOT DISTINCT FROM m.tiles", (moment,))}
+    return {k: v for k, v in current(conn, moment).items() if k in same}
+
+
 def current(conn, moment: str) -> dict[str, dict]:
     """{who: answer} for a set as it is now. What a model said of other photos than the set still shows does not count: its words
     could tell of one that was taken out. What a person said of it stays. Always in the same order: a card that only reads
