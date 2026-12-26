@@ -70,10 +70,25 @@ The samples are small; treat the numbers as direction, not accuracy.
 | OpenStreetMap | ODbL | credit; share-alike on a published derived database |
 | KBpedia | CC BY 4.0 | |
 
-## Next test
+## Does it help a model recognise activities? Barely
 
-On the labelled moments, run the same cheap model with and without a line such as "Within 1 km: small airfield".
-Adopt it only if activity agreement rises and moments merely *near* a place do not get worse.
+80 labelled moments, the same model with and without the place layer (`eval/benchkit/places.py`):
+
+| Model | Kind only | Names | Names and coordinates |
+|---|---|---|---|
+| GLM 5.3 Flash | | 0.00 | 0.00 |
+| HY4 Flash | -0.01 | 0.00 | -0.01 |
+| HY4.1 Flash | | | 0.00 |
+| GPT-6 Luna | | +0.01 | +0.05 [0.00, 0.09] |
+
+Change in activity agreement (0 to 1). One small gain among seven comparisons may be chance. The reference
+answers partly started from suggestions made without the layer, which counts slightly against it.
+**So: use the layer for titles, captions, search and trips; leave it optional for detection.**
+
+## Lessons from reading the output
+
+- Air crash and accident sites came back as "ruins". They are now filtered by name.
+- Several private strips side by side all looked visited. Only the nearest counts, and only when standing at it.
 
 Sources: [KBpedia guide](https://www.kbpedia.org/docs/how-to-use-the-knowledge-graph/),
 [KBpedia repository](https://github.com/KBpedia/kbpedia), [OurAirports data](https://ourairports.com/data/),

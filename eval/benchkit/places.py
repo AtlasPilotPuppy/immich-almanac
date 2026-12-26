@@ -13,6 +13,7 @@ from __future__ import annotations
 import csv
 import json
 import os
+import re
 import sys
 import zipfile
 from collections import defaultdict
@@ -47,6 +48,10 @@ OUTLINES = {"National Park Service": ("national park area", 0), "Lake": ("lake",
             "Alkaline Lake": ("lake", 1), "Glaciated areas": ("glacier", 2), "Range/mtn": ("mountain range", 0),
             "Desert": ("desert", 0), "Island": ("island", 0)}
 MANY_DAYS = 21
+# Accident and crime sites are mapped as "ruins" or "monuments". They never belong in a family album.
+TRAGIC = re.compile(r"(?i)\b(flight \w*\d|air ?crash|crash(es)?|collision|disaster|derailment|massacre|murders?|killings?|"
+                    r"shootings?|bombings?|attacks?|execution|genocide|concentration camp|extermination|suicide|"
+                    r"cemetery|graveyard|mass grave|prison|jail)\b")
 
 
 def km(lat, lon, lats, lons):
@@ -73,7 +78,7 @@ def outline_km(lat, lon, rings):
 class Index:
     def __init__(self, points, outlines):
         """points: (lat, lon, name, kind, reach, source); outlines: (name, kind, reach, [rings of lon, lat])."""
-        self.points = sorted(points)
+        self.points = sorted(p for p in points if not TRAGIC.search(p[2]))
         self.lat = np.array([p[0] for p in self.points])
         self.lon = np.array([p[1] for p in self.points])
         self.reach = np.array([p[4] for p in self.points])
@@ -127,7 +132,10 @@ def load(folder=FOLDER):
             if rings:
                 kind, reach = OUTLINES[p["featurecla"]]
                 kind = clean(p.get("unit_type")).lower() or kind
-                outlines.append((clean(p.get("name_en") or p.get("unit_name") or p.get("name")), kind, reach, rings))
+                name = re.sub(r" NP$", " National Park", clean(p.get("name_en") or p.get("unit_name") or p.get("name")))
+                if kind == "lake" and name and not re.search(r"(?i)lake|lago|lac |sea|loch|lough", name):
+                    name += " Lake"
+                outlines.append((name, kind, reach, rings))
     return Index(points, outlines)
 
 

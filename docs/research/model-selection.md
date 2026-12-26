@@ -1,5 +1,12 @@
 # Model selection
 
+> **Family photos, first result (80 labelled moments).** Right activity group: 0.86 for both Luna Decisions and HY4
+> Flash. Exact activity: Luna Decisions 0.78 in two steps and 0.75 in one; HY4 Flash 0.70 and 0.74. The intervals
+> overlap, so two steps are not proven better; keep them because people browse by group. All dimensions in one request:
+> GLM 5.3 Flash agrees most on activities (0.74), then HY4 Flash 0.70, HY4.1 Flash 0.68, Luna 0.66. 62 of the 80
+> answers started from suggestions by GLM, Luna and HY4 Flash, which flatters those three; on the 18 made without
+> suggestions they score 0.46-0.51. No "best 4" question was answered, so highlight picking is untested on family photos.
+
 Checked 2026-12-25. **Measured on public photos. Family photos are still to be tested and decide.**
 Decision: [0004](../decisions/0004-models-per-task.md).
 

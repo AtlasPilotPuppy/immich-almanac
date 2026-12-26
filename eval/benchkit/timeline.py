@@ -1,6 +1,6 @@
 """Outings and trips above moments, from time and place only. Local: no model and no upload.
 
-    python -m benchkit.timeline    # BENCH_DSN: build them for the restored library, compare with its albums
+    python -m benchkit.timeline    # BENCH_DSN: build them for the restored library and count them
 
 Photos of one owner in time order -> outings (one day, one area) -> trips (nights away from every home;
 chapters are runs of nights around one base) or, near home, multi-day events (neighbouring busy days). Rules: docs/pipeline/moments-and-trips.md.
@@ -123,12 +123,8 @@ def main():
             from asset a left join asset_exif e on e."assetId" = a.id
             where a.type = 'IMAGE' and a."deletedAt" is null and a.visibility = 'timeline'
               and a."localDateTime" >= '2022-01-01' order by 1, 2""").fetchall()
-        albums = defaultdict(list)
-        for album, asset in conn.execute("""select x."albumId"::text, x."assetId"::text from album_asset x
-                                            join album b on b.id = x."albumId" where b."deletedAt" is null"""):
-            albums[album].append(asset)
     owner = np.array([r[0] for r in rows])
-    where, found, near, total = {}, {}, {}, Counter()
+    found, near, total = {}, {}, Counter()
     for o in np.unique(owner):
         ix = np.flatnonzero(owner == o)
         when = np.array([rows[i][1] for i in ix])
@@ -140,43 +136,16 @@ def main():
         near[o] = events(when, found[o])
         total["events near home"] += len(near[o])
         total["owner half-years with several homes"] += sum(len(h) > 1 for h in home.values())
-        far = np.array([d // 182 in home and not np.isnan(p[0]) and from_home(p, home[d // 182]) > AWAY_KM
-                        for d, p in zip(day, place)])
         starts = outings(when, place)
         total.update(photos=len(ix), own_place=int((~np.isnan(raw[:, 0])).sum()),
                      placed=int((~np.isnan(place[:, 0])).sum()), outings=len(starts),
                      outings_6=int((np.diff(np.r_[starts, len(ix)]) >= 6).sum()), trips=len(found[o]))
-        for i, d, f, p in zip(ix, day, far, place):
-            where[rows[i][4]] = (o, int(d), None if np.isnan(p[0]) else bool(f))
+        for d in day:
             total["photos on trips"] += any(a <= d <= b for a, b, _ in found[o])
     print(dict(total))
     nights = Counter(min(b - a, 15) for t in found.values() for a, b, _ in t)
     print("nights away (15 = 15 or more):", sorted(nights.items()))
     print("chapters:", sorted(Counter(len(c) for t in found.values() for *_, c in t).items()))
-    scores = defaultdict(list)
-    for assets in albums.values():
-        got = [where[a] for a in assets if a in where]
-        if len(got) < 20:
-            continue
-        o = Counter(g[0] for g in got).most_common(1)[0][0]
-        days = np.array(sorted(d for w, d, _ in got if w == o))
-        first, last = np.quantile(days, [0.02, 0.98]).round()  # ignore a few misdated photos
-        if not 1 <= last - first <= 45 or len(days) < 20:
-            continue
-        seen = [f for w, _, f in got if w == o and f is not None]
-        kind = "no location" if len(seen) < len(days) / 4 else "away" if np.mean(seen) > 0.5 else "near home"
-
-        def share(spans):
-            return max((np.mean((days >= a) & (days <= b)) for a, b in spans), default=0)
-
-        def overlap(spans):
-            return max(((min(b, last) - max(a, first) + 1) / (max(b, last) - min(a, first) + 1) for a, b in spans), default=0)
-        whole = [(a, b) for a, b, _ in found[o]] + near[o]
-        parts = [c for *_, chapters in found[o] for c in chapters]
-        scores[kind].append((share(whole) >= 0.8, overlap(whole + parts) >= 0.5))
-    for kind, s in sorted(scores.items()):
-        inside, same = np.array(s).sum(0)
-        print(f"albums of 2-46 days, {kind}: {len(s)}; inside one trip or event {inside}, about the same dates {same}")
 
 
 if __name__ == "__main__":

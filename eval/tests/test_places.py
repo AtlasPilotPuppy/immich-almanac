@@ -30,3 +30,9 @@ def test_each_level_tells_a_model_only_what_was_agreed():
     assert "Coordinates" not in places.text({**hint, "spot": None}, "coordinates")
     with pytest.raises(ValueError):
         places.text(hint, "everything")
+
+
+def test_accident_and_crime_sites_are_never_offered():
+    bad = ["Example Air Flight 867", "1983 Example runway collision", "Example Massacre", "Old Prison"]
+    index = places.Index([(44.5, -110.2, n, "ruins", 1.5, "x") for n in [*bad, "Old Fort"]], [])
+    assert [p["name"] for p in index.near(44.5, -110.2)] == ["Old Fort"]

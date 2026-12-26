@@ -68,14 +68,24 @@ Consecutive moments more than 50 km from home, spanning at least one night. Brid
 location if the days on both sides are away; split when more than 2 calendar days are missing.
 Start from `trip_detection.py` in immich-memories (MIT, research/prior-art.md).
 
-Prototype: `eval/benchkit/timeline.py`. Checked against albums people had already made (2-46 days):
-it finds most, not all, of those away from home. Known misses: photos without a location, and albums
-that are one part of a longer journey, which should match a chapter.
+Prototype: `eval/benchkit/timeline.py`. It is checked by people accepting or correcting trips, never
+against albums they made earlier: hand-made names and groupings are inconsistent.
+
+### Titles and descriptions
+
+Prototype: `eval/benchkit/triptext.py`, from the place layer (research/knowledge-graphs.md) and the
+moments' answers, with no image sent.
+- **Title:** the smallest area that covers the trip: a park, desert or island on at least 30% of its days,
+  else a town on at least 60%, else regions, else countries.
+- **Activity in the title** ("Flying in ...") only when at least half of the moments looked at show it.
+  A nearby airfield is not evidence of flying.
+- **Visited** means photos were taken there. Anything else is "near, to confirm".
+- **Never offered:** accident, crime and burial sites. Open data lists many of them as ruins or monuments.
+- A writing model gets these facts and may not add places, people or events that are not in them.
 
 ## Multi-day events near home
 
-Dates and photo counts alone are not enough: "neighbouring busy days" found almost none of the albums
-people had made near home. Join neighbouring outings (at most 2 days apart) when they share an
+Dates and photo counts alone only show busy days, not why they belong together. Join neighbouring outings (at most 2 days apart) when they share an
 occasion label (wedding, festival, visit) or mostly the same recognised people beyond the household.
 Needs activity labels and faces, so it runs after detection. Use busy days only to rank what to offer.
 
