@@ -24,7 +24,9 @@ SHORT = """You judge photographs like an experienced photo editor choosing for a
 
 def picture(path, side: int = SIDE) -> bytes:
     """What is sent: small, and without anything the camera wrote into the file."""
-    image = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+    image = Image.open(path)
+    image.draft("RGB", (side, side))  # a JPEG is made smaller while it is read, never below this size
+    image = ImageOps.exif_transpose(image).convert("RGB")
     image.thumbnail((side, side), Image.Resampling.LANCZOS)
     clean, out = Image.new("RGB", image.size), io.BytesIO()
     clean.paste(image)

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from uuid import UUID
 
 import psycopg
@@ -116,20 +117,22 @@ def lay_out(pipe, user: UUID, photos: list[tuple[UUID, UUID]], told: list[str], 
     barred = _stopped(conn, None if standing else user)
     folder, queue, n = settings.data_dir / "score", Queue(conn), 0
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    for a, path in zip(ids, pipe.db.previews(ids)):
-        i = str(a)
-        if not path or i not in known or i not in said:
-            continue
+
+    def small(path):
         try:
-            picture = critic.picture(map_path(path, settings.path_map), critic.SMALL)
+            return critic.picture(map_path(path, settings.path_map), critic.SMALL) if path else None
         except OSError:
-            continue
-        kind, sha = known[i].kind, hashlib.sha256(picture).hexdigest()
+            return None
+    ids = [a for a in ids if str(a) in known and str(a) in said]
+    with ThreadPoolExecutor(ask.WORKERS) as pool:  # some at a time, so that not all pictures are in memory at once
+        pictures = [(a, x) for n0 in range(0, len(ids), 200) for a, x in _written(folder, ids[n0:n0 + 200], pool.map(small, pipe.db.previews(ids[n0:n0 + 200])))]
+    for a, sha in pictures:
+        i = str(a)
+        kind = known[i].kind
         versions = [UUID(x) for x in same.get(i, [i])]
         if barred & {a, *versions} or conn.execute("SELECT 1 FROM almanac.refused_asset WHERE asset_id = ANY(%s)", (versions,)).fetchone():
+            (folder / f"{i}.jpg").unlink(missing_ok=True)
             continue
-        (folder / f"{i}.jpg").write_bytes(picture)
-        (folder / f"{i}.jpg").chmod(0o600)
         with conn.transaction():
             conn.execute("DELETE FROM almanac.photo_score WHERE stopped_by IS NOT NULL AND asset_id <> %s AND versions && %s AND %s IN (stopped_by, owner_id)", (a, versions, user))  # a new yes is for the shot
             new = conn.execute("INSERT INTO almanac.photo_score (asset_id, owner_id, user_id, standing, allowed_to, allowed_what, ask, versions, sha) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) "
@@ -141,6 +144,18 @@ def lay_out(pipe, user: UUID, photos: list[tuple[UUID, UUID]], told: list[str], 
                 queue.enqueue("score", f"{i}:{sha[:16]}", {"photo": i, "sha": sha}, again=True)
         n += new
     return n
+
+
+def _written(folder, ids, pictures) -> list[tuple[UUID, str]]:
+    """[(photo, hash of its small copy)] of those that could be read. The copies are in the folder now."""
+    out = []
+    for a, picture in zip(ids, pictures):
+        if picture:
+            file = folder / f"{a}.jpg"
+            file.touch(mode=0o600)
+            file.write_bytes(picture)
+            out.append((a, hashlib.sha256(picture).hexdigest()))
+    return out
 
 
 def least(settings) -> int:
