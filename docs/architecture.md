@@ -35,7 +35,7 @@ The page only writes decisions. The worker acts on them, and checks each one aga
 ## Steps for a user
 
 1. **Library check** (free): places, cameras, names by year, and what to improve first.
-2. **About you:** hobbies, own activities and tags, household, model choice, consent. The page says what is missing.
+2. **About you:** hobbies, own activities and tags, who lives with you (guessed, then confirmed), model choice, consent. The page says what is missing.
 3. **Build** (free): moments, trips, and contact sheets for as many moments as the budget covers, trips first.
 4. **Quick look:** the person sees each sheet exactly as it would be sent, and allows or holds it.
 5. **Detection** by the worker. Titles and descriptions are made from facts and answers whenever they are shown.

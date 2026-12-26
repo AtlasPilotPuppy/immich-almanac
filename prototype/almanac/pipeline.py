@@ -14,7 +14,7 @@ import numpy as np
 import psycopg
 from psycopg.types.json import Jsonb
 
-from almanac import detect, groups, health, places, profile, taxonomy
+from almanac import detect, groups, health, household, places, profile, taxonomy
 from almanac.config import Settings, cloud_allowed
 from almanac.jobs import Queue
 from almanac.ledger import Ledger
@@ -161,17 +161,17 @@ class Pipeline:
             gone = [r[0] for r in self.conn.execute("SELECT id FROM almanac.moment WHERE owner_id=%s", (owner,))]
             gone = list(set(gone) - {r[0] for r in rows})
             # Answers follow their photos: a moment gets a new id when its first photo changes.
-            answered = self.conn.execute("SELECT moment_id, source, answer, created_at FROM almanac.answer WHERE moment_id = ANY(%s)", (gone,)).fetchall()
+            answered = self.conn.execute("SELECT moment_id, source, answer, created_at, photos FROM almanac.answer WHERE moment_id = ANY(%s)", (gone,)).fetchall()
             now_in = {a: m for m, photos in counted.items() for a in photos}
             self.conn.execute("DELETE FROM almanac.moment WHERE id = ANY(%s)", (gone,))
             with self.conn.cursor() as cur:
                 cur.executemany("INSERT INTO almanac.moment (id, owner_id, starts_at, ends_at, context) VALUES (%s,%s,%s,%s,%s) "
                                 "ON CONFLICT (id) DO UPDATE SET ends_at=excluded.ends_at, context=excluded.context", rows)
-                for old, source, answer, at in answered:
+                for old, source, answer, at, photos in answered:
                     new, n = Counter(now_in[a] for a in before.get(old, ()) if a in now_in).most_common(1)[0] if before.get(old, set()) & now_in.keys() else (None, 0)
                     if n * 2 > len(before.get(old, ())):
-                        cur.execute("INSERT INTO almanac.answer (moment_id, source, answer, created_at) VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING",
-                                    (new, source, Jsonb(answer), at))
+                        cur.execute("INSERT INTO almanac.answer (moment_id, source, answer, created_at, photos) VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
+                                    (new, source, Jsonb(answer), at, photos))
                 cur.execute("DELETE FROM almanac.moment_asset USING almanac.moment m WHERE m.id = moment_id AND m.owner_id=%s", (owner,))
                 with cur.copy("COPY almanac.moment_asset (moment_id, asset_id, position, left_out, why, score) FROM STDIN") as copy:
                     for row in assets:
@@ -317,7 +317,11 @@ class Pipeline:
 
     def health(self, owner: UUID) -> dict:
         since = self.settings.date_floor
-        return health.check(self.library(owner), self.db.faces(owner, since), self.db.people(owner))
+        library, names, sharing = self.library(owner), self.db.user_names(), set(self.db.partners())
+        out = health.check(library, self.db.faces(owner, since), self.db.people(owner))
+        both = [(b, names.get(b, "")) for a, b in sorted(sharing) if a == owner and (b, a) in sharing and names.get(b, "").strip()]
+        out["lives"] = household.ask(library, self.db.named_faces(owner, since), both, names.get(owner, ""))
+        return out
 
     def build(self, group: groups.Group, sets: int = 0, report=lambda *_: None) -> dict:
         """Everything that is free. sets: how many contact sheets to offer for detection; 0: what the budget allows."""
@@ -468,20 +472,24 @@ class Pipeline:
         """One proposal as a person sees it: their own words if they typed any, else made from the facts so far."""
         row = self.conn.execute("SELECT id, members, source, first_day, last_day, facts, title, description, status "
                                 "FROM almanac.trip WHERE id=%s", (tid,)).fetchone()
-        return self._view(row, *self.own(row[1])[:2]) if row else None
+        return self._view(row, *self.own(row[1])) if row else None
 
     def trips(self, members, source="own") -> list[dict]:
-        own, hobbies, _ = self.own(members)
+        ours = self.own(members)
         rows = self.conn.execute("SELECT id, members, source, first_day, last_day, facts, title, description, status FROM almanac.trip "
                                  "WHERE members=%s AND source=%s ORDER BY last_day DESC, id", (sorted(members), source)).fetchall()
-        return [self._view(r, own, hobbies) for r in rows]
+        return [self._view(r, *ours) for r in rows]
 
-    def _view(self, row, own, hobbies) -> dict:
+    def _view(self, row, own, hobbies, at_home) -> dict:
         tid, members, source, first, last, saved, title, text, status = row
         answers = defaultdict(dict)
-        for m, model, answer in self.conn.execute("SELECT a.moment_id, a.source, a.answer FROM almanac.answer a "
+        for m, model, answer, photos in self.conn.execute("SELECT a.moment_id, a.source, a.answer, a.photos FROM almanac.answer a "
                                                   "JOIN almanac.trip_moment x USING (moment_id) WHERE x.trip_id=%s", (tid,)):
-            answers[m][model] = answer
+            # In an album, an answer counts only while every member can open every photo it was made from.
+            if source != "album" or photos and all(set(photos) <= self.db.visible_to(who, photos) for who in members):
+                answers[m][model] = answer
+        live_here = self.db.names_of(at_home)  # as marked now, which may be after the trip was built
+        saved = {**saved, "people": [x for x in saved["people"] if x.casefold() not in live_here]}
         seen = [{a for a in detect.labels(v, hobbies).get("activity", {"yes": []})["yes"] if a != "other/other" and not a.endswith("/")}
                 for v in answers.values()]
         f = describe.facts(saved["stops"], seen, saved["people"], saved["home"])

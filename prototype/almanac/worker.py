@@ -37,7 +37,8 @@ def own_names(conn, settings, owner) -> dict:
 
 def do_detect(conn: psycopg.Connection, settings: Settings, providers, queue: Queue, job: Job) -> None:
     payload = job.payload
-    row = conn.execute("SELECT owner_id, context, allowed_sha, upload, checked_at > now() - %s::interval FROM almanac.moment WHERE id=%s",
+    row = conn.execute("SELECT owner_id, context, allowed_sha, upload, checked_at > now() - %s::interval, ARRAY(SELECT asset_id FROM "
+                       "almanac.moment_asset WHERE moment_id = id AND left_out IS NULL) FROM almanac.moment WHERE id=%s",
                        (CHECKED, payload["moment"])).fetchone()
     if not row or row[3] != "allowed" or row[2] != payload["sha"]:
         return  # refused, rebuilt or redrawn since: the go-ahead no longer holds
@@ -52,9 +53,9 @@ def do_detect(conn: psycopg.Connection, settings: Settings, providers, queue: Qu
     known = dict(conn.execute("SELECT source, answer FROM almanac.answer WHERE moment_id=%s", (payload["moment"],)).fetchall())
     request = detect.request(row[1], image, own_names(conn, settings, owner), level)
     for model, answer in detect.ask(Gateway(settings, conn, providers), settings, payload["route"], request, owner, known):
-        conn.execute("INSERT INTO almanac.answer (moment_id, source, answer) VALUES (%s,%s,%s) "
-                     "ON CONFLICT (moment_id, source) DO UPDATE SET answer=excluded.answer, created_at=now()",
-                     (payload["moment"], model, Jsonb(answer)))
+        conn.execute("INSERT INTO almanac.answer (moment_id, source, answer, photos) VALUES (%s,%s,%s,%s) "
+                     "ON CONFLICT (moment_id, source) DO UPDATE SET answer=excluded.answer, photos=excluded.photos, created_at=now()",
+                     (payload["moment"], model, Jsonb(answer), row[5]))
         go = conn.execute("SELECT upload = 'allowed' AND allowed_sha = %s FROM almanac.moment WHERE id=%s",
                           (payload["sha"], payload["moment"])).fetchone()
         if not (go and go[0] and queue.renew(job, LEASE)):

@@ -27,7 +27,7 @@ Only stage 6 costs money or leaves the server. Only stage 9 writes to Immich.
 
 | Table | One row per | Holds | Written by |
 |---|---|---|---|
-| `user_setting` | person | consent; hobbies, own names, household, model route, place level | page |
+| `user_setting` | person | consent; hobbies, own names, household, relationships, model route, place level | page |
 | `moment` | occasion | owner, start, end; context (date, towns, nearby places, tag hints, rounded coordinates); hash of the sheet; go-ahead and the hash it covers | build, page |
 | `moment_asset` | photo in a moment | order; why it was left out, what it resembles, score | build |
 | `refused_asset` | photo in a set that was kept here | owner | page |

@@ -159,6 +159,11 @@ class ImmichDB:
             WHERE p."ownerId"=%s AND NOT p."isHidden" AND f."deletedAt" IS NULL AND f."assetDeletedAt" IS NULL AND f."isVisible"
               AND f."assetVisibility"='timeline' GROUP BY 1, 2, 4 ORDER BY 3 DESC""", (owner,)).fetchall()
 
+    def names_of(self, people: set[str]) -> set[str]:
+        """Names given to these persons, in lower case."""
+        return {r[0].casefold() for r in self.conn.execute(
+            """SELECT name FROM public.person WHERE "personGroupId" = ANY(%s::uuid[]) AND name <> ''""", (sorted(people),))} if people else set()
+
     def named_faces(self, owner: UUID, since: date) -> list[tuple[str, str, str]]:
         """(photo, person, name) for people this person has named."""
         return self.conn.execute("""SELECT f."assetId"::text, p."personGroupId"::text, p.name

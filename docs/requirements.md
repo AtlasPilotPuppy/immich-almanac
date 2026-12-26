@@ -75,6 +75,16 @@ Defaults: `contracts/taxonomy/activities.toml`.
 4. Providers and models are the admin's list; users pick a route from it. A router can be one of them.
 5. One approval per trip, then an ordinary Immich album that everyone in the group sees.
 
+## R7. Who lives together
+Almanac guesses who lives with a person and asks: "Do you live with X?". The guess uses libraries shared both ways, and faces
+that person has named which appear at home in at least 15% of the weeks with photos there, over the last year. Nothing counts
+until it is confirmed, and a "no" is remembered. Two people's photos coming from one house is **not** used, because the question
+would tell where somebody lives. Confirmed people are never named in trip titles. Built.
+
+**Relationships** (partner, mother, uncle, or any own word) are set beside it. They are separate from living together, belong to
+the person who set them, and are shown to nobody else nor sent to a model. Later uses: people albums ("with my parents"), whom to
+suggest for [shared trips](pipeline/shared-trips.md), and photo books. Storing and editing is built, the uses are not.
+
 ## R6. Trips with people who do not share their libraries
 Almanac notices on the server that several people were on a trip together and asks each for the specific photos an album
 needs. Opt-in on both sides, each person picks from their own photos, and nobody sees anything before its owner releases it.

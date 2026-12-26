@@ -347,6 +347,15 @@ def test_an_album_pool_tells_nothing_about_photos_outside_it(world):
     group = world.group("album")
     trip, = pipe.trips(group.members, "album")
     assert trip["title"] == "Faraway, 1-2 Jun 2023" and trip["photos"] == 22 and "Secret" not in trip["description"]
+    # An answer counts only while everyone in the album can open every photo it was made from.
+    moment, inside = world.conn.execute("SELECT x.moment_id, array_agg(a.asset_id) FROM almanac.trip_moment x JOIN almanac.moment_asset a "
+                                        "USING (moment_id) WHERE x.trip_id=%s GROUP BY 1 LIMIT 1", (trip["id"],)).fetchone()
+    outside, = world.conn.execute("SELECT id FROM public.asset WHERE id NOT IN (SELECT \"assetId\" FROM public.album_asset) "
+                                  "AND \"ownerId\"=%s LIMIT 1", (world.a,)).fetchone()
+    world.conn.execute("INSERT INTO almanac.answer (moment_id, source, answer) VALUES (%s,'x','{\"activity\": [\"trail/camping\"]}')", (moment,))
+    for photos, count in (([], 0), (inside, 1), ([*inside, outside], 0)):
+        world.conn.execute("UPDATE almanac.answer SET photos=%s", (photos,))
+        assert pipe.trips(group.members, "album")[0]["looked_at"] == count
 
 
 def test_a_bad_key_is_never_repeated_in_an_error():
@@ -459,3 +468,30 @@ def test_a_camera_photo_is_no_screenshot_and_no_text_means_no_document():
     vecs = like[[0, 0, 0, len(SCREENS), len(SCREENS), -1]]
     kinds, _ = t.not_a_memory(vecs, np.array([50, 50, 0, 500, 30, 500]), np.array([False, True, False, True, True, True]))
     assert kinds == ["screenshot", None, None, "document", None, None]
+
+
+def test_who_lives_here_is_asked_and_the_answer_is_used_at_once(world):
+    world.conn.execute("UPDATE public.\"user\" SET name = CASE id WHEN %s THEN 'Ada' WHEN %s THEN 'Bo' ELSE 'Cy' END", (world.a, world.b))
+    pipe = world.pipe
+    pipe.build(world.group(), 0)
+    site = Site(pipe, world.a)
+    q, = site.health(again=True)["lives"]  # the partner both ways, not the one who only receives
+    assert q["name"] == "Bo" and q["ids"] == [str(world.b)] and q["partner"]
+    world.conn.execute("UPDATE almanac.trip SET facts = jsonb_set(facts, '{people}', '[\"Bo\", \"Dee\"]')")
+    assert site.trips()[0]["people"] == ["Bo", "Dee"]
+    pipe.db.names_of = lambda ids: {"bo"} if str(world.b) in ids else set()
+    state = site.post("profile", {"household": q["ids"], "apart": [str(world.c)]})
+    assert state["profile"]["household"] == q["ids"] and state["profile"]["apart"] == [str(world.c)]
+    assert state["trips"][0]["people"] == ["Dee"]
+
+
+def test_relationships_are_kept_per_person_and_survive_an_older_page(world):
+    site = Site(world.pipe, world.a)
+    b, c = str(world.b), str(world.c)
+    said = site.post("profile", {"relations": {b: "  Mother ", c: ""}, "household": [b], "apart": [c]})["profile"]
+    assert said["relations"] == {b: "mother"}
+    later = site.post("profile", {"hobbies": ["air/paragliding"]})["profile"]  # a page from before these questions existed
+    assert later["relations"] == {b: "mother"} and later["apart"] == [c]
+    assert Site(world.pipe, world.b).state()["profile"]["relations"] == {}  # what one person says is not shown to another
+    with pytest.raises(ValueError):
+        site.post("profile", {"relations": {"not an id": "aunt"}})

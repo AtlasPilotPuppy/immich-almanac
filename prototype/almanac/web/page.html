@@ -71,7 +71,20 @@ function you(){const P=draft,out=[el('h1',{},'About you')];
     const draw=()=>row.replaceChildren(...Object.entries(P.own[key]?.activities||{}).map(([k,t])=>el('button',{type:'button',title:'Remove',onclick:()=>{delete P.own[key].activities[k];draw()}},t+' ×')),add);
     add.onkeydown=e=>{if(e.key==='Enter'&&slug(add.value)){e.preventDefault();P.own[key]??={name:null,activities:{}};P.own[key].activities[slug(add.value)]=add.value.trim();add.value='';draw();add.focus()}};draw();out.push(el('h3',{},v.name),row)}
   // people
-  const known=S.health?.known||[];if(known.length)out.push(el('h2',{},'Who is always there?'),p('People you live with. Titles never name them, only those who made the trip special.','muted'),el('div',{className:'chips'},...known.map(k=>{const b=el('button',{type:'button',onclick:()=>{P.household.includes(k.person)?P.household=P.household.filter(x=>x!==k.person):P.household.push(k.person);b.setAttribute('aria-pressed',P.household.includes(k.person))}},k.name);b.setAttribute('aria-pressed',P.household.includes(k.person));return b})));
+  const known=S.health?.known||[],asked=el('div'),chips=el('div',{className:'chips'});P.apart??=[];
+  const lives=S.health?.lives||[],folks=[...lives,...known.filter(k=>!lives.some(q=>q.ids.includes(k.person))).map(k=>({ids:[k.person],name:k.name}))];
+  const home=(ids,yes)=>{P.household=P.household.filter(x=>!ids.includes(x));P.apart=P.apart.filter(x=>!ids.includes(x));(yes?P.household:P.apart).push(...ids);who()};
+  const who=()=>{asked.replaceChildren(...unasked(P).map(q=>el('div',{className:'row',style:'margin:10px 0'},el('span',{},el('b',{},`Do you live with ${q.name}? `),el('span',{className:'muted'},[q.partner?'You share your libraries.':'',q.weeks?`In photos at home in ${q.weeks} of the ${q.of} weeks of the last year with photos there.`:''].filter(Boolean).join(' '))),el('button',{type:'button',onclick:()=>home(q.ids,true)},'Yes'),el('button',{type:'button',onclick:()=>home(q.ids,false)},'No'))));
+    chips.replaceChildren(...folks.map(k=>{const on=k.ids.some(i=>P.household.includes(i)),b=el('button',{type:'button',onclick:()=>home(k.ids,!on)},k.name);b.setAttribute('aria-pressed',on);return b}))};
+  if(folks.length){who();out.push(el('h2',{},'Who lives with you?'),p('Titles never name them, only those who made the trip special. The questions are guesses from your own photos; nothing counts until you answer and save.','muted'),asked,chips)}
+  // relationships
+  P.relations??={};const start=n=>n.trim().split(' ')[0].toLowerCase(),users=Object.entries(S.names).filter(([i,n])=>i!==S.user&&n.trim()),taken=new Set([S.names[S.user],...users.map(u=>u[1])].map(start));
+  const folk=[...users,...known.filter(k=>!taken.has(start(k.name))).map(k=>[k.person,k.name])],kin=el('div'),kinds=el('datalist',{id:'kinds'},...['partner','mother','father','brother','sister','son','daughter','grandmother','grandfather','aunt','uncle','cousin','niece','nephew','parent-in-law','sibling-in-law','friend','pet'].map(x=>el('option',{value:x})));
+  const field=(value,name)=>{const i=el('input',{value,size:16,maxLength:30,placeholder:'relationship',ariaLabel:'Relationship: '+name});i.setAttribute('list','kinds');return i};
+  const family=()=>{const pick=el('select',{ariaLabel:'Person'},...folk.filter(([i])=>!P.relations[i]).map(([i,n])=>el('option',{value:i},n))),rel=field('','new');
+    kin.replaceChildren(...folk.filter(([i])=>P.relations[i]).map(([i,n])=>{const f=field(P.relations[i],n);f.oninput=()=>{P.relations[i]=f.value||' '};return el('div',{className:'row',style:'margin:6px 0'},el('b',{style:'min-width:9em'},n),f,el('button',{type:'button',ariaLabel:'Remove '+n,onclick:()=>{delete P.relations[i];family()}},'Remove'))}),
+      el('div',{className:'row',style:'margin:10px 0'},pick,rel,el('button',{type:'button',onclick:()=>{if(!pick.value||!rel.value.trim())return rel.focus();P.relations[pick.value]=rel.value.trim();family()}},'Add')))};
+  if(folk.length){family();out.push(el('h2',{},'Who are they to you?'),p('Only you see this. It is stored on this server and never sent to a model.','muted'),kinds,kin)}
   // models
   const radio=(group,value,title,about)=>{const i=el('input',{type:'radio',name:group,checked:P[group]===value,onchange:()=>{P[group]=value}});return el('label',{className:'pick'},i,el('span',{},title,el('small',{},about)))};
   P.route??=S.route;P.places??=S.places;
@@ -134,8 +147,9 @@ function trips(){const T=S.trips,open=T.filter(t=>t.status==='proposed'),P=pool(
   out.push(el('div',{className:'chips'},...Object.entries(views).map(([k,[n,l]])=>{const b=el('button',{onclick:()=>{only=k;show()}},`${n} (${l.length})`);b.setAttribute('aria-pressed',only===k);return b})));
   const list=views[only][1];return[...out,...(list.length?list.map(card):[p('Nothing here.')])]}
 
+const unasked=P=>(S.health?.lives||[]).filter(q=>!q.ids.some(i=>P.household.includes(i)||(P.apart||[]).includes(i)));
 const pages={check,you,held,look,trips};
-function show(){for(const b of document.querySelectorAll('nav button'))b.dataset.to===tab?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current');$('#who').textContent=S.names[S.user];$('#main').replaceChildren(...pages[tab]().filter(Boolean))}
+function show(){for(const b of document.querySelectorAll('nav button'))b.dataset.to===tab?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current');$('#who').textContent=S.names[S.user];const n=unasked(S.profile).length;$('nav button[data-to=you]').textContent='About you'+(n?` (${n} to answer)`:'');$('#main').replaceChildren(...pages[tab]().filter(Boolean))}
 function go(t){tab=t;location.hash=t;show();scrollTo(0,0)}
 async function load(){const r=await fetch('state');if(!r.ok)throw 0;S=await r.json();draft=structuredClone(S.profile)}
 async function poll(){clearTimeout(timer);const g=S.progress,building=g.build==='running',before=building||(g.detect.queued||0)+(g.detect.running||0)+(g.publish.queued||0)+(g.publish.running||0);

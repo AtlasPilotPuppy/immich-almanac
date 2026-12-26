@@ -16,6 +16,14 @@ three get one album. Nobody's library is opened to anybody.
 6. **A person can take their photos back** at any time, one by one or all.
 7. Cloud detection stays each owner's own choice, separate from sharing.
 
+## People who live together
+They travel together often, so asking photo by photo for each trip would be tiresome. When **both** have confirmed in "About you"
+that they live together, each is asked once whether trip photos may go into shared albums without asking each time:
+- the choice is each person's own, off at first, and can be ended at any time;
+- it covers only photos of trips both were on, chosen by the same rules, never the whole library;
+- one person's "yes, we live together" is never shown to the other, only the offer once both have said it;
+- being at home together is not a trip and is never suggested.
+
 ## Steps
 
 | Step | What happens | Who sees what |

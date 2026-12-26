@@ -16,6 +16,8 @@ class Profile:
     hobbies: list[str] = field(default_factory=list)    # "air/paragliding"
     own: dict = field(default_factory=dict)             # added activities and options, see almanac.taxonomy
     household: list[str] = field(default_factory=list)  # person ids seen all the time: never named in a title
+    apart: list[str] = field(default_factory=list)      # asked about, and does not live here: not asked again
+    relations: dict[str, str] = field(default_factory=dict)  # person or user id -> "mother"; only this person sees them
     route: str | None = None                            # which models to use; None: the instance default
     places: str | None = None                           # what a model may be told about places
     done: bool = False                                  # the person has been through the setup page
@@ -63,7 +65,10 @@ def clean(body: dict, settings: Settings) -> Profile:
     if consent not in (True, False, None):
         raise ValueError("consent must be yes, no or unset")
     return Profile(hobbies=[h for h in dict.fromkeys(body.get("hobbies") or []) if h in known][:60], own=own,
-                   household=[str(UUID(x)) for x in body.get("household") or []][:100], route=route, places=places,
+                   household=[str(UUID(x)) for x in body.get("household") or []][:100],
+                   apart=[str(UUID(x)) for x in body.get("apart") or []][:100],
+                   relations={str(UUID(k)): v for k, x in list(dict(body.get("relations") or {}).items())[:200]
+                              if (v := taxonomy.tidy(str(x)).casefold()[:30])}, route=route, places=places,
                    done=True, consent=consent)
 
 

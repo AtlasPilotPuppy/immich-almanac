@@ -91,7 +91,7 @@ class Site:
         route = self.pipe.route(self.user)
         return {"version": VERSION, "user": str(self.user), "names": self.names, "groups": [
                     {"source": g.source, "members": [str(m) for m in g.members]} for g in self.groups],
-                "profile": {k: getattr(p, k) for k in ("hobbies", "own", "household", "route", "places", "done", "consent")},
+                "profile": {k: getattr(p, k) for k in ("hobbies", "own", "household", "apart", "relations", "route", "places", "done", "consent")},
                 "alerts": profile.alerts(p, s, self.pipe.cloud_allowed(self.user)), "consent_default": s.consent_mode.value,
                 "activities": taxonomy.activities(own), "facets": taxonomy.facets(own, for_provider=True),
                 "routes": {k: {"about": r.about, "models": r.models, "how": r.how, "usd": s.usd_per_set(k)} for k, r in s.routes.items()},
@@ -135,7 +135,8 @@ class Site:
 
     def post(self, path: str, body: dict) -> dict:
         if path == "profile":
-            p = profile.clean(body, self.pipe.settings)
+            now = profile.load(self.pipe.conn, self.user)
+            p = profile.clean({"apart": now.apart, "relations": now.relations} | body, self.pipe.settings)
             profile.save(self.pipe.conn, self.user, p)
             return self.state()
         if path == "look":
