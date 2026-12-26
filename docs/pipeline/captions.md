@@ -99,6 +99,21 @@ way, only by a person.
 Two more checks send a text back: stock jokes, because texts are written apart but read together, and an album that leaves out a milestone its
 occasions tell of, such as a havan or a proposal.
 
+## The judge
+
+A decision model (`judge` in the settings, here GPT-6 Luna Decisions) looks at every finished text with the same facts and picture the writer had.
+It answers with probabilities (`contracts/prompts/judge.toml`): is this sentence supported, is something given to the wrong person, is the event that
+mattered named, and how good is it (0 to 3). From 0.6 on a sentence counts as unsupported, and a quality under 1 as dull. The writer is then asked
+once more, the better of the two texts stays, and what is still doubtful is a flag. A text a person picked is only flagged.
+
+Tried on errors planted in true captions, at 0.6: 16 of 20 invented events, 17 of 20 captions of another day, 14 of 23 wrong people, 10 of 20 wrong
+places (the server's own name check finds those). Of 108 real texts it doubted 8, nearly all with reason: who wrote on a whiteboard, who flew. So it
+is a second pair of eyes, not proof. About $0.0003 a text.
+
+**What mattered.** The same model weighs all occasions of a trip against each other, from facts and captions, without pictures: routine, pleasant, a
+highlight, a milestone. The days with an occasion of 1.8 or more are the big days, at most one in four on a long journey, five otherwise. Before that,
+big days are those with the most photos, which misses short ceremonies. The weight is also meant for highlights, recaps and print picks.
+
 What stops a caption before it is written is noted too, and the page says why and where to change it: a go-ahead taken back, a picture held
 back, a stricter setting, a provider the page had not named, a sheet drawn again.
 

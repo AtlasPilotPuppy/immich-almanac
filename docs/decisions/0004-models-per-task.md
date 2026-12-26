@@ -16,6 +16,7 @@
 7. **No large model for these judgments.** None beat the small ones at 10 to 40 times the price.
 8. **No text-only decision model for events.** Rune and Drex only repeat the tagger's first guess. Luna Decisions
    did well (78% in two steps) but speaks another API, so it stays in the bake-off for now.
+   For checking finished captions and weighing occasions it is used (`judge`): see [captions](../pipeline/captions.md).
 9. **Titles come from facts, not from a model.** Storylines are open: writing quality has not been tested.
 
 Evidence: [model selection](../research/model-selection.md).

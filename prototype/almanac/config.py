@@ -1,6 +1,7 @@
 """Instance settings. Secrets come from the environment only, never from the config file."""
 from __future__ import annotations
 
+import json
 import os
 import tomllib
 from dataclasses import dataclass, field
@@ -39,6 +40,7 @@ class ProviderSpec:
     key_env: str
     extra: dict = field(default_factory=dict)
     max_tokens_field: str = "max_tokens"
+    decisions_url: str = ""  # for models that answer questions with probabilities
 
 
 @dataclass(frozen=True)
@@ -73,8 +75,9 @@ class Settings:
     routes: dict[str, Route] = field(default_factory=dict)
     default_route: str | None = None
     writers: dict[str, list[str]] = field(default_factory=dict)  # occasion, photo, album -> models. The first is used, others are compared
+    judge: str | None = None           # the decision model that checks finished texts and weighs occasions; None: nobody does
     weather_dir: Path | None = None    # open weather records, see almanac.context
-    immich_keys: dict[str, str] = field(default_factory=dict)  # user id -> environment variable with their API key
+    immich_keys: dict[str, str] = field(default_factory=dict)  # user id -> environment variable with their API key. IMMICH_API_KEYS adds to it
 
     @classmethod
     def load(cls, path: Path) -> "Settings":
@@ -109,12 +112,24 @@ class Settings:
                 raise ValueError(f"route {name} names an unknown model or method")
         if set(self.writers) - {"occasion", "photo", "album"} or {m for v in self.writers.values() for m in v} - set(self.models):
             raise ValueError("writers names an unknown task or model")
+        if self.judge is not None and (self.judge not in self.models or not self.providers[self.models[self.judge].provider].decisions_url):
+            raise ValueError("judge must be a model whose provider has a decisions_url")
         if self.default_route is not None and self.default_route not in self.routes:
             raise ValueError("default_route is not a route")
 
     def usd_per_set(self, route: str) -> float:
         """Expected cost of one detection. For a cascade or fallback it is the most it normally costs."""
         return sum(self.models[m].cost(*self.models[m].typical_tokens) for m in self.routes[route].models)
+
+
+def immich_key(settings: Settings, user) -> str | None:
+    """This person's own Immich key: from IMMICH_API_KEYS, which is JSON {user id: key}, or the variable named in the settings."""
+    try:
+        every = json.loads(os.environ.get("IMMICH_API_KEYS") or "{}")
+    except ValueError:
+        raise RuntimeError("IMMICH_API_KEYS is not JSON") from None  # its text would hold the keys
+    name = settings.immich_keys.get(str(user))
+    return every.get(str(user)) or (os.environ.get(name) if name else None) or None
 
 
 def cloud_allowed(mode: ConsentMode, user_choice: bool | None) -> bool:

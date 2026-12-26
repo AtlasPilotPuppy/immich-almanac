@@ -1,0 +1,23 @@
+# What the decision model is asked about a finished text. It answers with probabilities, not words. See docs/pipeline/captions.md.
+rules = """
+You check captions in a family's private photo album against what is known. You get the FACTS, for most texts the contact sheet or picture, and
+the TEXT in numbered sentences.
+A claim is supported when a fact says it or the picture shows it. MEASURED, CONFIRMED and MATCHED facts and words on signs count; HINTS do not.
+Not a claim, so never a fault: jokes, teasing, comparisons ("like a queen on parade"), exaggeration everybody sees through, moods read from faces,
+opinions, and general knowledge about a place, a dish or a machine.
+"""
+unsupported = "Sentence {n} states as fact something specific that is not supported: a person, an action, an event, an object, a number or a place that neither the facts nor the picture give, or that contradicts them. The sentence: {text}"
+wrong_person = "The text says that a named person did or wore something, or was somewhere, although the facts or the picture show it was somebody else or do not show it was them."
+missed = "The facts name a special event (a proposal, wedding, religious ceremony, birthday, farewell, first flight) and the text does not mention it."
+
+[quality]
+ask = "How good is this text as a caption the family will read again in ten years?"
+levels = ["a flat list of what is in the picture, or a line that would fit any photo", "correct but ordinary", "specific and well told, with a detail of its own", "memorable: this moment and no other, a line to read aloud"]
+
+[weight]
+rules = """
+Below are the occasions of one family trip, in time order, each with its facts and caption. Judge them against each other: most of a trip is
+pleasant and few things are the reason it is remembered. Number of photos and beauty of the light do not make an occasion important; what it means to the people does.
+"""
+ask = "How much will occasion {n} matter to this family in ten years?"
+levels = ["routine: on the way, errands, a thing photographed as a record", "pleasant: an ordinary nice hour of a trip", "a highlight: a rare experience, or a gathering they will talk about", "a milestone of a life: a proposal, a wedding or engagement, a religious ceremony for them, a birth, a farewell to loved ones"]

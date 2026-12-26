@@ -63,10 +63,13 @@ So Almanac makes the proposal itself and lets Immich carry it:
 
 Step 2 already tells somebody that they were matched, so it goes only to people who opted in.
 
+**Built so far:** the album for everyone who was there, from what is shared already, with the words "Were you there? Add your own photos". Immich tells
+the others, and the notification opens it. Not built: suggesting to each person which of their photos fit, which needs their own login.
+
 ## What it needs
 - **A login for each person.** Today's page serves one person per process. "Sign in with Immich" fits best: Immich checks the
   password, and Almanac learns only who it is. This comes first.
-- **Each person's own Immich key.** Immich lets a person add only photos that are theirs or a partner's. So one member's key
+- **Each person's own Immich key.** Immich lets a person add only photos that are theirs, a partner's, or in an album they are a member of. So one member's key
   makes the album and each participant's key adds their own picks. That also means no key can give away others' photos.
 - **Tables:** `shared_trip` (days, state), `shared_trip_member` (person, asked by, joined or not, when) and
   `shared_trip_photo` (photo, owner, released to whom, when). The opt-in and the chosen people go in the profile.

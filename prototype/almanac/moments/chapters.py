@@ -9,7 +9,8 @@ from almanac.moments.timeline import AWAY_KM, km
 
 STAY = 2          # nights in one area that make a chapter of its own
 ROAD = 3          # this many single nights in a row are a chapter on the road
-MOST_DAYS = 5     # more big days than this and none is special: the biggest are kept
+MOST_DAYS = 5     # more big days than this and none is special: the biggest are kept. On a long journey one in four days
+MATTERS = 1.8     # an occasion of this weight (0 to 3, see almanac.judge) makes its day a big one
 BIG, TIMES = 40, 2.5  # a big day has this many photos, and this many times those of the journey's usual day
 
 
@@ -75,11 +76,16 @@ def split(photos, lib) -> list[list]:
     return [part for a, b in zip(cuts, [*cuts[1:], len(when)]) if (part := photos[a:b])]
 
 
-def big_days(kept, lib) -> list[list]:
-    """Days with far more photos than the others: a party, a ceremony, a flight. kept: the photos an album would hold."""
+def big_days(kept, lib, weights=None, fewest=1) -> list[list]:
+    """The days that mattered most, once the occasions were weighed. Until then those with far more photos than the others: a party, a
+    ceremony, a flight. kept: the photos an album would hold. weights: {photo: weight of its occasion}."""
     days = defaultdict(list)
     for o, i in kept:
         days[int(lib(o).day[i])].append((o, i))
+    if weights:
+        heavy = {d: max(weights.get(lib(o).rows["id"][i], 0) for o, i in v) for d, v in days.items() if len(v) >= fewest}
+        most = max(MOST_DAYS, (max(days) - min(days) + 1) // 4)
+        return [days[d] for d in sorted(sorted((d for d in heavy if heavy[d] >= MATTERS), key=lambda d: (-heavy[d], -len(days[d])))[:most])]
     usual = float(np.median([len(v) for v in days.values()])) if days else 0
     big = sorted((d for d in days if len(days[d]) >= max(BIG, TIMES * usual)), key=lambda d: -len(days[d]))
     return [days[d] for d in sorted(big[:MOST_DAYS])]

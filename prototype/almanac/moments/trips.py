@@ -83,6 +83,12 @@ def own_trips(p: Photos):
     return [(a, b) for a, b, _ in trips(p.when, p.place, home)], home
 
 
+def set_out(p: Photos, first: int) -> str | None:
+    """The state somebody left from: where their home is, when they were there in the two days before."""
+    ix = np.flatnonzero((p.day >= first - 2) & (p.day < first) & ~np.isnan(p.own_place[:, 0]))
+    return p.rows["state"][ix[-1]] if len(ix) and at_home(p, p.own_place[ix[-1]][None], first - 1)[0] else None
+
+
 def home_regions(p: Photos) -> set[str]:
     """States someone has a home in, so a trip is not named after them when it went anywhere else."""
     seen = Counter()

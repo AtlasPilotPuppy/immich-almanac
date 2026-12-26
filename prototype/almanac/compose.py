@@ -392,6 +392,19 @@ class Composer:
         queue, sent = Queue(self.conn), 0
         for kind, i, model in self.missing(root, voice, prompt, sample):
             sent += queue.enqueue("caption", f"{i}:{model}:{voice}", {"caption": i, "model": model, "voice": voice, "prompt": prompt, "sample": bool(sample)}, again=True)
+        if sent and not sample and self.settings.judge:
+            queue.enqueue("weigh", root, {"trip": root, "voice": voice}, again=True)
+        return sent
+
+    def check(self, root: str, voice: str, prompt: str) -> int:
+        """Queue a look by the judge at what is written in this voice and was never looked at."""
+        queue, sent = Queue(self.conn), 0
+        for i, variant, kind, version in self.conn.execute("SELECT c.id, t.variant, c.kind, t.prompt FROM almanac.caption c JOIN almanac.caption_text t ON t.caption_id = c.id "
+                                                           "WHERE c.trip_id=%s AND t.voice=%s AND t.judged IS NULL ORDER BY c.kind <> 'occasion', c.position", (root, voice)).fetchall() if self.settings.judge else ():
+            if version == captions.version(kind, prompt):
+                sent += queue.enqueue("caption", f"check:{i}:{variant}", {"caption": i, "model": variant.split(":")[0], "voice": voice, "prompt": prompt, "sample": False, "check": True}, again=True)
+        if self.settings.judge:
+            queue.enqueue("weigh", root, {"trip": root, "voice": voice}, again=True)
         return sent
 
     def missing(self, root: str, voice: str, prompt: str, sample: dict[str, int] | None = None) -> list[tuple[str, str, str]]:

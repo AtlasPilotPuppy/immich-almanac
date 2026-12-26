@@ -1,5 +1,6 @@
 """Facts for captions, the check of what was written, and the whole way from allowed sets to an album's words."""
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -188,7 +189,7 @@ def run(world, provider):
     queue = Queue(world.conn)
     for _ in range(60):
         world.conn.execute("UPDATE almanac.job SET run_after=now() WHERE state='queued'")
-        job = queue.claim("detect") or queue.claim("caption")
+        job = queue.claim("detect") or queue.claim("caption") or queue.claim("weigh")
         if not job:
             return
         worker.handle(world.conn, world.settings, {"p": provider}, queue, job)
@@ -479,3 +480,68 @@ def test_an_album_may_not_leave_out_the_milestone_of_its_occasions():
     text = lambda t: captions.must_fix(captions.problems("album", card, {"title": "Hills", "text": t}))
     assert text("Tea in the hills.") == ["the havan is missing, and it belongs in this album"] and not text("After the puja there was tea.")
     assert not captions.problems("album", card, {"title": "Hills", "text": "A very Himalayan tea after the havan."})
+
+
+class Judge(Writer):
+    """Finds one sentence of the first try unsupported, and weighs the second occasion highest."""
+
+    def complete(self, model, request):
+        if not request.questions:
+            text = "They saw a bear. Tents by the lake." if "refused" not in request.prompt else "Tents by the lake, three of them." if self.learns else "They saw a bear. Tents again."
+            self.asked.append((model.id, request))
+            return Reply(json.dumps({"title": "Lake", "text": text} if request.tier == "album" else {"caption": text}), 100, 20) if request.tier != "detect" else super().complete(model, request)
+        self.asked.append((model.id, request))
+        bear = lambda q: 0.9 if "bear" in q["instructions"] else 0.1
+        return Reply(json.dumps({q["name"]: {"o2": 2.9}.get(q["name"], 0.5) if request.tier == "weight" else 2.0 if q["name"] == "quality" else bear(q) for q in request.questions}), 100, 0)
+
+    def __init__(self, learns=True):
+        super().__init__()
+        self.learns = learns
+
+
+def judged(world, learns, voice="plain"):
+    trip = written(world)
+    spec = replace(world.settings.providers["p"], decisions_url="https://d")
+    world.settings = world.pipe.settings = replace(world.settings, judge="x", providers={"p": spec})
+    judge_, prompt = Judge(learns), captions.VOICES[voice]["prompt"]
+    run(world, judge_)
+    composer = compose.Composer(world.pipe)
+    composer.compose(trip)
+    composer.ask(trip, voice, prompt)
+    run(world, judge_)
+    return trip, judge_, composer, prompt
+
+
+def test_the_judge_sends_a_text_back_once_and_flags_what_stays(world):
+    trip, asked, *_ = judged(world, learns=True)
+    rows = world.conn.execute("SELECT answer, problems, judged FROM almanac.caption_text").fetchall()
+    assert rows and all("bear" not in captions.words(a) and not bad and j["quality"] == 2.0 for a, bad, j in rows)
+    weighed = [q for _, q in asked.asked if q.tier == "weight"]
+    n = world.conn.execute("SELECT count(*) FROM almanac.caption WHERE kind='occasion'").fetchone()[0]
+    assert len(weighed) == 1 and not weighed[0].images and len(weighed[0].questions) == n > 1
+    assert [w for w, in world.conn.execute("SELECT weight FROM almanac.caption WHERE kind='occasion' ORDER BY position, id")][:2] == pytest.approx([0.5, 2.9])
+
+
+def test_what_the_judge_still_doubts_is_a_flag_for_a_person(world):
+    trip, asked, composer, prompt = judged(world, learns=False)
+    rows = world.conn.execute("SELECT answer, problems FROM almanac.caption_text").fetchall()
+    assert rows and all("bear" in captions.words(a) and any("They saw a bear" in x for x in bad) for a, bad in rows)
+    # Looked at later: a text is judged where it stands, and one that a person picked is not written again.
+    world.conn.execute("UPDATE almanac.caption_text SET judged=NULL, problems='{}', better=true")
+    n = len(asked.asked)
+    assert composer.check(trip, "plain", prompt) == len(rows)
+    run(world, asked)
+    assert {q.tier for _, q in asked.asked[n:]} <= {"judge", "weight"}
+    assert all(j and bad and better for j, bad, better in world.conn.execute("SELECT judged, problems, better FROM almanac.caption_text"))
+
+
+def test_the_days_that_mattered_are_the_big_ones():
+    from types import SimpleNamespace
+    from almanac.moments import chapters
+    day = [d for d in range(8) for _ in range(12 if d != 3 else 90)]
+    lib = lambda o: SimpleNamespace(day=day, rows={"id": [str(i) for i in range(len(day))]})
+    kept = [("a", i) for i in range(len(day))]
+    days = lambda **k: [day[v[0][1]] for v in chapters.big_days(kept, lib, **k)]
+    assert days() == [3]  # by number of photos, while nothing was weighed
+    weights = {str(i): {2: 2.9, 5: 1.9, 3: 1.0}.get(d, 0.5) for i, d in enumerate(day)}
+    assert days(weights=weights) == [2, 5] and days(weights=weights, fewest=13) == []

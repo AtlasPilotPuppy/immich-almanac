@@ -62,23 +62,25 @@ class Site:
         rows = self.pipe.conn.execute("""
             SELECT m.id, m.sheet_sha, m.owner_id, m.context, m.upload = 'allowed' AND m.allowed_sha = m.sheet_sha
                      AND m.id IN (SELECT payload->>'moment' FROM almanac.job WHERE kind='detect' AND state IN ('queued','running')), (array_agg(x.trip_id ORDER BY t.kind))[1]
-            FROM almanac.moment m JOIN almanac.trip_moment x ON x.moment_id = m.id JOIN almanac.trip t ON t.id = x.trip_id AND %s = ANY(t.members)
+            FROM almanac.moment m JOIN almanac.trip_moment x ON x.moment_id = m.id JOIN almanac.trip t ON t.id = x.trip_id AND """ + self.pipe.THEIRS + """
             WHERE m.sheet_sha IS NOT NULL AND m.upload <> 'refused' AND m.owner_id = ANY(%s)
               AND NOT EXISTS (SELECT 1 FROM almanac.answer a WHERE a.moment_id = m.id)
-            GROUP BY m.id ORDER BY m.starts_at DESC""", (self.user, sorted(self.may_send()))).fetchall()
+            GROUP BY m.id ORDER BY m.starts_at DESC""", (self.user, list(self.pipe.pool_members(self.user)), sorted(self.may_send()))).fetchall()
         ok_to_see = self.pipe.viewable(self.user, [r[0] for r in rows])
         return [{"id": i, "sha": sha, "owner": str(o), "about": c.get("taken", ""), "towns": c.get("towns", []),
                  "allowed": ok, "trip": t} for i, sha, o, c, ok, t in rows if i in ok_to_see]
 
     def trips(self) -> list[dict]:
-        return sorted((t for g in self.groups for t in self.pipe.trips(g.members, g.source)), key=lambda t: t["first"], reverse=True)
+        found = [t for g in self.groups for t in self.pipe.trips(g.members, g.source) if self.user in g.members or not self.pipe.unseen(t["id"], [self.user])]
+        wider = self.pipe.repeats(found)  # shown inside the larger one: what everybody there can already see
+        return sorted(({**t, "beside": wider.get(t["id"])} for t in found if t["parent"] not in wider), key=lambda t: t["first"], reverse=True)
 
     def _written(self):
         """Captions of this person's trips, while every photo behind them can still be opened."""
         ours = {g.members for g in self.groups if g.source != "album"}
         rows = self.pipe.conn.execute("SELECT c.id, c.trip_id, c.part_id, c.kind, c.position, c.photos, c.people, c.card->>'plain', c.sha, c.moments, r.members, "
-                                      "r.status <> 'refused', c.sheets FROM almanac.caption c JOIN almanac.trip r ON r.id = c.trip_id WHERE %s = ANY(r.members) "
-                                      "ORDER BY r.first_day DESC, c.position, c.kind, c.id", (self.user,)).fetchall()
+                                      "r.status <> 'refused', c.sheets FROM almanac.caption c JOIN almanac.trip r ON r.id = c.trip_id WHERE " + self.pipe.THEIRS.replace("t.", "r.") + " "
+                                      "ORDER BY r.first_day DESC, c.position, c.kind, c.id", (self.user, list(self.pipe.pool_members(self.user)))).fetchall()
         can = self.pipe.viewable(self.user, sorted({m for r in rows for m in r[12]}))
         holds = captions.standing(self.pipe.conn, [r[12] for r in rows])
         return [r for r, ok in zip(rows, holds) if ok and set(r[9]) <= set(r[12]) and tuple(sorted(r[10])) in ours and r[11] and set(r[12]) <= can]
@@ -99,7 +101,7 @@ class Site:
                 out.append({"id": cid, "trip": trip, "part": part, "kind": kind, "picture": sha is not None, "texts": [
                     {"voice": known.get(v, {"name": v})["name"], "title": captions.named(a.get("title", ""), people), "text": captions.named(a.get("text") or a.get("caption") or "", people) or plain,
                      "flags": [captions.named(x, people) for x in bad], "verdict": verdict, "better": better} for v, a, bad, verdict, better in mine]})
-        stopped = dict(self.pipe.conn.execute("SELECT stopped, count(*) FROM almanac.caption c JOIN almanac.trip t ON t.id = c.trip_id WHERE stopped IS NOT NULL AND %s = ANY(t.members) GROUP BY 1", (self.user,)).fetchall())
+        stopped = dict(self.pipe.conn.execute("SELECT stopped, count(*) FROM almanac.caption c JOIN almanac.trip t ON t.id = c.trip_id WHERE stopped IS NOT NULL AND " + self.pipe.THEIRS + " GROUP BY 1", (self.user, list(self.pipe.pool_members(self.user)))).fetchall())
         return {"captions": out, "stopped": stopped, "voice": chosen, "picked": {known.get(v, {"name": v})["name"]: n for v, n in picked.items()},
                 "voices": {k: {**v, "own": k in me.voices} for k, v in known.items()}, "trips": self._to_write(rows, known[chosen]["prompt"] if chosen in known else "", chosen)}
 
@@ -231,7 +233,7 @@ class Site:
             return self.progress()
         if path == "trip":
             for g in self.groups:
-                if self.pipe.decide(str(body["id"]), g.members, body["action"], body.get("title"), body.get("description")):
+                if self.pipe.decide(str(body["id"]), g.members, body["action"], body.get("title"), body.get("description"), by=self.user):
                     return {"trip": self.pipe.trip(str(body["id"]))}
             raise ValueError("not an open proposal of yours")
         if path == "voice":

@@ -90,3 +90,11 @@ def test_bad_key_is_rejected_without_echoing_it(key):
     with pytest.raises(ValueError) as error:
         Chat(HOST, key)
     assert "sk" not in str(error.value)
+
+
+def test_a_drive_is_named_from_where_it_set_out_but_a_flight_from_where_the_plane_was():
+    from almanac.moments import describe
+    stops = [(d, 5, f"T{d}", s, "X", [], [lat, 0.0]) for d, s, lat in ((1, "Middle", 45), (2, "Further", 52), (3, "Far", 60))]
+    title = lambda start, seen=(): describe.title(describe.facts(stops, seen, start=start))
+    assert title(None) == "Middle to Far" and title("Home") == "Home to Far" and title("Far") == "Middle to Far"
+    assert title("Home", [{next(iter(describe.FLYING))}]) == "Flying from Middle to Far"

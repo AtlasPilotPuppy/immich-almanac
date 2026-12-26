@@ -35,6 +35,7 @@ class Request:
     schema: dict
     images: tuple[bytes, ...] = ()
     max_tokens: int = 500
+    questions: tuple[dict, ...] = ()  # for a decision model: it answers {name: number} instead of text
 
 
 @dataclass(frozen=True)
@@ -55,6 +56,8 @@ def cache_key(model: ModelSpec, r: Request) -> str:
         h.update(hashlib.sha256(part.encode()).digest())
     for image in r.images:
         h.update(hashlib.sha256(image).digest())
+    if r.questions:
+        h.update(json.dumps(r.questions, sort_keys=True).encode())
     return h.hexdigest()
 
 
@@ -83,7 +86,7 @@ class Gateway:
         if model.provider not in self.providers:
             raise NotReady(f"no key for {model.provider}")
         # ~3 characters per token over-counts English, which is the safe direction.
-        estimate_in = (len(request.prompt) + 2 * len(json.dumps(request.schema))) // 3 \
+        estimate_in = (len(request.prompt) + 2 * len(json.dumps(request.schema)) + 2 * len(json.dumps(request.questions))) // 3 \
             + model.tokens_per_image * len(request.images)
         call = self.ledger.reserve(self.settings.budget_usd, model.cost(estimate_in, request.max_tokens),
                                    cache_key=key, tier=request.tier, model=model.id, owner_ids=owner_ids)

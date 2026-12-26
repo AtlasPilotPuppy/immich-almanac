@@ -46,11 +46,11 @@ CITIES = {"Delhi", "Berlin", "Hamburg", "Vienna", "Singapore", "Hong Kong", "Mac
           "Mexico City", "Buenos Aires F.D.", "Bogota D.C.", "Brussels Capital", "Greater London", "Washington, D.C.", "Dubai"}  # regions that are one city
 
 
-def facts(stops, activities=(), people=(), home=(), kind="trip", land=None):
+def facts(stops, activities=(), people=(), home=(), kind="trip", land=None, start=None):
     """stops: [(day, photos, city, state, country, [places], middle)], one per outing with a location.
 
     activities: [{ids}] seen in the photos, one set per moment that was looked at.
-    people: names of companions, most often seen first. home: regions the travellers live in.
+    people: names of companions, most often seen first. home: regions the travellers live in. start: the one they set out from.
     """
     days = {s[0] for s in stops}
     seen, regions, towns, countries = defaultdict(set), defaultdict(set), defaultdict(set), defaultdict(set)
@@ -66,11 +66,14 @@ def facts(stops, activities=(), people=(), home=(), kind="trip", land=None):
                 seen[p["name"]].add(day)
                 kinds[p["name"]] = p["kind"]
                 weight[p["name"]] += photos
+    way = route(stops, home)
+    if way and start and start != way[1] and not any(a in FLYING for here in activities for a in here):  # a plane starts where it is kept
+        way = start, way[1]
     share = lambda group: sorted(((len(v) / len(days), k) for k, v in group.items()), reverse=True)
     strips = [n for n in seen if kinds[n] in RUNWAYS]
     sights = sorted((n for n in seen if kinds[n] not in MINOR | RUNWAYS and kinds[n] not in AREAS), key=lambda n: -weight[n])
     return {"days": len(days), "countries": share(countries), "kind": kind, "land": land, "regions": share(regions), "towns": share(towns),
-            "route": route(stops, home), "home": list(home),
+            "route": way, "home": list(home),
             "areas": [(s, n) for s, n in share(seen) if kinds[n] in AREAS],
             "strips": strips, "sights": sights[:6], "kinds": kinds, "people": list(people),
             "activities": Counter(a for here in activities for a in here).most_common(), "looked_at": len(activities)}

@@ -14,6 +14,7 @@ look_first = true            # a person looks at every contact sheet before it i
 share_partners = true        # partners who share both ways are one library
 share_albums = true          # photos in an album that everyone in the group is in count too
 default_route = "thorough"   # users can pick another
+judge = "luna"                # checks every text against the facts, and weighs occasions. Leave out: nobody does
 
 [path_map]
 "/usr/src/app/upload" = "/immich"
@@ -29,6 +30,7 @@ extra = { temperature = 0, context_length_exceeded_behavior = "error" }
 url = "https://api.openai.com/v1/chat/completions"
 key_env = "OPENAI_API_KEY"
 max_tokens_field = "max_completion_tokens"
+decisions_url = "https://api.openai.com/v1/decisions"
 
 # Prices are USD per million tokens, checked 2026-12-25. typical_tokens: in and out for one contact sheet.
 [models.glm-flash]
@@ -104,6 +106,7 @@ models = ["hy4-flash"]
 how = "first"
 about = "One small model."
 
-# Whose Immich API key makes the albums: user id = environment variable. Permissions:
-# server.about, user.read, album.create, album.read, album.delete, albumAsset.create, albumUser.create, asset.read, asset.share, activity.statistics
+# Whose Immich API key makes the albums. Best: one key for each person, together in the environment variable IMMICH_API_KEYS as
+# {"user id": "key"}. Or name a variable for each here: user id = environment variable. Permissions:
+# user.read, album.create, album.read, album.delete, albumAsset.create, albumUser.create, asset.read, asset.share, activity.statistics
 [immich_keys]

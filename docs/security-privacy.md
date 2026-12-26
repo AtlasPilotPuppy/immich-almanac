@@ -37,6 +37,11 @@ Keys come from the environment (a secrets manager), never from config files or t
 The SQL writer, when built, gets its own role limited to the columns it changes. An Immich API key needs only the
 permissions listed in `deploy/almanac.example.toml`; never `asset.delete`.
 
+**One Immich key for each person**, in `IMMICH_API_KEYS` as JSON `{user id: key}`. Keys are for making albums and nothing else: all reading goes
+through the read-only database role and the thumbnails. An album is made with the key of whoever said yes. A server admin can create the keys for
+people who agreed by adding their hashes to Immich's `api_key` table, as Immich does itself; each person sees the key in their account and can
+delete it.
+
 Provider and Immich keys live only in the worker's container. It cannot read Immich's tables or photos, so a
 stolen worker sees the contact sheets, and whatever its Immich key allows.
 

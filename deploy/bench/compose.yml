@@ -21,7 +21,7 @@ services:
       ALMANAC_CONFIG: /almanac/local/almanac.toml
       FIREWORKS_API_KEY: ${FIREWORKS_API_KEY:?set by the secrets manager}
       OPENAI_API_KEY: ${OPENAI_API_KEY:?set by the secrets manager}
-      IMMICH_API_KEY: ${IMMICH_API_KEY:-}  # only needed to make albums
+      IMMICH_API_KEYS: ${IMMICH_API_KEYS:-}  # {"user id": "key"}, only needed to make albums
     env_file: [../../local/worker.env]  # ALMANAC_DSN only: the role that owns the almanac schema and nothing else
     volumes:
       - ../../eval:/almanac/eval:ro

@@ -26,6 +26,7 @@ from almanac.source.paths import map_path
 from almanac.tagger import HOLD, PAPER_LABELS, Tagger
 
 FEWEST = 10     # photos a trip needs to be worth an album
+ASK = " Were you there? Add your own photos."  # in the album of a wider circle, where everybody is an editor
 FEW = 20        # an album made by several people is worth splitting into trips only when a trip has this many photos
 OFTEN = 21      # days in a year at one spot: probably somebody's home, so its coordinates stay here
 ENOUGH = 4      # photos a moment needs to be worth looking at
@@ -74,7 +75,12 @@ class Pipeline:
                            self.settings.share_partners, self.settings.share_albums)
 
     def groups_of(self, user: UUID) -> list[groups.Group]:
-        return [g for g in self.groups() if user in g.members]
+        """Theirs, and the trips a partner took alone: with sharing both ways, this person sees those photos in Immich already."""
+        circle = self.pool_members(user)
+        return [g for g in self.groups() if user in g.members or g.source == "own" and g.members[0] in circle]
+
+    # Trips of those groups. Takes the user and their circle.
+    THEIRS = "(%s = ANY(t.members) OR t.source = 'own' AND t.members <@ %s)"
 
     def own(self, members) -> tuple[dict, list[str], list]:
         """Added names, hobbies and profiles of everyone in a group, together."""
@@ -296,7 +302,10 @@ class Pipeline:
                 "SELECT t.id, t.kind, array_agg(a.asset_id::text) FROM almanac.trip t JOIN almanac.trip_asset a ON a.trip_id = t.id "
                 "WHERE t.members=%s AND t.source=%s AND (t.status <> 'proposed' OR t.title IS NOT NULL) GROUP BY 1", (list(group.members), group.source)):
             decided["trip" if kind == "journey" else kind][tid] = set(ids)
-        rows, covers, wanted = [], [], []
+        weighed = {str(a): w for a, w in self.conn.execute(
+            "SELECT a.asset_id, max(c.weight) FROM almanac.caption c JOIN almanac.moment_asset a ON a.moment_id = ANY(c.moments) AND a.left_out IS NULL "
+            "JOIN almanac.trip t ON t.id = c.trip_id AND t.members=%s AND t.source=%s WHERE c.weight IS NOT NULL GROUP BY 1", (list(group.members), group.source))}
+        rows, covers, wanted, starts = [], [], [], {}
         for t in found:
             kept = trips.for_album(t.photos, lib)
             assets = [lib(o).rows["id"][i] for o, i in kept]
@@ -305,10 +314,12 @@ class Pipeline:
                 continue
             parts = [(part, k) for part in chapters.split(t.photos, lib) if len(k := trips.for_album(part, lib)) >= FEWEST]
             n = len(wanted)
+            left = {trips.set_out(libraries[o], t.first) for o in t.travellers if o in libraries}
+            starts[n] = left.pop() if len(left) == 1 else None
             wanted.append(("journey" if len(parts) > 1 else "trip", None, t.photos, kept))
             if len(parts) > 1:
                 wanted += [("chapter", n, part, k) for part, k in parts]
-                wanted += [("day", n, big, big) for big in chapters.big_days(kept, lib)]
+                wanted += [("day", n, big, big) for big in chapters.big_days(kept, lib, {a: weighed[a] for a in assets if a in weighed}, FEWEST)]
         ids_of = lambda kept: [lib(o).rows["id"][i] for o, i in kept]
         tids: dict[int, str] = {}
         for level in decided:
@@ -347,7 +358,7 @@ class Pipeline:
             facts = {"stops": trips.stops(photos, lib, self.index), "home": home, "photos": len(kept), "left_out": len(photos) - len(kept),
                      "held": sum(lib(o).left_out.get(lib(o).rows["id"][i]) == "maybe private" for o, i in photos),
                      "by": {str(o): sum(x == o for x, _ in kept) for o in {x for x, _ in kept}},
-                     "people": companions, "maybe": maybe, "titled": [name for _, name in titled[:4]], "land": land[0][0] if land else None,
+                     "people": companions, "maybe": maybe, "titled": [name for _, name in titled[:4]], "land": land[0][0] if land else None, "start": starts.get(n), "weight": max((weighed.get(a, 0) for a in assets), default=0) or None,
                      "album": {"name": album[1], "share": round(album[0], 2)} if album[0] >= 0.5 else None}
             rows.append((tids[n], list(group.members), group.source, day(first), day(last), Jsonb(facts), kind, None if parent is None else tids[parent]))
             moments = {moment_of[a] for a in (lib(o).rows["id"][i] for o, i in photos if lib(o).counts(i)) if a in moment_of}
@@ -403,7 +414,7 @@ class Pipeline:
         return self.conn.execute(
             "UPDATE almanac.moment m SET upload='waiting', allowed_sha=NULL WHERE upload='allowed' AND allowed_by=%s "
             "AND NOT EXISTS (SELECT 1 FROM almanac.answer a WHERE a.moment_id = m.id) AND NOT EXISTS (SELECT 1 FROM almanac.trip_moment x "
-            "JOIN almanac.trip t ON t.id = x.trip_id WHERE x.moment_id = m.id AND %s = ANY(t.members))", (user, user)).rowcount
+            f"JOIN almanac.trip t ON t.id = x.trip_id WHERE x.moment_id = m.id AND {self.THEIRS})", (user, user, list(self.pool_members(user)))).rowcount
 
     def health(self, owner: UUID) -> dict:
         since = self.settings.date_floor
@@ -501,7 +512,7 @@ class Pipeline:
 
     def recipients(self, owners) -> list[str]:
         """Every provider that can get pictures of these people: for detection by the route each of them chose, and for captions."""
-        used = {*(m for o in owners if (route := self.route(o)) for m in self.settings.routes[route].models), *(m for v in self.settings.writers.values() for m in v)}
+        used = {*(m for o in owners if (route := self.route(o)) for m in self.settings.routes[route].models), *(m for v in self.settings.writers.values() for m in v), *([self.settings.judge] if self.settings.judge else [])}
         return sorted({self.settings.models[m].provider for m in used})
 
     def viewable(self, user: UUID, moments: list[str]) -> set[str]:
@@ -592,6 +603,17 @@ class Pipeline:
                                  "WHERE members=%s AND source=%s ORDER BY last_day DESC, id", (sorted(members), source)).fetchall()
         return [self._view(r, *ours) for r in rows]
 
+    def repeats(self, trips: list[dict]) -> dict[str, str]:
+        """{proposal: the larger one on the same page that already tells it}: the same days, and at least half of the smaller
+        one's photos. They come from another pool, such as a shared album of the same trip."""
+        tops = [t for t in trips if t["parent"] is None]
+        photos = {t: set(ids) for t, ids in self.conn.execute(
+            "SELECT trip_id, array_agg(asset_id) FROM almanac.trip_asset WHERE trip_id = ANY(%s) GROUP BY 1", ([t["id"] for t in tops],))}
+        inside = lambda a, b: b["first"] <= a["first"] and a["last"] <= b["last"]
+        return {a["id"]: b["id"] for a in tops for b in sorted(tops, key=lambda t: len(photos.get(t["id"], ()))) if a["status"] == "proposed" and b["status"] != "refused" and a["id"] != b["id"] and inside(a, b)
+               and len(photos.get(a["id"], ())) < len(photos.get(b["id"], ()))
+               and 2 * len(photos.get(a["id"], set()) & photos[b["id"]]) >= len(photos.get(a["id"], ())) > 0}
+
     def _view(self, row, own, hobbies, profiles) -> dict:
         tid, members, source, first, last, saved, title, text, status, kind, parent = row
         answers = defaultdict(dict)
@@ -605,18 +627,18 @@ class Pipeline:
         known = taxonomy.names(own)  # a tag that no member here added is not shown, not even its key
         seen = [{a for a in detect.labels(v, hobbies).get("activity", {"yes": []})["yes"] if a != "other/other" and a in known}
                 for v in answers.values()]
-        f = describe.facts(saved["stops"], seen, saved["people"], saved["home"], kind, saved.get("land"))
+        f = describe.facts(saved["stops"], seen, saved["people"], saved["home"], kind, saved.get("land"), saved.get("start"))
         dates = describe.when((first - EPOCH).days, (last - EPOCH).days)
         wrote = compose.shown(self, tid, members, profiles) if source != "album" else None
-        return {"written": wrote is not None, "flags": wrote["flags"] if wrote and title is None else [], "id": tid, "kind": kind, "parent": parent, "maybe": saved["maybe"], "titled": saved.get("titled", []), "first": str(first), "members": [str(m) for m in members], "source": source, "status": status, "dates": dates,
+        return {"written": wrote is not None, "flags": wrote["flags"] if wrote and title is None else [], "id": tid, "kind": kind, "parent": parent, "maybe": saved["maybe"], "titled": saved.get("titled", []), "first": str(first), "last": str(last), "members": [str(m) for m in members], "source": source, "status": status, "dates": dates, "weight": saved.get("weight"),
                 "title": title or f"{wrote['title'] if wrote else describe.title(f)}, {dates}", "typed": title is not None,
-                "description": text if text is not None else wrote["description"] if wrote else describe.description(f, own),
+                "description": text if text is not None else wrote["description"] if wrote else (describe.description(f, own) + (ASK if source == "album" else "")).strip(),
                 "ideas": describe.ideas(f), "looked_at": len(seen),
                 "activities": [describe.short(a, own) for a, _ in f["activities"][:8]],
                 "held": saved.get("held", 0), **{k: saved[k] for k in ("photos", "left_out", "by", "people", "album")}}
 
-    def decide(self, tid: str, members, action: str, title=None, text=None) -> bool:
-        """save, approve or refuse a proposal. Approving freezes the words and queues the album."""
+    def decide(self, tid: str, members, action: str, title=None, text=None, by: UUID | None = None) -> bool:
+        """save, approve or refuse a proposal. Approving freezes the words and queues the album, in the account of whoever said yes."""
         if action not in ("save", "approve", "refuse", "reopen"):
             raise ValueError("unknown action")
         with self.conn.transaction():
@@ -640,15 +662,15 @@ class Pipeline:
             if action == "approve":
                 if title is None:
                     raise ValueError("approve the words that were shown")
-                hidden = self.unseen(tid, row[1])
+                hidden = self.unseen(tid, {*row[1], *([by] if by else [])})
                 if hidden:  # sharing in Immich changed since the proposal was made
                     self.conn.execute("DELETE FROM almanac.trip_asset WHERE trip_id=%s AND asset_id = ANY(%s)", (tid, hidden))
                 n = self.conn.execute("SELECT count(*) FROM almanac.job WHERE kind='publish' AND payload->>'trip'=%s", (tid,)).fetchone()[0]
                 Queue(self.conn).enqueue("publish", f"{tid}:{n}", {"trip": tid})
             status = {"approve": "approved", "refuse": "refused", "reopen": "proposed"}.get(action)
             if status:
-                self.conn.execute("UPDATE almanac.trip SET status=%s, checked_at=CASE WHEN %s THEN now() END, updated_at=now() "
-                                  "WHERE id=%s", (status, status == "approved", tid))
+                self.conn.execute("UPDATE almanac.trip SET status=%s, checked_at=CASE WHEN %s THEN now() END, approved_by=%s, updated_at=now() "
+                                  "WHERE id=%s", (status, status == "approved", by if status == "approved" else None, tid))
             if action == "reopen":  # an open proposal again, which the next update may correct or drop
                 self.conn.execute("UPDATE almanac.trip SET title=NULL, description=NULL WHERE id=%s AND NOT typed", (tid,))
         return True
@@ -656,12 +678,12 @@ class Pipeline:
     def recheck(self, user: UUID) -> None:
         """For approved trips whose album is not made yet: is everything still shared with everyone? The worker makes an
         album only soon after this, because it cannot look at Immich's sharing itself."""
-        due = self.conn.execute("SELECT id, members FROM almanac.trip WHERE %s = ANY(members) AND status='approved' "
-                                "AND (checked_at IS NULL OR checked_at < now() - interval '2 minutes')", (user,)).fetchall()
+        due = self.conn.execute("SELECT id, members, approved_by FROM almanac.trip WHERE (%s = ANY(members) OR approved_by=%s) AND status='approved' "
+                                "AND (checked_at IS NULL OR checked_at < now() - interval '2 minutes')", (user, user)).fetchall()
         groups = {g.members for g in self.groups_of(user)} if due else set()
-        for tid, members in due:
+        for tid, members, by in due:
             with self.conn.transaction():
-                hidden = self.unseen(tid, members)
+                hidden = self.unseen(tid, {*members, *([by] if by else [])})
                 self.conn.execute("DELETE FROM almanac.trip_asset WHERE trip_id=%s AND asset_id = ANY(%s)", (tid, hidden))
                 left = self.conn.execute("SELECT count(*) FROM almanac.trip_asset WHERE trip_id=%s", (tid,)).fetchone()[0]
                 still = tuple(sorted(members)) in groups and left > 0

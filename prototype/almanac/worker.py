@@ -14,11 +14,11 @@ import httpx
 import psycopg
 from psycopg.types.json import Jsonb
 
-from almanac import captions, detect, places, profile, taxonomy
-from almanac.config import Settings, cloud_allowed, env_secret
+from almanac import captions, detect, judge, places, profile, taxonomy
+from almanac.config import Settings, cloud_allowed, immich_key
 from almanac.jobs import Job, NotReady, Queue
 from almanac.ledger import BudgetExceeded
-from almanac.models import ConsentDenied, Gateway
+from almanac.models import ConsentDenied, Gateway, InvalidModelOutput, RequestRejected
 from almanac.publish import albums
 from almanac.source.api import ImmichAPI
 
@@ -64,32 +64,66 @@ def do_detect(conn: psycopg.Connection, settings: Settings, providers, queue: Qu
             return  # refused meanwhile, or another worker has the job: ask no more models
 
 
+def judge_provider(settings: Settings) -> set[str]:
+    return {settings.models[settings.judge].provider} if settings.judge else set()
+
+
+def stopped(conn, settings: Settings, moments, sheets, photos, level, names, signs, members, providers: set[str]) -> str | None:
+    """Why this card may not be sent, or None. Raises NotReady while sharing has not been looked at again."""
+    order, rests_on, them = places.LEVELS.index, sorted(sheets), [profile.load(conn, m) for m in members]
+    if not set(moments) <= set(sheets) or not captions.standing(conn, [sheets])[0]:
+        return "withdrawn"
+    counted = {r[0] for r in conn.execute("SELECT asset_id FROM almanac.moment_asset WHERE moment_id = ANY(%s) AND left_out IS NULL", (moments,))}
+    if not set(photos) <= counted:
+        return "held back"
+    now = profile.told(them, settings)
+    if level is None or order(level) > min(order(x.places or settings.places_level) for x in them) or names > now[0] or signs > now[1]:
+        return "settings"  # they tell less now than this card does
+    if conn.execute("SELECT 1 FROM almanac.moment WHERE id = ANY(%s) AND (%s::text[] <@ allowed_to) IS NOT TRUE", (rests_on, sorted(providers))).fetchone():
+        return "provider"
+    if conn.execute("SELECT 1 FROM almanac.moment WHERE id = ANY(%s) AND (checked_at > now() - %s::interval) IS NOT TRUE", (rests_on, CHECKED)).fetchone():
+        raise NotReady("sharing is checked once more before anything is sent: open the page")
+    return None
+
+
+def do_weigh(conn: psycopg.Connection, settings: Settings, providers, queue: Queue, job: Job) -> None:
+    """How much each occasion of a trip will matter, all judged together from facts and finished captions. No picture is sent."""
+    if not settings.judge:
+        return
+    model, asked = settings.models[settings.judge], []
+    members = conn.execute("SELECT members FROM almanac.trip WHERE id=%s", (job.payload["trip"],)).fetchone()
+    for cid, moments, sheets, photos, level, names, signs, owners, card, answer in conn.execute(
+            "SELECT c.id, moments, sheets, photos, level, c.names, c.signs, owners, card, (SELECT answer FROM almanac.caption_text t WHERE t.caption_id = c.id "
+            "AND t.names <= c.names AND t.signs <= c.signs AND NOT 'empty' = ANY(t.problems) ORDER BY t.voice = %s DESC, t.better DESC NULLS LAST, t.created_at LIMIT 1) "
+            "FROM almanac.caption c WHERE trip_id=%s AND kind='occasion' ORDER BY position, id", (job.payload["voice"], job.payload["trip"])).fetchall():
+        if stopped(conn, settings, moments, sheets, photos, level, names, signs, members[0], {model.provider}):
+            continue
+        if answer is None:
+            raise NotReady("the occasions are written first")
+        asked.append((cid, owners, card, captions.words(answer)))
+    if asked:
+        said = Gateway(settings, conn, providers).run(model, judge.about_weight([(card, text) for _, _, card, text in asked]), sorted({o for _, them, *_ in asked for o in them}))
+        with conn.cursor() as cur:
+            cur.executemany("UPDATE almanac.caption SET weight=%s WHERE id=%s", [(said[f"o{n}"], cid) for n, (cid, *_) in enumerate(asked, 1)])
+
+
 def do_caption(conn: psycopg.Connection, settings: Settings, providers, queue: Queue, job: Job) -> None:
-    """Write one caption in one voice. The check asks once more for what is surely wrong; what is left is a flag for a person, not a reason
-    to hide the text. Whatever stops the writing is noted, and the page shows it."""
+    """Write one caption in one voice, or with "check" look again at one that is there. What the check here or the judge is sure is
+    wrong is asked for once more; what is left is a flag for a person, not a reason to hide the text. Whatever stops the writing is noted,
+    and the page shows it."""
     p = job.payload
     row = conn.execute("SELECT kind, moments, owners, builds_on, card, sha, sheets, photos, level, people, names, signs, "
                        "(SELECT members FROM almanac.trip WHERE id = trip_id) FROM almanac.caption WHERE id=%s", (p["caption"],)).fetchone()
     if not row or not re.fullmatch(r"[0-9a-f]{16}", p["caption"]) or "voice" not in p:
         return
     kind, moments, owners, builds_on, card, sha, sheets, photos, level, people, names, signs, members = row
-    order, rests_on, them, model = places.LEVELS.index, sorted(sheets), [profile.load(conn, m) for m in members], settings.models[p["model"]]
+    model = settings.models[p["model"]]
 
     def stop(why: str) -> None:
         conn.execute("UPDATE almanac.caption SET stopped=%s WHERE id=%s", (why, p["caption"]))
 
-    if not set(moments) <= set(sheets) or not captions.standing(conn, [sheets])[0]:
-        return stop("withdrawn")
-    counted = {r[0] for r in conn.execute("SELECT asset_id FROM almanac.moment_asset WHERE moment_id = ANY(%s) AND left_out IS NULL", (moments,))}
-    if not set(photos) <= counted:
-        return stop("held back")
-    now = profile.told(them, settings)
-    if level is None or order(level) > min(order(x.places or settings.places_level) for x in them) or names > now[0] or signs > now[1]:
-        return stop("settings")  # they tell less now than this card does
-    if conn.execute("SELECT 1 FROM almanac.moment WHERE id = ANY(%s) AND (%s = ANY(allowed_to)) IS NOT TRUE", (rests_on, model.provider)).fetchone():
-        return stop("provider")
-    if conn.execute("SELECT 1 FROM almanac.moment WHERE id = ANY(%s) AND (checked_at > now() - %s::interval) IS NOT TRUE", (rests_on, CHECKED)).fetchone():
-        raise NotReady("sharing is checked once more before anything is sent: open the page")
+    if why := stopped(conn, settings, moments, sheets, photos, level, names, signs, members, {model.provider} | judge_provider(settings)):
+        return stop(why)
     image = None
     if sha:
         own = settings.data_dir / "sheets" / f"cap-{p['caption']}.jpg"
@@ -98,8 +132,8 @@ def do_caption(conn: psycopg.Connection, settings: Settings, providers, queue: Q
             return stop("redrawn")
     if builds_on:
         done = {i: (a, bad, c) for i, a, bad, c in conn.execute(
-            "SELECT DISTINCT ON (c.id) c.id, t.answer, t.problems, c.card FROM almanac.caption c JOIN almanac.caption_text t ON t.caption_id = c.id WHERE c.id = ANY(%s) AND (%s OR t.voice=%s) AND t.names <= %s AND t.signs <= %s "
-            "ORDER BY c.id, (t.voice=%s) DESC, t.better DESC NULLS LAST, t.created_at", (builds_on, p["sample"], p["voice"], names, signs, p["voice"]))}  # none that was told more than this one may be
+            "SELECT DISTINCT ON (c.id) c.id, t.answer, t.problems, c.card FROM almanac.caption c JOIN almanac.caption_text t ON t.caption_id = c.id WHERE c.id = ANY(%s) AND (%s OR t.voice=%s) AND t.names <= %s AND t.signs <= %s AND (%s OR t.judged IS NOT NULL) "
+            "ORDER BY c.id, (t.voice=%s) DESC, t.better DESC NULLS LAST, t.created_at", (builds_on, p["sample"], p["voice"], names, signs, not p.get("check"), p["voice"]))}  # none that was told more than this one may be
         if len(done) < len(builds_on) and not p["sample"]:
             raise NotReady("the occasions are written first")
         card = {**card, "written": [(f"{c['measured'][0]}: " if kind == "album" else "") + (captions.plain(c) if "empty" in bad else captions.words(a))
@@ -108,32 +142,64 @@ def do_caption(conn: psycopg.Connection, settings: Settings, providers, queue: Q
     if names:
         card = captions.with_names(card, people)
     gateway, ask = Gateway(settings, conn, providers), lambda fault=None: captions.request(kind, card, image, fault, p["prompt"], names)
-    answer = gateway.run(model, ask(), owners)
-    bad = captions.problems(kind, card, answer)
-    if (wrong := captions.must_fix(bad)) and queue.renew(job, LEASE):
+    variant, old = f"{p['model']}:{p['voice']}", None
+    if p.get("check"):
+        old = conn.execute("SELECT answer, better FROM almanac.caption_text WHERE caption_id=%s AND variant=%s AND prompt=%s AND names <= %s AND signs <= %s",
+                           (p["caption"], variant, captions.version(kind, p["prompt"]), names, signs)).fetchone()
+        if not old:
+            return
+    answer = old[0] if old else gateway.run(model, ask(), owners)
+    bad, mine = captions.problems(kind, card, answer), not (old and old[1])  # what a person picked is only flagged
+    if mine and (wrong := captions.must_fix(bad)) and queue.renew(job, LEASE):
         answer = gateway.run(model, ask("; ".join(wrong)), owners)
         bad = captions.problems(kind, card, answer)
-    conn.execute("INSERT INTO almanac.caption_text (caption_id, variant, voice, prompt, answer, problems, names, signs) SELECT id, %s, %s, %s, %s, %s, %s, %s FROM almanac.caption WHERE id=%s "
-                 "ON CONFLICT (caption_id, variant) DO UPDATE SET answer=excluded.answer, prompt=excluded.prompt, problems=excluded.problems, names=excluded.names, signs=excluded.signs, verdict=NULL, better=NULL, created_at=now()",
-                 (f"{p['model']}:{p['voice']}", p["voice"], captions.version(kind, p["prompt"]), Jsonb(answer), bad, names, signs, p["caption"]))
+    said = look(answer) if (look := judged_by(gateway, settings, kind, card, image, owners)) else None
+    if said:
+        if mine and (wrong := judge.faults(answer, said) or judge.dull(said)) and queue.renew(job, LEASE):
+            second = gateway.run(model, ask("; ".join(wrong)), owners)
+            found = captions.problems(kind, card, second)
+            if not captions.must_fix(found) and (again := look(second)) and judge.better((second, again), (answer, said)):
+                answer, said, bad = second, again, found
+        bad = [*bad, *judge.faults(answer, said)]
+    if old and answer == old[0]:
+        conn.execute("UPDATE almanac.caption_text SET problems=%s, judged=%s WHERE caption_id=%s AND variant=%s", (bad, Jsonb(said) if said else None, p["caption"], variant))
+    else:
+        conn.execute("INSERT INTO almanac.caption_text (caption_id, variant, voice, prompt, answer, problems, names, signs, judged) SELECT id, %s, %s, %s, %s, %s, %s, %s, %s FROM almanac.caption WHERE id=%s "
+                     "ON CONFLICT (caption_id, variant) DO UPDATE SET answer=excluded.answer, prompt=excluded.prompt, problems=excluded.problems, names=excluded.names, signs=excluded.signs, judged=excluded.judged, verdict=NULL, better=NULL, created_at=now()",
+                     (variant, p["voice"], captions.version(kind, p["prompt"]), Jsonb(answer), bad, names, signs, Jsonb(said) if said else None, p["caption"]))
     conn.execute("UPDATE almanac.caption SET stopped=NULL WHERE id=%s", (p["caption"],))
 
 
+def judged_by(gateway: Gateway, settings: Settings, kind: str, card: dict, image, owners):
+    """Asks the decision model about an answer, or None without one. A question it refuses never costs somebody their caption."""
+    if not settings.judge:
+        return None
+
+    def look(answer: dict) -> dict | None:
+        try:
+            return gateway.run(settings.models[settings.judge], judge.about_text(kind, card, answer, image), owners) if captions.words(answer) else None
+        except (InvalidModelOutput, RequestRejected):
+            return None
+    return look
+
+
 def do_publish(conn: psycopg.Connection, settings: Settings, payload: dict) -> None:
-    row = conn.execute("SELECT members, status, checked_at > now() - %s::interval FROM almanac.trip WHERE id=%s",
+    row = conn.execute("SELECT members, status, checked_at > now() - %s::interval, approved_by, (SELECT owner_id FROM almanac.change WHERE op='create_album' AND "
+                       "status='applied' AND target->>'trip'=trip.id ORDER BY id DESC LIMIT 1) FROM almanac.trip WHERE id=%s",
                        (CHECKED, payload["trip"])).fetchone()
     if not row:
         return
-    name = next((settings.immich_keys[str(m)] for m in row[0] if str(m) in settings.immich_keys), None)
-    if name is None:
+    # The album is of whoever said yes, and only its owner can take it back.
+    key = next((k for m in ([row[4]] if payload.get("undo") and row[4] else [row[3], *row[0]]) if m and (k := immich_key(settings, m))), None)
+    if key is None:
         raise NotReady("nobody on this trip has added an Immich key")
     if payload.get("undo"):
-        albums.take_back(conn, ImmichAPI(settings.immich_url, env_secret(name)), payload["trip"])
+        albums.take_back(conn, ImmichAPI(settings.immich_url, key), payload["trip"])
     elif row[1] == "approved" and not row[2]:
         # This process cannot read who shares with whom. The page can, and does while it is open.
         raise NotReady("sharing is checked once more before the album is made: open the page")
     else:
-        albums.make(conn, ImmichAPI(settings.immich_url, env_secret(name)), payload["trip"])
+        albums.make(conn, ImmichAPI(settings.immich_url, key), payload["trip"])
 
 
 def handle(conn, settings, providers, queue: Queue, job: Job) -> None:
@@ -141,7 +207,7 @@ def handle(conn, settings, providers, queue: Queue, job: Job) -> None:
         if job.kind == "publish":
             do_publish(conn, settings, job.payload)
         else:
-            {"detect": do_detect, "caption": do_caption}[job.kind](conn, settings, providers, queue, job)
+            {"detect": do_detect, "caption": do_caption, "weigh": do_weigh}[job.kind](conn, settings, providers, queue, job)
         queue.complete(job)
     except BudgetExceeded as e:
         queue.release(job, str(e), retry_in=600)
@@ -183,7 +249,7 @@ def run(settings: Settings, dsn: str, providers, workers: int = 12, once: bool =
                 time.sleep(5)
     # Albums one at a time: they must not wait behind hundreds of detections, nor race each other.
     threads = [threading.Thread(target=loop, args=(["publish"],))]
-    threads += [threading.Thread(target=loop, args=(["detect", "caption"],)) for _ in range(workers)]
+    threads += [threading.Thread(target=loop, args=(["detect", "caption", "weigh"],)) for _ in range(workers)]
     for t in threads:
         t.start()
     for t in threads:

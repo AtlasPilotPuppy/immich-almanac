@@ -1,4 +1,5 @@
 """The stages against a real (schema-only) Immich database, with synthetic people and pictures."""
+import json
 import uuid
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -545,12 +546,52 @@ def test_a_trip_belongs_to_who_was_on_it(world):
         for g in world.pipe.groups_of(who):
             world.pipe.build(g, 10)
     a, b = (Site(world.pipe, who) for who in (world.a, world.b))
-    assert [t["title"].split(",")[0] for t in a.trips()] == ["Faraway"]
     mine, both = b.trips()
     assert mine["title"].startswith("Lonely") and mine["members"] == [str(world.b)] and mine["photos"] == len(alone)
-    assert both["source"] == "partners" and a.picture(f"sheets/trip-{mine['id']}.jpg") is None
-    with pytest.raises(ValueError):
-        a.post("trip", {"id": mine["id"], "action": "refuse"})
+    assert both["source"] == "partners"
+    # The partner sees it too, because they share both ways. The album they ask for is made in their own account.
+    assert [t["id"] for t in a.trips()] == [mine["id"], both["id"]] and a.picture(f"sheets/trip-{mine['id']}.jpg")
+    a.post("trip", {"id": mine["id"], "action": "approve", "title": "T", "description": ""})
+    assert world.conn.execute("SELECT members, approved_by FROM almanac.trip WHERE id=%s", (mine["id"],)).fetchone() == ([world.b], world.a)
+    b.post("trip", {"id": mine["id"], "action": "reopen"})
+    world.conn.execute('UPDATE public.asset SET visibility=\'locked\' WHERE id=%s', (alone[0],))
+    assert [t["id"] for t in Site(world.pipe, world.a).trips()] == [both["id"]]  # not every photo of it is theirs to see
+    world.conn.execute('DELETE FROM public.partner WHERE "sharedById"=%s', (world.b,))
+    assert mine["id"] not in [t["id"] for t in Site(world.pipe, world.a).trips()]
+
+
+def test_the_album_is_made_with_the_key_of_whoever_said_yes(world, monkeypatch):
+    group = world.group()
+    world.pipe.build(group, 0)
+    trip, = world.pipe.trips(group.members, "partners")
+    used = []
+    monkeypatch.setattr(worker, "ImmichAPI", lambda url, key: key)
+    monkeypatch.setattr(worker.albums, "make", lambda conn, api, tid: used.append(api))
+    monkeypatch.setattr(worker.albums, "take_back", lambda conn, api, tid: used.append(api))
+    monkeypatch.setenv("IMMICH_API_KEYS", json.dumps({str(world.a): "of-a", str(world.b): "of-b"}))
+    for who, key in ((world.a, "of-a"), (world.b, "of-b")):
+        world.pipe.decide(trip["id"], group.members, "approve", "T", "", by=who)
+        worker.do_publish(world.conn, world.settings, {"trip": trip["id"]})
+        assert used.pop() == key
+        world.pipe.decide(trip["id"], group.members, "reopen")
+    world.conn.execute("INSERT INTO almanac.change (run_id, owner_id, op, target, status) SELECT id, %s, 'create_album', %s, 'applied' FROM almanac.run LIMIT 1",
+                       (world.a, json.dumps({"trip": trip["id"]}))) if world.conn.execute("SELECT 1 FROM almanac.run").fetchone() else None
+    monkeypatch.setenv("IMMICH_API_KEYS", "not json, but maybe a key")
+    with pytest.raises(RuntimeError, match="^IMMICH_API_KEYS is not JSON$"):
+        worker.do_publish(world.conn, world.settings, {"trip": trip["id"]})
+
+
+def test_a_smaller_pool_of_the_same_trip_is_shown_inside_the_larger_one(world):
+    t = lambda i, first, last, status="proposed", parent=None: {"id": i, "first": first, "last": last, "status": status, "parent": parent}
+    for i, n in (("big", 8), ("small", 4), ("other", 3)):
+        world.conn.execute("INSERT INTO almanac.trip (id, members, source, first_day, last_day, facts) VALUES (%s,%s,'own','2026-01-01','2026-01-09','{}')", (i, [world.a]))
+    ids = [world.photo(world.a, 50, FAR, "F", "B", minutes=n) for n in range(12)]
+    for i, photos in (("big", ids[:8]), ("small", ids[5:9]), ("other", ids[9:])):
+        world.conn.execute("INSERT INTO almanac.trip_asset SELECT %s, a, n FROM unnest(%s::uuid[]) WITH ORDINALITY x(a, n)", (i, photos))
+    big, small, other = t("big", "2026-01-01", "2026-01-09"), t("small", "2026-01-02", "2026-01-03"), t("other", "2026-01-02", "2026-01-03")
+    assert world.pipe.repeats([big, small, other]) == {"small": "big"}
+    assert world.pipe.repeats([{**big, "status": "refused"}, small]) == {} and world.pipe.repeats([big, {**small, "status": "approved"}]) == {}
+    assert world.pipe.repeats([big, {**small, "last": "2026-01-10"}]) == {}
 
 
 def test_a_journey_has_parts_that_are_decided_one_by_one(world):

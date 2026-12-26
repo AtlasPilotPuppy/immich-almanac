@@ -147,7 +147,7 @@ function card(t){const name=el('input',{value:t.title,ariaLabel:'Album name',max
   const status={approved:'Album is being made…',published:'Album made. Everyone on this trip can see it in Immich.',refused:'Not an album.'}[t.status];
   const parts=S.trips.filter(x=>x.parent===t.id&&x.kind!=='trip').sort((a,b)=>a.first<b.first?-1:a.first>b.first?1:0),chapters=parts.filter(x=>x.kind==='chapter'),days=parts.filter(x=>x.kind==='day');
   const tap=(label,why,act)=>el('button',{type:'button',title:why,style:'padding:1px 9px;font-size:13px;margin:2px',onclick:e=>{act();e.target.remove()}},label),also=x=>{text.value=(text.value.trim()+' '+x).trim()};
-  const side=el('div',{},t.kind in PART?p(PART[t.kind]+', '+t.dates,'muted'):null,name,text,flags(t),
+  const side=el('div',{},t.kind in PART?p((t.kind==='day'&&t.weight>=2.5?'One of the days that mattered most':PART[t.kind])+', '+t.dates,'muted'):null,name,text,flags(t),
     t.titled.length&&open?el('p',{className:'muted'},'Your own albums from these days: ',...t.titled.flatMap(n=>[tap(n,'Use as the name',()=>{name.value=n}),' '])):null,
     t.people.length?p('With '+t.people.join(', ')+'.','muted'):null,
     t.maybe.length&&open?el('p',{className:'muted'},'In a photo or two. Were they there? ',...t.maybe.flatMap(n=>[tap('+ '+n,'Add to the description',()=>also(`With ${n}.`)),' '])):null,
@@ -157,13 +157,15 @@ function card(t){const name=el('input',{value:t.title,ariaLabel:'Album name',max
     t.people.length||t.kind!=='trip'?null:t.activities.some(a=>/children|family|meals|birthday/.test(a))&&open?p('This looks like a visit. Name the people in Immich, or write who it was with.','warn'):null,
     t.album?p(`Your album “${t.album.name}” already holds ${pct(t.album.share)} of these.`,'warn'):null,
     status?p(status,t.status==='published'?'good':'muted'):null,
-    el('div',{className:'row'},...(open?[el('button',{className:'go',onclick:()=>act('approve')},t.members.length>1?'Make the shared album':'Make the album'),el('button',{onclick:()=>act('save')},'Save words'),el('button',{onclick:()=>act('refuse')},'Not an album')]:t.status!=='published'?[el('button',{onclick:()=>act('reopen')},'Undo')]:[])));
+    el('div',{className:'row'},...(open?[el('button',{className:'go',onclick:()=>act('approve')},t.members.length>1||!t.members.includes(S.user)?'Make the shared album':'Make the album'),el('button',{onclick:()=>act('save')},'Save words'),el('button',{onclick:()=>act('refuse')},'Not an album')]:t.status!=='published'?[el('button',{onclick:()=>act('reopen')},'Undo')]:[])));
   const inside=chapters.length?el('details',{open:open&&t.id===S.trips.find(x=>x.kind==='journey'&&x.source!=='album')?.id,className:'parts'},el('summary',{},`${plural(chapters.length,'part')}`+(days.length?` and ${plural(days.length,'big day')}`:'')),
-    p('Make one album for the whole journey, one for each part, or both.','muted'),...parts.map(card)):null;
-  if(t.source==='own'&&pool()&&!(t.kind in PART))side.prepend(p('Only you were on this one, so the album is yours alone.','muted'));
-  A.append(el('img',{src:`sheets/trip-${t.id}.jpg`,loading:'lazy',alt:'Photos from this trip'}),side,...(inside?[inside]:[]));return A}
-function trips(){const ids=new Set(S.trips.map(t=>t.id)),T=S.trips.filter(t=>!ids.has(t.parent)),open=T.filter(t=>t.status==='proposed'),P=pool(),out=[el('h1',{},'Trips')];
-  out.push(p(P?`${P.members.map(m=>S.names[m]).join(' and ')} share everything with each other, so a trip you took together uses both your photos and its album is shared with both. A trip only one of you took stays with that person.`:'Change any word, then make the album.'));
+    p('Make one album for the whole journey, one for each part, or both.','muted'),days.some(d=>d.weight)?p('What mattered most, in order: '+[...days].sort((a,b)=>(b.weight||0)-(a.weight||0)).map(d=>`${d.title.replace(`, ${d.dates}`,'')} (${d.dates.replace(/ \d{4}$/,'')})`).join('; ')+'.'):null,...parts.map(card)):null;
+  if(t.source==='own'&&pool()&&!(t.kind in PART))side.prepend(p(t.members.includes(S.user)?'Only you were on this one, so the album is yours alone.':`Only ${S.names[t.members[0]]} was on this one. You see it because you share your libraries. The album is made in your Immich and shared with ${S.names[t.members[0]]}.`,'muted'));
+  const wider=S.trips.filter(x=>x.beside===t.id).map(x=>el('details',{className:'parts'},el('summary',{},`For everyone who was there: ${x.members.filter(m=>!t.members.includes(m)).map(m=>S.names[m]).join(', ')}`),
+    p('A smaller album with only the photos all of you can see already. Immich tells them about it, and each of them can add their own photos.','muted'),card(x)));
+  A.append(el('img',{src:`sheets/trip-${t.id}.jpg`,loading:'lazy',alt:'Photos from this trip'}),side,...(inside?[inside]:[]),...wider);return A}
+function trips(){const ids=new Set(S.trips.map(t=>t.id)),T=S.trips.filter(t=>!ids.has(t.parent)&&!ids.has(t.beside)),open=T.filter(t=>t.status==='proposed'),P=pool(),out=[el('h1',{},'Trips')];
+  out.push(p(P?`${P.members.map(m=>S.names[m]).join(' and ')} share everything with each other, so a trip you took together uses both your photos and its album is shared with both. A trip only one of you took uses that person's photos alone.`:'Change any word, then make the album.'));
   const waiting=S.sets.filter(s=>!s.allowed).length;if(waiting)out.push(el('p',{className:'warn'},`${plural(waiting,'set')} still wait for your quick look. Until then most titles come from dates and places only. `,el('button',{onclick:()=>go('look')},'Quick look')));
   const views={open:['To decide',open],album:['Already in an album',open.filter(t=>t.album)],done:['Decided',T.filter(t=>t.status!=='proposed')]};views.open[1]=open.filter(t=>!t.album);
   out.push(el('div',{className:'chips'},...Object.entries(views).map(([k,[n,l]])=>{const b=el('button',{onclick:()=>{only=k;show()}},`${n} (${l.length})`);b.setAttribute('aria-pressed',only===k);return b})));

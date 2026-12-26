@@ -57,10 +57,11 @@ def make(conn: psycopg.Connection, api: ImmichAPI, trip: str) -> str | None:
     if (version := api.version()) not in SUPPORTED_VERSIONS:
         raise UnsupportedImmichVersion(f"Immich {version} has not been tested")
     owner, ledger = UUID(api.me()), Ledger(conn)
-    row = conn.execute("SELECT title, description, members FROM almanac.trip WHERE id=%s AND status='approved'", (trip,)).fetchone()
+    row = conn.execute("SELECT title, description, members, approved_by FROM almanac.trip WHERE id=%s AND status='approved'", (trip,)).fetchone()
     if not row:
         return None
-    title, text, members = row
+    title, text, members, by = row
+    members = sorted({*members, *([by] if by else [])})  # a partner who asked for the album of a trip they were not on
     if owner not in members:
         raise PermissionError("this key belongs to somebody who is not part of the trip")
     ids = [str(r[0]) for r in conn.execute("SELECT asset_id FROM almanac.trip_asset WHERE trip_id=%s ORDER BY position", (trip,))]

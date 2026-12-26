@@ -29,6 +29,17 @@ class Chat:
         self.client = httpx.Client(transport=transport, timeout=120, headers={"Authorization": f"Bearer {api_key}"})
         self.retries, self.sleep = retries, sleep
 
+    def questions(self, model: ModelSpec, request: Request) -> dict:
+        content: list[dict] = [{"type": "input_text", "text": request.prompt}]
+        content += [{"type": "input_image", "image_url": "data:image/jpeg;base64," + base64.b64encode(i).decode()} for i in request.images]
+        return {"model": model.id, "input": [{"role": "user", "content": content}], "questions": list(request.questions)}
+
+    @staticmethod
+    def answers(data: dict) -> str:
+        """{name: probability or score}. A question it refused is left out, so the reply fails the schema."""
+        return json.dumps({a["name"]: a["probability"] if a["type"] == "predicate" else a["score"]
+                           for a in data["answers"] if a["type"] in ("predicate", "score")})
+
     def body(self, model: ModelSpec, request: Request) -> dict:
         schema = json.dumps(request.schema, sort_keys=True)
         # The model should also be told the schema, or it may emit only whitespace (Fireworks).
@@ -45,9 +56,10 @@ class Chat:
                 **self.spec.extra, **model.extra}
 
     def complete(self, model: ModelSpec, request: Request) -> Reply:
-        body = self.body(model, request)
+        asks = bool(request.questions)
+        body = self.questions(model, request) if asks else self.body(model, request)
         for attempt in range(self.retries + 1):
-            r = self.client.post(self.spec.url, json=body)
+            r = self.client.post(self.spec.decisions_url if asks else self.spec.url, json=body)
             if r.status_code not in RETRY or attempt == self.retries:
                 break
             try:
@@ -60,6 +72,8 @@ class Chat:
         r.raise_for_status()
         data = r.json()
         usage = data["usage"]
+        if asks:
+            return Reply(self.answers(data), usage["input_tokens"], usage["output_tokens"])
         cost = usage.get("cost")  # routers report what they charged, since they choose the model
         return Reply(data["choices"][0]["message"]["content"], usage["prompt_tokens"], usage["completion_tokens"],
                      float(cost) if isinstance(cost, (int, float)) and cost >= 0 else None)
@@ -67,6 +81,6 @@ class Chat:
 
 def connect(settings) -> dict[str, Chat]:
     """A client for every provider the routes need. Fails here, not halfway, when a key is missing."""
-    used = {m for r in settings.routes.values() for m in r.models} | {m for v in settings.writers.values() for m in v}
+    used = {m for r in settings.routes.values() for m in r.models} | {m for v in settings.writers.values() for m in v} | ({settings.judge} if settings.judge else set())
     needed = {settings.models[m].provider for m in used}
     return {name: Chat(settings.providers[name], env_secret(settings.providers[name].key_env)) for name in sorted(needed)}
