@@ -48,7 +48,7 @@ sets they made vague words more exact, and no model named a dish that was not th
 **A person's own graph** (`almanac/graph.py`) links each occasion to towns, people, dishes, customs, festivals and activities. It is built
 only if they ask for it, kept, and brought up to date with every run by comparing a stamp of each occasion's facts. Homes, held-back photos and
 people on old prints stay out. Switched off, it is kept but no longer updated, and can be deleted. Writers get one thing from it: earlier visits to
-a town, counted only from photos everybody on the trip may see.
+a town, counted only from allowed sets whose photos everybody on the trip may see; the text ends with their go-ahead.
 
 ## Weak spots
 

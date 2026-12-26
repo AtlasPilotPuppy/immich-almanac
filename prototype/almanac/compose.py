@@ -140,12 +140,12 @@ class Composer:
             card = self._card(o, photos, tiles, on, texts, shots, who, owners, level, own, names, birthdays)
             near = [(label, groups[k]) for label, k in (("before", n - 1), ("after", n + 1)) if 0 <= k < len(groups)]
             card["measured"].append(self._where_in(parts, part, root, o, groups, facts))
-            card["matched"] += [f"{t.split(', ')[0]}: photos show {n} earlier visit{'s' if n > 1 else ''}, the last in {last}" for t, (n, last) in back.items()
-                                if level in ("name", "coordinates") and any(t in s["context"].get("towns", []) for s in o)]
+            again = {t: v for t, v in back.items() if level in ("name", "coordinates") and any(t in s["context"].get("towns", []) for s in o)}
+            card["matched"] += [f"{t.split(', ')[0]}: photos show {n} earlier visit{'s' if n > 1 else ''}, the last in {last}" for t, (n, last, _) in again.items()]
             card["hints"] += [f"the occasion {label} this one: {g[0]['day']}, {self._gist(g, own)}" for label, g in near]
             cid = self._id(root, "occasion", sorted(ms))
             sha = o[0]["sha"] if len(o) == 1 else self._draw(cid, tiles)
-            basis = ms | {s["id"] for _, g in near for s in g}
+            basis = ms | {s["id"] for _, g in near for s in g} | {m for _, _, old in again.values() for m in old}
             rows.append({"basis": basis, "id": cid, "part": part[0], "kind": "occasion", "position": n, "moments": sorted(ms), "photos": tiles,
                          "owners": sorted({s["owner"] for s in sets if s["id"] in basis}), "on": [], "card": card, "sha": sha, "names": names})
             cards[cid] = card
@@ -153,8 +153,11 @@ class Composer:
             for s in o:
                 lib = self.pipe.library(s["owner"], vectors=False) if s["best"].keys() - kept else None
                 votes = Counter()
-                for a, v in s["best"].items():  # a vote for a RAW file or another frame is one for the frame in the album
-                    same = [*lib.finished().get(str(a), ()), lib.behind.get(str(a))] if lib and a not in kept else ()
+                seen = set(s["tiles"])
+                for a, v in s["best"].items():
+                    # A vote for a RAW file is one for the finished picture of the same shot. One for another frame counts for the frame in
+                    # the album only if that was on the sheet too: a key picture is sent, so somebody must have looked at it.
+                    same = [*lib.finished().get(str(a), ()), *(x for x in (lib.behind.get(str(a)),) if x and UUID(x) in seen)] if lib and a not in kept else ()
                     votes[next((UUID(x) for x in same if x and UUID(x) in kept), a)] += v
                 choices += [(a, v, cid, day) for a, v in votes.items() if a in kept and a not in self.prints]
         by_cid = {r["id"]: r for r in rows}
@@ -181,7 +184,7 @@ class Composer:
             card = self._album_card(kind, first, last, saved, inside, who, title if tell else None, sets, in_part[tid], own, tid == root and len(parts) > 1)
             rows.append({"basis": {m for r in inside for m in r["basis"]}, "id": self._id(root, "album", [tid]), "part": tid, "kind": "album", "position": k, "photos": [], "card": card, "sha": None, "names": names,
                          "moments": sorted({m for r in inside for m in r["moments"]}), "owners": sorted({o for r in inside for o in r["owners"]}), "on": [r["id"] for r in inside]})
-        self._save(root, rows, {s["id"]: s["sha"] for s in sets}, level)
+        self._save(root, rows, {m: sha for _, _, old in back.values() for m, sha in old.items()} | {s["id"]: s["sha"] for s in sets}, level)
         return dict(Counter(r["kind"] for r in rows))
 
     def _said(self, text, who) -> str:

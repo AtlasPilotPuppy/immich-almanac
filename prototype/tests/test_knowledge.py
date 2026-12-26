@@ -3,7 +3,7 @@ from datetime import date, timedelta
 
 import numpy as np
 import pytest
-from test_pipeline import FAR, START, work, world  # noqa: F401
+from test_pipeline import FAR, HOME, START, work, world  # noqa: F401
 
 from almanac import detect, graph, profile, region
 from almanac.web import Site
@@ -93,15 +93,72 @@ def test_photos_held_back_and_changed_answers_change_only_their_own_occasion(wor
     assert graph.update(pipe, world.a)["gone"] == 1 and not {x for x in linked(conn, world.a) if x[0] in ("dish", "custom")}
 
 
-def test_an_earlier_visit_is_told_only_from_photos_everybody_on_the_trip_may_see(world):  # noqa: F811
+def test_an_earlier_visit_is_told_only_from_allowed_photos_everybody_on_the_trip_may_see(world):  # noqa: F811
     pipe, conn = world.pipe, world.conn
-    pipe.build(world.group(), 0)
+    world.consent(world.a, world.b)
+    pipe.build(world.group(), 20)
     me = profile.load(conn, world.a)
     me.graph = True
     profile.save(conn, world.a, me)
     graph.update(pipe, world.a)
     town, later = "Faraway, X", START + timedelta(days=400)
-    assert graph.visits(pipe, [world.a], [world.a, world.b], later, {town}) == {town: (1, "June 2023")}
+    assert graph.visits(pipe, [world.a], [world.a, world.b], later, {town}) == {}  # nobody allowed anything yet
+    sheets = dict(conn.execute("SELECT id, sheet_sha FROM almanac.moment WHERE owner_id=%s AND sheet_sha IS NOT NULL", (world.a,)).fetchall())
+    pipe.look({world.a}, sheets, [])
+    assert graph.visits(pipe, [world.a], [world.a, world.b], later, {town}) == {town: (1, "June 2023", sheets)}
     assert graph.visits(pipe, [world.a], [world.a, world.stranger], later, {town}) == {}
     assert graph.visits(pipe, [world.b], [world.a, world.b], later, {town}) == {}  # has no graph
     assert graph.visits(pipe, [world.a], [world.a], START + timedelta(days=31), {town}) == {}  # the same visit
+    one, *rest = sorted(sheets)
+    pipe.look({world.a}, {}, [one])
+    assert set(graph.visits(pipe, [world.a], [world.a], later, {town})[town][2]) == set(rest)  # refused: it tells nothing any more
+
+
+def test_a_key_picture_was_on_a_sheet_somebody_looked_at(world):  # noqa: F811
+    from test_captions import written
+
+    from almanac import compose
+    tid, conn = written(world), world.conn
+    work(world, None)
+    mid, tiles = conn.execute("SELECT m.id, m.tiles FROM almanac.moment m JOIN almanac.trip_moment x ON x.moment_id = m.id WHERE x.trip_id=%s AND m.owner_id=%s ORDER BY m.starts_at LIMIT 1", (tid, world.a)).fetchone()
+    voted, better = tiles[0], tiles[-1]
+    conn.execute("UPDATE almanac.answer SET answer = answer || '{\"best\": [1]}'")
+    conn.execute("UPDATE almanac.moment_asset SET behind=%s WHERE asset_id=%s", (better, voted))  # a sharper frame took over in the album
+    conn.execute("DELETE FROM almanac.trip_asset WHERE asset_id=%s", (voted,))
+    world.pipe._libraries.clear()
+
+    def pictures(sheet):
+        conn.execute("UPDATE almanac.moment SET tiles=%s WHERE id=%s", (sheet, mid))
+        conn.execute("UPDATE almanac.answer SET tiles=%s WHERE moment_id=%s", (sheet, mid))
+        compose.Composer(world.pipe).compose(tid)
+        return {a for a, in conn.execute("SELECT photos[1] FROM almanac.caption WHERE kind='photo'")}
+    assert better in pictures(tiles)
+    assert not {voted, better} & pictures(tiles[:-1])  # nobody has seen the better frame: it is not sent
+
+
+def test_a_text_that_tells_of_an_earlier_visit_ends_with_the_go_ahead_for_it(world):  # noqa: F811
+    from test_captions import written
+
+    from almanac import captions, compose
+    conn, pipe = world.conn, world.pipe
+    for owner, shift in ((world.a, 0), (world.b, 30)):
+        for d in (*range(34, 60), 199, 200, 205, 206):
+            world.photo(owner, d, HOME, "Hometown", "Home")
+        for d in (201, 202, 203):
+            for n in range(6):
+                world.photo(owner, d, FAR, "Faraway", "Beyond", minutes=n + shift)
+    written(world)
+    for m in (world.a, world.b):
+        me = profile.load(conn, m)
+        me.places, me.graph = "name", m == world.a
+        profile.save(conn, m, me)
+    graph.update(pipe, world.a)
+    work(world, None)
+    first, last = (r[0] for r in conn.execute("SELECT id FROM almanac.trip ORDER BY first_day"))
+    compose.Composer(pipe).compose(last)
+    old = {m for m, in conn.execute("SELECT m.id FROM almanac.moment m JOIN almanac.trip_moment x ON x.moment_id = m.id WHERE x.trip_id=%s AND m.owner_id=%s", (first, world.a))}
+    rows = conn.execute("SELECT card, sheets FROM almanac.caption WHERE trip_id=%s AND kind='occasion'", (last,)).fetchall()
+    assert rows and all(any("1 earlier visit, the last in June 2023" in t for t in card["matched"]) and old <= set(sheets) for card, sheets in rows)
+    assert all(captions.standing(conn, [r[1] for r in rows]))
+    pipe.look({world.a}, {}, [min(old)])
+    assert not any(captions.standing(conn, [r[1] for r in rows]))

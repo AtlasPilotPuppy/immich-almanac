@@ -95,18 +95,21 @@ def summary(conn, owner: UUID) -> dict:
     return {"on": profile.load(conn, owner).graph, "occasions": n, "changed": at.date().isoformat() if at else None, "nodes": counts}
 
 
-def visits(pipe, owners, members, before, towns) -> dict[str, tuple[int, str]]:
-    """{town: (earlier visits, month of the last one)}, from occasions of these owners in which every photo is open to all members."""
+def visits(pipe, owners, members, before, towns) -> dict[str, tuple[int, str, dict[str, str]]]:
+    """{town: (earlier visits, month of the last one, {occasion: sheet} this was counted from)}. Writers are told this, so it counts only
+    occasions somebody allowed to be sent, and in which every photo is open to all members. The text then stands and falls with them."""
     conn, owners = pipe.conn, [o for o in owners if profile.load(pipe.conn, o).graph]
-    rows = conn.execute("SELECT n.key, m.id, m.starts_at::date FROM almanac.node n JOIN almanac.edge e ON e.node_id = n.id JOIN almanac.moment m ON m.id = e.moment_id "
-                        "WHERE n.owner_id = ANY(%s) AND n.kind='town' AND n.key = ANY(%s) AND m.starts_at < %s ORDER BY 3", (owners, list(towns), before)).fetchall() if owners else []
+    rows = conn.execute("SELECT n.key, m.id, m.starts_at::date, m.sheet_sha FROM almanac.node n JOIN almanac.edge e ON e.node_id = n.id JOIN almanac.moment m ON m.id = e.moment_id "
+                        "WHERE n.owner_id = ANY(%s) AND m.owner_id = n.owner_id AND n.kind='town' AND n.key = ANY(%s) AND m.starts_at < %s AND m.upload='allowed' AND m.allowed_sha = m.sheet_sha "
+                        "ORDER BY 3, 2", (owners, list(towns), before)).fetchall() if owners else []
     photos = defaultdict(set)
     for m, a in conn.execute("SELECT moment_id, asset_id FROM almanac.moment_asset WHERE left_out IS NULL AND moment_id = ANY(%s)", ([r[1] for r in rows],)):
         photos[m].add(a)
     every = sorted({a for v in photos.values() for a in v})
     open_to = [pipe.db.visible_to(u, every) for u in members] if every else []
-    days = defaultdict(list)
-    for town, m, day in rows:
+    days, rests_on = defaultdict(list), defaultdict(dict)
+    for town, m, day, sha in rows:
         if photos[m] and all(photos[m] <= x for x in open_to) and (before.date() - day).days > VISIT:
             days[town].append(day)
-    return {t: (1 + sum((b - a).days > VISIT for a, b in zip(d, d[1:])), f"{d[-1]:%B %Y}") for t, d in days.items()}
+            rests_on[town][m] = sha
+    return {t: (1 + sum((b - a).days > VISIT for a, b in zip(d, d[1:])), f"{d[-1]:%B %Y}", rests_on[t]) for t, d in days.items()}
