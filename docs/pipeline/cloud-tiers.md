@@ -10,6 +10,8 @@ are configuration: catalogues change weekly. Details: research/fireworks.md, dec
 | T3 verify and rank | candidates of significant moments | confirm events and trips, best-worst ranking | no gain shown over small models; skip unless family photos show one |
 | T4 story | text plus a few thumbnails | storyline per trip, month, year, person | untested |
 
+Who writes captions and album texts, and from what: [captions](captions.md).
+
 ## T1 needs a decision
 Fireworks' serverless decision models do not accept images. Run the bake-off in
 research/decision-models.md (OpenAI Decisions, local open-weight models, a Fireworks VLM with JSON
