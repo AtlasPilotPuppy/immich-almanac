@@ -112,9 +112,16 @@ def cast(names) -> dict[str, str]:
     return {n: f"P{k + 1}" for k, (n, _) in enumerate(sorted(Counter(map(first, names)).items(), key=lambda x: (-x[1], x[0])))}
 
 
-def coded(text: str, who: dict[str, str]) -> str:
-    """P1 for a name that somebody typed, or that a model read on a sign."""
-    return re.sub(r"[^\W\d_]+", lambda m: who.get(m[0].casefold(), m[0]), text)
+def name_words(names) -> set[str]:
+    """Every part of these names, surnames too."""
+    return {w for n in names if n for w in re.findall(r"[^\W\d_]{2,}", n.casefold())}
+
+
+def coded(text: str, who: dict[str, str], known=()) -> str:
+    """P1 for a name that somebody typed, or that a model read on a sign. Any other part of a known name becomes a dash.
+    known: name_words of everybody the family knows."""
+    out = re.sub(r"[^\W\d_]+", lambda m: who.get(m[0].casefold()) or ("–" if m[0].casefold() in known else m[0]), text)
+    return re.sub(r"\b(P\d+)( –)+", r"\1", out)
 
 
 def positions(faces, who: dict[str, str]) -> str:
@@ -130,13 +137,18 @@ def positions(faces, who: dict[str, str]) -> str:
     return ", ".join(said + ([f"{others} other{'s' if others > 1 else ''}"] if others else []))
 
 
+PRIVATE_TEXT = re.compile(r"(?i)@|www|http|\.(com|org|net|in|de)\b|\b(street|st|road|rd|avenue|ave|lane|ln|drive|dr|marg|nagar|colony|sector|block|flat|house no|plot|apt|"
+                          r"apartment|floor|phone|tel|mob|mobile|passport|licen[cs]e|account|password|wifi|wi-fi)\b.*\d|\d.*\b(street|st|road|rd|avenue|ave|lane|ln|drive|dr|marg|"
+                          r"nagar|colony|sector|block|floor)\b|\b(password|passport|wifi|wi-fi)\b")
+
+
 def signs(texts, names=()) -> list[str]:
     """Readable words in the pictures, such as a sign or a summit board. Without anything that looks like a number, an address or a
-    name of the people here. texts: (text, how sure from 0 to 1)."""
-    hidden, out = {first(n) for n in names if n}, []
+    name of somebody known. texts: (text, how sure from 0 to 1); names: full names."""
+    hidden, out = name_words(names), []
     for text, sure in texts:
         words = " ".join(str(text).split())
-        if sure < 0.9 or len(re.sub(r"[\W\d_]", "", words)) < 4 or re.search(r"\d{4,}|@|www|http|\.com", words, re.I):
+        if sure < 0.9 or len(re.sub(r"[\W\d_]", "", words)) < 4 or len(re.sub(r"\D", "", words)) >= 4 or PRIVATE_TEXT.search(words):
             continue
         if any(w.casefold() in hidden for w in re.findall(r"\w+", words)):
             continue

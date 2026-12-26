@@ -14,7 +14,7 @@ import httpx
 import psycopg
 from psycopg.types.json import Jsonb
 
-from almanac import captions, detect, profile, taxonomy
+from almanac import captions, detect, places, profile, taxonomy
 from almanac.config import Settings, cloud_allowed, env_secret
 from almanac.jobs import Job, NotReady, Queue
 from almanac.ledger import BudgetExceeded
@@ -65,15 +65,22 @@ def do_detect(conn: psycopg.Connection, settings: Settings, providers, queue: Qu
 def do_caption(conn: psycopg.Connection, settings: Settings, providers, queue: Queue, job: Job) -> None:
     """Write one caption, check it, and ask once more when the check finds something."""
     p = job.payload
-    row = conn.execute("SELECT kind, moments, owners, builds_on, card, sha FROM almanac.caption WHERE id=%s", (p["caption"],)).fetchone()
+    row = conn.execute("SELECT kind, moments, owners, builds_on, card, sha, sheets, photos, level, (SELECT members FROM almanac.trip WHERE id = trip_id) FROM almanac.caption WHERE id=%s", (p["caption"],)).fetchone()
     if not row or not re.fullmatch(r"[0-9a-f]{16}", p["caption"]):
         return
-    kind, moments, owners, builds_on, card, sha = row
-    go = conn.execute("SELECT count(*) FILTER (WHERE upload='allowed' AND allowed_sha = sheet_sha), count(*) FILTER (WHERE checked_at > now() - %s::interval), "
-                      "min(sheet_sha) FROM almanac.moment WHERE id = ANY(%s)", (CHECKED, moments)).fetchone()
-    if go[0] != len(moments):
-        return  # somebody took back a go-ahead: nothing about it is written
-    if go[1] != len(moments):
+    kind, moments, owners, builds_on, card, sha, sheets, photos, told, members = row
+    order, rests_on = places.LEVELS.index, sorted(sheets)
+    if not set(moments) <= set(sheets) or not captions.standing(conn, [sheets])[0]:
+        return  # somebody took back a go-ahead, or gave it for another sheet: nothing about it is written
+    counted = {r[0] for r in conn.execute("SELECT asset_id FROM almanac.moment_asset WHERE moment_id = ANY(%s) AND left_out IS NULL", (moments,))}
+    if not set(photos) <= counted:
+        return  # a picture was held back since
+    if told is None or order(told) > min(order(profile.load(conn, m).places or settings.places_level) for m in members):
+        return  # they share less about places now than this card tells
+    model = settings.models[p["model"]]
+    if conn.execute("SELECT 1 FROM almanac.moment WHERE id = ANY(%s) AND (%s = ANY(allowed_to)) IS NOT TRUE", (rests_on, model.provider)).fetchone():
+        return  # the page did not name this provider when somebody said yes
+    if conn.execute("SELECT 1 FROM almanac.moment WHERE id = ANY(%s) AND (checked_at > now() - %s::interval) IS NOT TRUE", (rests_on, CHECKED)).fetchone():
         raise NotReady("sharing is checked once more before anything is sent: open the page")
     image = None
     if sha:
@@ -90,7 +97,7 @@ def do_caption(conn: psycopg.Connection, settings: Settings, providers, queue: Q
         card = {**card, "written": [(f"{c['measured'][0]}: " if kind == "album" else "") + (captions.words(a) if not bad else captions.plain(c)) for a, bad, c in (done[i] for i in builds_on)]}
     if p.get("thin"):
         card = {"matched": card["thin"]}
-    gateway, model = Gateway(settings, conn, providers), settings.models[p["model"]]
+    gateway = Gateway(settings, conn, providers)
     answer = gateway.run(model, captions.request(kind, card, image), owners)
     bad = captions.problems(kind, card, answer)
     if bad and queue.renew(job, LEASE):

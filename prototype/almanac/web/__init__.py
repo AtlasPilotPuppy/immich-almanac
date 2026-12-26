@@ -77,10 +77,11 @@ class Site:
         """Captions of this person's trips, while every photo behind them can still be opened."""
         ours = {g.members for g in self.groups if g.source != "album"}
         rows = self.pipe.conn.execute("SELECT c.id, c.trip_id, c.part_id, c.kind, c.position, c.photos, c.people, c.card->>'plain', c.sha, c.moments, r.members, "
-                                      "r.status <> 'refused' FROM almanac.caption c JOIN almanac.trip r ON r.id = c.trip_id WHERE %s = ANY(r.members) "
+                                      "r.status <> 'refused', c.sheets FROM almanac.caption c JOIN almanac.trip r ON r.id = c.trip_id WHERE %s = ANY(r.members) "
                                       "ORDER BY r.first_day DESC, c.position, c.kind, c.id", (self.user,)).fetchall()
-        can = self.pipe.viewable(self.user, sorted({m for r in rows for m in r[9]}))
-        return [r for r in rows if tuple(sorted(r[10])) in ours and r[11] and set(r[9]) <= can]
+        can = self.pipe.viewable(self.user, sorted({m for r in rows for m in r[12]}))
+        holds = captions.standing(self.pipe.conn, [r[12] for r in rows])
+        return [r for r, ok in zip(rows, holds) if ok and tuple(sorted(r[10])) in ours and r[11] and set(r[12]) <= can]
 
     def captions(self) -> dict:
         """What was written, to be judged without being told who wrote it. The outcome is told once every pair is judged."""
@@ -142,7 +143,7 @@ class Site:
                 "alerts": profile.alerts(p, s, self.pipe.cloud_allowed(self.user)), "consent_default": s.consent_mode.value,
                 "activities": taxonomy.activities(own), "facets": taxonomy.facets(own, for_provider=True),
                 "routes": {k: {"about": r.about, "models": r.models, "how": r.how, "usd": s.usd_per_set(k)} for k, r in s.routes.items()},
-                "providers": sorted({s.models[m].provider for m in s.routes[route].models}) if route else [],
+                "providers": self.pipe.recipients(self.may_send()),
                 "route": route, "places": p.places or s.places_level, "health": self.health(), "sets": self.sets(),
                 "trips": self.trips(), "progress": self.progress()}
 

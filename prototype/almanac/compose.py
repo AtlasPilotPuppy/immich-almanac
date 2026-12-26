@@ -107,12 +107,14 @@ class Composer:
         shown |= {context.first(n): n.split()[0] for n in owners.values()}
         who = context.cast([n for _, n, _ in faces if n] + list(owners.values()))
         names = {p: shown[n] for n, p in who.items()}
-        birthdays = {(context.first(n), d.month, d.day) for n, d in self.db.birthdays()}
+        everybody = [*users.values(), *(n for o in owners for _, n, *_ in self.db.people(o) if n), *(n for _, n, _ in faces if n)]
+        self.known = context.name_words(everybody)
+        birthdays = {(context.first(n), d.month, d.day) for n, d in self.db.birthdays({s["owner"] for s in sets})}
         on = defaultdict(list)
         for a, n, x in faces:
             on[a].append((n, x))
         # Words of their own album names, except the names of people. Only one that the map confirms is ever used.
-        words = {w.casefold() for p in parts for t in p[4].get("titled", []) for w in re.findall(r"[^\W\d_]{3,}", places.spelled(t))} - set(who)
+        words = {w.casefold() for p in parts for t in p[4].get("titled", []) for w in re.findall(r"[^\W\d_]{3,}", places.spelled(t))} - self.known - set(who)
         self._measure(sets, shots, level, words)
         groups = occasions(sets)
         chapters = [p for p in parts if p[1] == "chapter"] or [p for p in parts if p[0] == root]
@@ -128,8 +130,9 @@ class Composer:
             card["hints"] += [f"the occasion {label} this one: {g[0]['day']}, {self._gist(g, own)}" for label, g in near]
             cid = self._id(root, "occasion", sorted(ms))
             sha = o[0]["sha"] if len(o) == 1 else self._draw(cid, tiles)
-            rows.append({"id": cid, "part": part[0], "kind": "occasion", "position": n, "moments": sorted(ms), "photos": tiles,
-                         "owners": sorted({s["owner"] for s in o}), "on": [], "card": card, "sha": sha, "names": names})
+            basis = ms | {s["id"] for _, g in near for s in g}
+            rows.append({"basis": basis, "id": cid, "part": part[0], "kind": "occasion", "position": n, "moments": sorted(ms), "photos": tiles,
+                         "owners": sorted({s["owner"] for s in sets if s["id"] in basis}), "on": [], "card": card, "sha": sha, "names": names})
             cards[cid] = card
             day = o[0]["start"].date()
             for s in o:
@@ -148,17 +151,16 @@ class Composer:
             base = by_cid[cid]
             pid = self._id(root, "photo", [str(a)])
             card = self._photo_card(base["card"], a, on, texts, shots, who, level)
-            rows.append({**base, "id": pid, "kind": "photo", "photos": [a], "on": [cid], "card": card, "sha": self._draw(pid, [a], one=True),
-                         "moments": [s["id"] for g in groups for s in g if a in s["photos"]], "owners": [s["owner"] for g in groups for s in g if a in s["photos"]]})
+            rows.append({**base, "id": pid, "kind": "photo", "photos": [a], "on": [cid], "card": card, "sha": self._draw(pid, [a], one=True)})  # it rests on all its occasion does
         occ = [r for r in rows if r["kind"] == "occasion"]
         for k, (tid, kind, first, last, saved, title, typed) in enumerate(parts):
             inside = [r for r in occ if set(r["moments"]) & in_part[tid]]
             if not inside:
                 continue
             card = self._album_card(kind, first, last, saved, inside, who, title if typed else None, sets, in_part[tid], own, tid == root and len(parts) > 1)
-            rows.append({"id": self._id(root, "album", [tid]), "part": tid, "kind": "album", "position": k, "photos": [], "card": card, "sha": None, "names": names,
+            rows.append({"basis": {m for r in inside for m in r["basis"]}, "id": self._id(root, "album", [tid]), "part": tid, "kind": "album", "position": k, "photos": [], "card": card, "sha": None, "names": names,
                          "moments": sorted({m for r in inside for m in r["moments"]}), "owners": sorted({o for r in inside for o in r["owners"]}), "on": [r["id"] for r in inside]})
-        self._save(root, rows)
+        self._save(root, rows, {s["id"]: s["sha"] for s in sets}, level)
         return dict(Counter(r["kind"] for r in rows))
 
     # --- the parts of a card ----------------------------------------------------------------------------------
@@ -267,8 +269,8 @@ class Composer:
         for x in o:
             (confirmed if x["typed"] else matched).extend(self._labels(x["labels"], own, "yes"))
             hints += self._labels(x["labels"], own, "maybe", ("activity",))
-            matched += [f"a small model saw: {context.coded(t, who)}" for t in x["seen"]]
-        if words := context.signs([t for a in photos for t in texts.get(a, ())], [*names.values(), *owners.values()]):
+            matched += [f"a small model saw: {context.coded(t, who, self.known)}" for t in x["seen"]]
+        if words := context.signs([t for a in tiles for t in texts.get(a, ())], self.known):
             matched.append("readable in the pictures: " + "; ".join(words))
         hints += [f"it is the birthday of {who[n]}" for n, month, day in sorted(birthdays) if n in seen and (month, day) == (first.month, first.day)]
         if (first.month, first.day) in HOLIDAYS:
@@ -306,7 +308,7 @@ class Composer:
         matched, measured = [t for t in base["matched"] if keep(t)], [t for t in base["measured"] if not t.startswith("measured light") and " photos" not in t]
         here = context.positions(on[a], who)
         matched.append(f"in this picture: {here}" if here else "no face was found in this picture")
-        if words := context.signs(texts.get(a, ()), list(who)):
+        if words := context.signs(texts.get(a, ()), self.known):
             matched.append("readable in the picture: " + "; ".join(words))
         if x and (light := context.light([(x["iso"], x["f"], context.seconds(x["shutter"]))])):
             measured.append(light)
@@ -338,7 +340,7 @@ class Composer:
         if acts:
             matched.append("seen most often: " + ", ".join(f"{a} ({n})" for a, n in acts.most_common(8)))
         if title:  # names in it stay here, like all others
-            title = context.coded(title, who)
+            title = context.coded(title, who, self.known)
         confirmed = [f"they call it: {title}"] if title else []
         return {"measured": measured, "confirmed": confirmed, "matched": matched, "hints": [], "whole": whole, "plain": ""}
 
@@ -360,7 +362,7 @@ class Composer:
         file.write_bytes(data)
         return hashlib.sha256(data).hexdigest()
 
-    def _save(self, root, rows) -> None:
+    def _save(self, root, rows, sheets, level) -> None:
         with self.conn.transaction():
             was = {r[0]: r[1:] for r in self.conn.execute("SELECT id, card, sha FROM almanac.caption WHERE trip_id=%s", (root,))}
             gone = [i for i in was if i not in {r["id"] for r in rows}]
@@ -371,10 +373,10 @@ class Composer:
                 card = r["card"] | {"prompt": captions.VERSION[r["kind"]]}
                 if r["id"] in was and was[r["id"]] != (card, r["sha"]):
                     self.conn.execute("DELETE FROM almanac.caption_text WHERE caption_id=%s", (r["id"],))
-                self.conn.execute("INSERT INTO almanac.caption (id, trip_id, part_id, kind, position, moments, photos, owners, builds_on, card, people, sha) "
-                                  "VALUES (%s,%s,%s,%s,%s,%s,%s::uuid[],%s::uuid[],%s,%s,%s,%s) ON CONFLICT (id) DO UPDATE SET part_id=excluded.part_id, position=excluded.position, "
-                                  "moments=excluded.moments, photos=excluded.photos, owners=excluded.owners, builds_on=excluded.builds_on, card=excluded.card, people=excluded.people, sha=excluded.sha",
-                                  (r["id"], root, r["part"], r["kind"], r["position"], r["moments"], r["photos"], r["owners"], r["on"], Jsonb(card), Jsonb(r["names"]), r["sha"]))
+                self.conn.execute("INSERT INTO almanac.caption (id, trip_id, part_id, kind, position, moments, photos, owners, builds_on, card, people, sha, sheets, level) "
+                                  "VALUES (%s,%s,%s,%s,%s,%s,%s::uuid[],%s::uuid[],%s,%s,%s,%s,%s,%s) ON CONFLICT (id) DO UPDATE SET part_id=excluded.part_id, position=excluded.position, "
+                                  "moments=excluded.moments, photos=excluded.photos, owners=excluded.owners, builds_on=excluded.builds_on, card=excluded.card, people=excluded.people, sha=excluded.sha, sheets=excluded.sheets, level=excluded.level",
+                                  (r["id"], root, r["part"], r["kind"], r["position"], r["moments"], r["photos"], r["owners"], r["on"], Jsonb(card), Jsonb(r["names"]), r["sha"], Jsonb({m: sheets[m] for m in sorted(r["basis"])}), level))
 
     def ask(self, root: str, compare: dict[str, int] | None = None) -> int:
         """Queue the writing. compare: how many of each kind are also written by the second writer, or without the full card."""
@@ -409,9 +411,12 @@ def _even(items, n=TILES):
     return even(items, n) if n > 1 else list(items[:n])
 
 
-def shown(conn, tid: str) -> dict | None:
-    """{title, description} written for this album, with names: only what passed the check and no person called wrong."""
-    for answer, people in conn.execute("SELECT t.answer, c.people FROM almanac.caption c JOIN almanac.caption_text t ON t.caption_id = c.id WHERE c.part_id=%s AND c.kind='album' "
-                                       "AND t.problems = '{}' AND t.verdict IS DISTINCT FROM 'wrong' ORDER BY t.better DESC NULLS LAST, t.created_at LIMIT 1", (tid,)):
+def shown(pipe, tid: str, members) -> dict | None:
+    """{title, description} written for this album, with names: only what passed the check and no person called wrong,
+    while the go-ahead for its sets holds and every member can still open every photo behind it."""
+    for answer, people, sheets in pipe.conn.execute("SELECT t.answer, c.people, c.sheets FROM almanac.caption c JOIN almanac.caption_text t ON t.caption_id = c.id WHERE c.part_id=%s AND c.kind='album' "
+                                       "AND t.problems = '{}' AND t.verdict IS DISTINCT FROM 'wrong' ORDER BY t.better DESC NULLS LAST, t.created_at LIMIT 1", (tid,)).fetchall():
+        if not captions.standing(pipe.conn, [sheets])[0] or any(set(sheets) - pipe.viewable(m, list(sheets)) for m in members):
+            return None
         return {"title": captions.named(answer["title"], people), "description": captions.named(answer["text"], people)}
     return None

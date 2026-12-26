@@ -52,4 +52,7 @@ free text from a model is length-limited and never interpreted as a command.
 Writing a caption sends the contact sheet a person allowed, or one of its pictures at 512 px, and a card of facts: time, light, weather, place (as much
 as the person's place setting allows), labels, readable signs, and people as P1, P2 with their side of the picture. Names are replaced on this server,
 also in what other models wrote and in album names. A name written on something in a picture is of course visible in it. Weather files are fetched by
-hour for the whole world, so no place is asked for. Taking back a go-ahead stops everything that was not written yet.
+hour for the whole world, so no place is asked for. Taking back a go-ahead stops everything that was not written yet. A caption
+records every sheet its card draws on, also those of the occasions before and after, and is neither written nor shown once one of them is withdrawn or
+redrawn, a photo can no longer be opened, the place setting got stricter, or its writer's provider was not named when the go-ahead was given. Signs are
+read only from the pictures that are sent, without names of anybody known, phone numbers or addresses.

@@ -39,6 +39,9 @@ def test_people_are_numbered_and_signs_lose_private_text():
     assert context.positions([("Bo", .9), ("Ann Lee", .1), (None, .5)], who) == "P2 left, P1 right, 1 other"
     got = context.signs([("SUMMIT TRAIL", .99), ("Ann", .99), ("call 5551234", .99), ("a@b.example", .99), ("blurry", .5)], ["Ann Lee"])
     assert got == ["SUMMIT TRAIL"]
+    private = [("Call 98-76 54", .99), ("12 Oak Street", .99), ("OAK STREET 12", .99), ("Lee family", .99), ("wifi guest", .99), ("CAFE 24", .99)]
+    assert context.signs(private, context.name_words(["Ann Lee"])) == ["CAFE 24"]
+    assert context.coded("Ann Lee and the Lees, Carl", who, context.name_words(["Ann Lee", "Carl Moe"])) == "P2 and the Lees, –"
     assert context.coded("A sign: 'Ann will you?' by Annabel", who) == "A sign: 'P2 will you?' by Annabel"
 
 
@@ -233,3 +236,95 @@ def test_every_set_keeps_its_own_place(world):
     sets = [one(1, "Mitte"), one(2, "Smallville"), one(3, "Wedding")]
     made._measure(sets, {1: shot("Berlin", 52.5), 2: shot("Elsewhere", 48.0), 3: shot("Berlin", 52.6)}, "name")
     assert [s["village"] for s in sets] == ["Berlin, X", None, "Berlin, X"]
+
+
+def test_a_go_ahead_for_another_sheet_does_not_cover_a_caption(world):
+    tid, writer = written(world), Writer()
+    run(world, writer)
+    made = compose.Composer(world.pipe)
+    made.compose(tid)
+    made.ask(tid)
+    world.conn.execute("UPDATE almanac.moment SET sheet_sha='new', allowed_sha='new'")  # redrawn, and allowed again
+    n = len(writer.asked)
+    run(world, writer)
+    assert len(writer.asked) == n
+
+
+def test_words_of_an_album_go_when_a_photo_or_go_ahead_behind_them_does(world):
+    tid, writer = written(world), Writer()
+    run(world, writer)
+    made = compose.Composer(world.pipe)
+    made.compose(tid)
+    made.ask(tid)
+    run(world, writer)
+    title = lambda: world.pipe.trip(tid)["title"]
+    assert "Tents" in title()
+    one = world.conn.execute("SELECT moments[1] FROM almanac.caption WHERE kind='album'").fetchone()[0]
+    photo = world.conn.execute("SELECT asset_id FROM almanac.moment_asset WHERE moment_id=%s LIMIT 1", (one,)).fetchone()[0]
+    world.conn.execute("UPDATE public.asset SET visibility='locked' WHERE id=%s", (photo,))
+    assert "Tents" not in title()
+    world.conn.execute("UPDATE public.asset SET visibility='timeline' WHERE id=%s", (photo,))
+    assert "Tents" in title()
+    world.conn.execute("UPDATE almanac.moment SET upload='waiting', allowed_sha=NULL WHERE id=%s", (one,))
+    from almanac.web import Site
+    assert "Tents" not in title() and one not in {m for r in Site(world.pipe, world.a)._written() for m in r[9]}
+
+
+def test_only_text_on_the_sheet_and_birthdays_of_own_people_are_used(world, monkeypatch):
+    tid, asked = written(world), []
+    run(world, Writer())
+    monkeypatch.setattr(world.pipe.db, "birthdays", lambda owners: asked.append(set(owners)) or [])
+    monkeypatch.setattr(world.pipe.db, "signs", lambda ids: {a: [(f"SIGN {'ABCDEFGHIJ'[k % 10]}WORD", .99)] for k, a in enumerate(ids)})
+    monkeypatch.setattr(compose.Composer, "_tiles", lambda self, o: o[0]["photos"][:1])  # one picture of each set was seen
+    compose.Composer(world.pipe).compose(tid)
+    cards = [r[0] for r in world.conn.execute("SELECT card->'matched' FROM almanac.caption WHERE kind='occasion'")]
+    signs = [x for card in cards for x in card if x.startswith("readable")]
+    assert signs and all(x.count("SIGN") == 1 for x in signs) and asked == [{world.a, world.b}]
+
+
+def stops(world, change):
+    """Lay out captions, change something, and see that nothing is written any more."""
+    tid, writer = written(world), Writer()
+    run(world, writer)
+    made = compose.Composer(world.pipe)
+    made.compose(tid)
+    made.ask(tid)
+    n = len(writer.asked)
+    change()
+    run(world, writer)
+    return len(writer.asked) == n
+
+
+def test_a_stricter_place_setting_stops_what_was_laid_out_before(world):
+    from dataclasses import replace
+    world.settings = world.pipe.settings = replace(world.settings, places_level="name")
+    assert stops(world, lambda: world.conn.execute("""UPDATE almanac.user_setting SET profile = profile || '{"places": "off"}' WHERE owner_id=%s""", (world.b,)))
+
+
+def test_a_provider_the_page_did_not_name_gets_nothing(world):
+    assert stops(world, lambda: world.conn.execute("UPDATE almanac.moment SET allowed_to='{q}'"))
+
+
+def test_a_caption_rests_on_everything_its_card_tells(world):
+    """The occasions before and after are named in the hints: taking one of those back stops it too."""
+    tid = written(world)
+    run(world, Writer())
+    compose.Composer(world.pipe).compose(tid)
+    rows = world.conn.execute("SELECT moments, sheets, owners, kind, builds_on, id FROM almanac.caption ORDER BY position").fetchall()
+    assert any(set(s) > set(m) for m, s, *_ in rows)
+    whose = dict(world.conn.execute("SELECT id, owner_id FROM almanac.moment").fetchall())
+    assert all(set(o) == {whose[m] for m in s} for _, s, o, *_ in rows)
+    by = {i: set(s) for _, s, _, _, _, i in rows}
+    assert all(by[b] <= set(s) for _, s, _, _, on, _ in rows for b in on)
+
+
+def test_a_medical_hold_survives_an_earlier_photo(world):
+    written(world)
+    run(world, Writer())
+    mid, owner, photos = world.conn.execute("SELECT m.id, m.owner_id, a.photos FROM almanac.answer a JOIN almanac.moment m ON m.id = a.moment_id "
+                                            "WHERE a.source='x' AND m.owner_id=%s ORDER BY m.starts_at LIMIT 1", (world.a,)).fetchone()
+    world.conn.execute("""UPDATE almanac.answer SET answer = answer || '{"seen": "A nurse gives an injection."}' WHERE moment_id=%s AND source='x'""", (mid,))
+    world.pipe.build_moments(owner)
+    world.conn.execute("DELETE FROM almanac.moment WHERE id=%s", (mid,))  # as when its first photo changes: another id, and the answers are gone
+    world.pipe.build_moments(owner)
+    assert {r[0] for r in world.conn.execute("SELECT left_out FROM almanac.moment_asset WHERE asset_id = ANY(%s)", (photos,))} == {"maybe private"}

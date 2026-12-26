@@ -120,8 +120,11 @@ class Pipeline:
         # Medical care the local filter missed and a model then named.
         ill = {str(a) for m, photos in self.conn.execute("SELECT a.answer, a.photos FROM almanac.answer a JOIN almanac.moment m ON m.id = a.moment_id "
                                                          "WHERE m.owner_id=%s AND a.answer ? 'seen'", (owner,)) if detect.medical({"x": m}) for a in photos or ()}
+        with self.conn.cursor() as cur:
+            cur.executemany("INSERT INTO almanac.held_asset VALUES (%s,%s,'Wound or medical') ON CONFLICT DO NOTHING", [(a, owner) for a in sorted(ill)])
+        ill = dict(self.conn.execute("SELECT asset_id::text, why FROM almanac.held_asset WHERE owner_id=%s", (owner,)).fetchall())
         for i in [i for i, a in enumerate(ids) if a in ill]:
-            private[i], looks[i], score[i] = True, "Wound or medical", 1.0
+            private[i], looks[i], score[i] = True, ill[ids[i]], 1.0
         said = dict(self.conn.execute("SELECT asset_id::text, fine FROM almanac.reviewed_asset WHERE owner_id=%s", (owner,)).fetchall())
         private = np.array([not said.get(i, not held) for i, held in zip(ids, private)], bool)
         cell = lambda spot: tuple(np.round(spot / 0.005).astype(int))
@@ -496,6 +499,11 @@ class Pipeline:
         chosen = profile.load(self.conn, owner).route
         return chosen if chosen in self.settings.routes else self.settings.default_route
 
+    def recipients(self, owners) -> list[str]:
+        """Every provider that can get pictures of these people: for detection by the route each of them chose, and for captions."""
+        used = {*(m for o in owners if (route := self.route(o)) for m in self.settings.routes[route].models), *(m for v in self.settings.writers.values() for m in v)}
+        return sorted({self.settings.models[m].provider for m in used})
+
     def viewable(self, user: UUID, moments: list[str]) -> set[str]:
         """Which of these moments this person can still open in Immich, every counted photo of them."""
         photos = {m: set(ids) for m, ids in self.conn.execute(
@@ -510,7 +518,7 @@ class Pipeline:
         rows = self.conn.execute(
             "SELECT id, owner_id FROM almanac.moment WHERE upload='allowed' AND allowed_by=%s AND id IN "
             "(SELECT payload->>'moment' FROM almanac.job WHERE kind='detect' AND state IN ('queued','running') UNION ALL "
-            "SELECT unnest(c.moments) FROM almanac.job j JOIN almanac.caption c ON c.id = j.payload->>'caption' WHERE j.kind='caption' AND j.state IN ('queued','running'))", (user,)).fetchall()
+            "SELECT jsonb_object_keys(c.sheets) FROM almanac.job j JOIN almanac.caption c ON c.id = j.payload->>'caption' WHERE j.kind='caption' AND j.state IN ('queued','running'))", (user,)).fetchall()
         if not rows:
             return 0
         good = self.viewable(user, [m for m, owner in rows if owner in owners])
@@ -520,7 +528,7 @@ class Pipeline:
 
     def look(self, owners: set[UUID], allow: dict[str, str], refuse: list[str], by: UUID | None = None) -> int:
         """Record which sets may be sent, and by whose word (default: the owner's own setting). A go-ahead counts only for the exact sheet that was on the page."""
-        sent = 0
+        sent, told = 0, self.recipients(owners)
         with self.conn.transaction():
             self.conn.execute("UPDATE almanac.moment SET upload='refused', allowed_sha=NULL WHERE id = ANY(%s) AND owner_id = ANY(%s)",
                               (list(refuse), list(owners)))
@@ -531,8 +539,8 @@ class Pipeline:
                 if m in refuse:
                     continue
                 row = self.conn.execute("UPDATE almanac.moment SET upload='allowed', allowed_sha=%s, "
-                                        "allowed_by=COALESCE(%s, owner_id), checked_at=now() WHERE id=%s AND sheet_sha=%s "
-                                        "AND owner_id = ANY(%s) AND upload <> 'refused' RETURNING owner_id", (sha, by, m, sha, list(owners))).fetchone()
+                                        "allowed_by=COALESCE(%s, owner_id), checked_at=now(), allowed_to=%s WHERE id=%s AND sheet_sha=%s "
+                                        "AND owner_id = ANY(%s) AND upload <> 'refused' RETURNING owner_id", (sha, by, told, m, sha, list(owners))).fetchone()
                 if row:
                     route = self.route(row[0])
                     sent += Queue(self.conn).enqueue("detect", f"{m}:{sha[:16]}:{route}", {"moment": m, "sha": sha, "route": route}, again=True)
@@ -599,7 +607,7 @@ class Pipeline:
                 for v in answers.values()]
         f = describe.facts(saved["stops"], seen, saved["people"], saved["home"], kind, saved.get("land"))
         dates = describe.when((first - EPOCH).days, (last - EPOCH).days)
-        wrote = compose.shown(self.conn, tid) if source != "album" else None
+        wrote = compose.shown(self, tid, members) if source != "album" else None
         return {"written": wrote is not None, "id": tid, "kind": kind, "parent": parent, "maybe": saved["maybe"], "titled": saved.get("titled", []), "first": str(first), "members": [str(m) for m in members], "source": source, "status": status, "dates": dates,
                 "title": title or f"{wrote['title'] if wrote else describe.title(f)}, {dates}", "typed": title is not None,
                 "description": text if text is not None else wrote["description"] if wrote else describe.description(f, own),

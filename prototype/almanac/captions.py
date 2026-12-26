@@ -78,6 +78,13 @@ def problems(kind: str, card: dict, answer: dict) -> list[str]:
     return list(dict.fromkeys(out))[:4]
 
 
+def standing(conn, sheets: list[dict]) -> list[bool]:
+    """For each {moment: sheet hash}: does the go-ahead for every one of exactly these sheets still hold?"""
+    ids = sorted({m for s in sheets for m in s})
+    now = dict(conn.execute("SELECT id, sheet_sha FROM almanac.moment WHERE id = ANY(%s) AND upload='allowed' AND allowed_sha = sheet_sha", (ids,)).fetchall())
+    return [bool(s) and all(now.get(m) == sha for m, sha in s.items()) for s in sheets]
+
+
 def named(text: str, people: dict[str, str]) -> str:
     """Names in place of P1, P2. Done on this server, after everything else."""
     return re.sub(r"\bP\d+\b", lambda m: people.get(m[0], "somebody"), text)

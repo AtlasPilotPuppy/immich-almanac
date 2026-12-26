@@ -225,8 +225,10 @@ class ImmichDB:
             out.setdefault(a, []).append((text, float(sure)))
         return out
 
-    def birthdays(self) -> list[tuple[str, date]]:
-        return self.conn.execute("""SELECT name, "birthDate" FROM public.person WHERE "birthDate" IS NOT NULL AND name <> ''""").fetchall()
+    def birthdays(self, owners) -> list[tuple[str, date]]:
+        """Of people these owners named themselves."""
+        return self.conn.execute("""SELECT name, "birthDate" FROM public.person WHERE "ownerId" = ANY(%s::uuid[]) AND NOT "isHidden"
+            AND "birthDate" IS NOT NULL AND name <> ''""", (sorted(owners),)).fetchall()
 
     def visible_to(self, user: UUID, ids: list[UUID]) -> set[UUID]:
         """Which of these photos this person can already open in Immich: their own, a partner's, or in an album they are in."""
