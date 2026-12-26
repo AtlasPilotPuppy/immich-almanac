@@ -146,9 +146,11 @@ class Site:
             allow = {m: sha for m, sha in allow.items() if m in can}
             return {"queued": self.pipe.look(self.may_send(), allow, refuse), **self.progress()}
         if path == "held":
-            return self.pipe.held(self.may_send(), body.get("pile"), max(0, int(body.get("skip") or 0)))
+            return self.pipe.held(self.user, self.may_send(), body.get("pile"), max(0, int(body.get("skip") or 0)))
         if path == "review":
-            fine, keep = ([str(UUID(x)) for x in body[k]] for k in ("fine", "keep"))
+            fine, keep = ([UUID(x) for x in body[k]] for k in ("fine", "keep"))
+            seen = self.pipe.db.visible_to(self.user, [*fine, *keep])
+            fine, keep = ([str(x) for x in v if x in seen] for v in (fine, keep))
             return {"done": self.pipe.review(self.may_send(), fine, keep)}
         if path == "build":
             if self.build_command and (self.building is None or self.building.poll() is not None):

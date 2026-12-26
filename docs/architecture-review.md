@@ -87,7 +87,10 @@ our own guess: that second score only sorts the review, likely mistakes first.
 to its moment and album, and the moment needs a new quick look. "Stays private" is final. Undecided stays held back.
 Decisions are kept per photo (`reviewed_asset`) and survive a rebuild.
 
-**Open:** adopt the longer list once a reviewed sample shows it lets nothing private through, or set how strict it is per
+Anyone in a partner pool can decide about the pool's photos, if their owner agreed to cloud detection. A decision cannot yet be
+taken back on the page.
+
+**Open:** whether only the owner should be able to release a photo; adopt the longer list once a reviewed sample shows it lets nothing private through, or set how strict it is per
 description. Nudity and children bathing deserve a stricter limit than chats and receipts.
 
 ## Gaps

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from uuid import UUID
@@ -414,13 +414,15 @@ class Pipeline:
                AND t.status='proposed' AND m.starts_at::date BETWEEN t.first_day AND t.last_day)"""
     _PILE = f"CASE WHEN a.score <= {HOLD} THEN 'Probably fine' ELSE a.why END"
 
-    def held(self, owners: set[UUID], pile: str | None = None, skip: int = 0, size: int = 120) -> dict:
-        """Photos the privacy filter holds back: how many in each pile, and one page of a pile, likely mistakes first."""
-        q = {"owners": sorted(owners), "pile": pile, "skip": skip, "size": size}
-        piles = dict(self.conn.execute(f"SELECT {self._PILE}, count(*) {self._HELD} GROUP BY 1 ORDER BY 2 DESC", q).fetchall())
-        rows = self.conn.execute(f"SELECT a.asset_id::text, a.why {self._HELD} AND {self._PILE} = %(pile)s "
-                                 "ORDER BY a.score, m.starts_at, a.position LIMIT %(size)s OFFSET %(skip)s", q).fetchall() if pile else []
-        return {"piles": piles, "photos": [{"id": i, "why": why} for i, why in rows]}
+    def held(self, user: UUID, owners: set[UUID], pile: str | None = None, skip: int = 0, size: int = 120) -> dict:
+        """Photos the privacy filter holds back and this person can open in Immich: how many in each pile, and one page
+        of a pile, likely mistakes first."""
+        rows = self.conn.execute(f"SELECT a.asset_id, a.why, {self._PILE} {self._HELD} ORDER BY a.score, m.starts_at, a.position",
+                                 {"owners": sorted(owners)}).fetchall()
+        seen = self.db.visible_to(user, [r[0] for r in rows])
+        rows = [r for r in rows if r[0] in seen]
+        page = [r for r in rows if r[2] == pile][skip:skip + size]
+        return {"piles": dict(Counter(r[2] for r in rows).most_common()), "photos": [{"id": str(i), "why": why} for i, why, _ in page]}
 
     def review(self, owners: set[UUID], fine: list[str], keep: list[str]) -> int:
         """A person's word on held-back photos, which every later build follows. The moments they are in need a new

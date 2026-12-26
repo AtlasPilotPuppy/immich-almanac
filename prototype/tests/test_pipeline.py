@@ -292,6 +292,10 @@ def test_a_person_decides_about_photos_the_filter_holds_back(world, dsn):
     ids = [x["id"] for pile in got["piles"] for x in site.post("held", {"pile": pile})["photos"]]
     assert site.picture(f"held/{ids[0]}.jpg") and not Site(pipe, world.stranger).picture(f"held/{ids[0]}.jpg")
     assert Site(pipe, world.stranger).post("review", {"fine": ids, "keep": []}) == {"done": 0}
+    lock = lambda v: world.conn.execute("UPDATE public.asset SET visibility=%s WHERE id=%s", (v, ids[0]))
+    lock("locked")
+    assert sum(site.post("held", {})["piles"].values()) == 2 and site.post("review", {"fine": ids[:1], "keep": []}) == {"done": 0}
+    lock("timeline")
     trip, = site.trips()
     before = trip["photos"]
     assert trip["held"] == 6
