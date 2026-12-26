@@ -186,7 +186,7 @@ class Site:
     def quality(self) -> dict:
         """Photos to judge, with the questions. Free, and stays on this server."""
         return {"kinds": {k: {"name": v["name"], "good": v["good"], "weigh": v["weigh"]} for k, v in KINDS.items()}, "questions": QUESTIONS, "scale": SCALE,
-                "dimensions": {k: {x: v.get(x, {}) for x in ("name", "part", "low", "high", "faults", "strengths")} for k, v in DIMENSIONS.items()}, "tasks": ask.tasks(self.pipe, self.user)}
+                "dimensions": {k: {x: v.get(x, {}) for x in ("name", "part", "low", "high", "faults", "strengths")} for k, v in DIMENSIONS.items()}, "tasks": ask.tasks(self.pipe, self.user), "shift": ask.shift(self.pipe.conn, self.user)}
 
     def stacks(self) -> dict:
         return self.pipe.stacks(self.user)
@@ -357,7 +357,7 @@ class Site:
             return self.stacks()
         if path == "quality":
             ask.answer(self.pipe, self.user, str(body["id"]), body.get("answer"))
-            return {"ok": True}
+            return {"shift": ask.shift(self.pipe.conn, self.user)}
         if path == "health":
             return self.health(again=True)
         raise KeyError(path)

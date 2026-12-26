@@ -15,6 +15,7 @@ share_partners = true        # partners who share both ways are one library
 share_albums = true          # photos in an album that everyone in the group is in count too
 default_route = "thorough"   # users can pick another
 judge = "luna"                # checks every text against the facts, and weighs occasions. Leave out: nobody does
+critics = ["glm-flash", "hy4-flash"]   # draft the scores on the page "Photo quality", for a person to correct
 
 [path_map]
 "/usr/src/app/upload" = "/immich"

@@ -76,6 +76,7 @@ class Settings:
     default_route: str | None = None
     writers: dict[str, list[str]] = field(default_factory=dict)  # occasion, photo, album -> models. The first is used, others are compared
     judge: str | None = None           # the decision model that checks finished texts and weighs occasions; None: nobody does
+    critics: list[str] = field(default_factory=list)  # draft a judgement of photo quality for a person to correct; several are averaged
     weather_dir: Path | None = None    # open weather records, see almanac.context
     immich_keys: dict[str, str] = field(default_factory=dict)  # user id -> environment variable with their API key. IMMICH_API_KEYS adds to it
 
@@ -114,6 +115,8 @@ class Settings:
             raise ValueError("writers names an unknown task or model")
         if self.judge is not None and (self.judge not in self.models or not self.providers[self.models[self.judge].provider].decisions_url):
             raise ValueError("judge must be a model whose provider has a decisions_url")
+        if set(self.critics) - set(self.models):
+            raise ValueError("critics names an unknown model")
         if self.default_route is not None and self.default_route not in self.routes:
             raise ValueError("default_route is not a route")
 

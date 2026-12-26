@@ -4,6 +4,7 @@
     python -m almanac check   --user NAME          how good the library is, and what to improve first. Free
     python -m almanac build   --user NAME          moments, trips and contact sheets. Free and local
     python -m almanac quality --user NAME          photos for you to judge, of every kind. Free and local
+    python -m almanac quality --user NAME --draft  the critics fill in the scores for you to correct. Paid, and sends small copies of those photos
     python -m almanac serve   --user NAME          the page: check, setup, quick look, trips
     python -m almanac work                         the worker that holds the keys
     python -m almanac undo    TRIP                 take back an album, if nobody has changed it
@@ -31,6 +32,8 @@ def main(argv=None) -> None:
             s.add_argument("--user", required=True, help="Immich user name or id")
         if name == "build":
             s.add_argument("--sets", type=int, default=0, help="contact sheets to draw for detection; default: what the budget allows")
+        if name == "quality":
+            s.add_argument("--draft", action="store_true", help="send the photos laid out before to the critics")
         if name == "serve":
             s.add_argument("--port", type=int, default=8766)
         if name == "work":
@@ -67,7 +70,13 @@ def main(argv=None) -> None:
                 print(health.text(names[m], pipe.health(m)), "\n")
         elif a.command == "quality":
             from almanac.quality import ask
-            print("photos and bursts to judge:", ask.prepare(pipe, user))
+            if a.draft:
+                from almanac.models import Gateway
+                from almanac.models.chat import connect
+                providers = connect(settings)
+                print("photos:", ask.draft(pipe, user, lambda: Gateway(settings, psycopg.connect(dsn, autocommit=True), providers)))
+            else:
+                print("photos and bursts to judge:", ask.prepare(pipe, user))
         elif a.command == "build":
             for g in pipe.groups_of(user):
                 print(g.source, "+".join(names[m] for m in g.members), pipe.build(g, a.sets, report=print), flush=True)

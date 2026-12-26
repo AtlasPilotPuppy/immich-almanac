@@ -35,13 +35,31 @@ strength of colour and colour cast, size and brightness of faces, a face at the 
 **Technical score:** 0 to 10 from the pixels and the CLIP vector. On 300 public photos it had not seen it puts them in nearly the order people do (0.86). It is about craft only. There is none for the night
 sky, nor with another CLIP model than the one it was learned with.
 
-## What a person is asked
-Ten photos of each kind, spread evenly from blurred to sharp, and thirty bursts. For each photo the kind (suggested), one score and what it is good for: print or frame, album, just keep, leave out.
-The dimensions are optional. What the camera wrote is shown at once; what was measured only after the score, so that it does not sway it. For a burst: which frames to keep.
+## Drafts to correct, not blank sheets
+Ten photos of each kind, spread evenly from blurred to sharp, and thirty bursts. Two small vision models (`critics` in the settings) fill in everything a person is asked: the kind, one score, the
+dimensions, faults and strengths. The person corrects what they see differently, or agrees with one key. In a burst the sharper frame is chosen beforehand.
+
+- `python -m almanac quality --user NAME` lays the photos out, free and local. With `--draft` it sends them: a 768 px copy with nothing of the camera's in it, the measurements in words, and the
+  scale. No name, place, date or file name. Only after the person agreed, never a photo held back, and never one whose owner did not consent.
+- The two are averaged. Marks count when both name them. If they see different kinds, the server's own guess stays.
+- **What a correction does:** the average difference between a person and the drafts is added to every later draft, for the score and for each dimension by itself. After four corrections half of it counts, after
+  twelve three quarters (`ask.shift`). The models' own words are kept, so that what they said and what the person said can be compared.
+- A draft pulls towards itself. Agreement on corrected drafts therefore looks better than it is; whether the server may pick on its own has to be shown on photos scored without a draft.
+
+How the critics compare with people, on 120 public photos (rank correlation; technical on 40 of KonIQ-10k, the rest on 80 of AADB):
+
+| | technical | overall | light | colour | subject | composition | USD for 1,000 photos |
+|---|---|---|---|---|---|---|---|
+| glm-5p3-flash | 0.65 | 0.65 | 0.42 | 0.49 | 0.45 | 0.24 | 0.60 |
+| hy4-flash | 0.83 | 0.61 | 0.35 | 0.39 | 0.57 | 0.18 | 0.28 |
+| gpt-6-luna | 0.80 | 0.57 | 0.34 | 0.46 | 0.53 | 0.16 | 0.55 |
+| **glm and hy4, averaged** | 0.77 | **0.69** | 0.42 | 0.48 | 0.55 | 0.22 | 0.88 |
+| all three | 0.84 | 0.68 | 0.43 | 0.49 | 0.57 | 0.22 | 1.43 |
+
+gpt-6.1-terra was tried on 50 of them: 0.69 overall, where glm alone had 0.79 on the same photos, at eight times the price. Composition stays the weak spot of all of them.
 
 ## Next
-1. Compare the answers with the measurements for each kind, and learn an overall score from them, tested on answers it has not seen.
-   For composition, moment and story try a vision model with the same scale in words, on allowed photos, and keep it only if it agrees with the answers.
+1. Compare the answers with drafts and measurements for each kind, and learn from both, tested on answers it has not seen.
 2. The best frame of a burst instead of the first, when the choice agrees with people clearly more often than the first frame does.
 3. Only then ratings, key pictures and archive proposals. A paid model is asked only where the head is unsure and only if it beats it.
 

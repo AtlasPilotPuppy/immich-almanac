@@ -1,14 +1,18 @@
+import io
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+import jsonschema
 import numpy as np
 import pytest
 from PIL import Image, ImageFilter
 from test_pipeline import World, world  # noqa: F401
 
 from almanac import quality
-from almanac.quality import ask, facts
+from almanac.config import ModelSpec
+from almanac.quality import ask, critic, facts
 from almanac.web import Site
 
 
@@ -134,7 +138,7 @@ def test_a_person_judges_photos_that_stay_theirs_to_see(world):  # noqa: F811
     site, other = Site(world.pipe, world.a), Site(world.pipe, world.stranger)
     said = site.quality()
     assert n == len(said["tasks"]) > 0 and not other.quality()["tasks"]
-    assert all(set(t) == {"id", "photos", "kind", "answer", "file", "measured", "technical"} for t in said["tasks"])  # not how the server ranked them
+    assert all(set(t) == {"id", "photos", "kind", "answer", "draft", "file", "measured", "technical"} for t in said["tasks"])  # not how the server ranked them
     task = said["tasks"][0]
     photo = task["photos"][0]
     assert site.picture(f"quality/{photo}.jpg") and not other.picture(f"quality/{photo}.jpg")
@@ -158,3 +162,53 @@ def test_bursts_are_frames_close_in_time_that_look_alike():
     vecs = np.array([[1, 0], [1, 0], [0, 1], [0, 1], [0, 1]], float)
     assert ask._bursts(np.array([0, 5, 8, 30, 33]), vecs, range(5)) == [[0, 1], [3, 4]]
 
+
+def said_by(score, mark, kind="animal"):
+    return {"why": "Fence in front, good light.", "kind": kind, "score": score, **{k: {"score": score, "marks": ["golden", *mark] if k == "light" else []} for k in quality.DIMENSIONS}}
+
+
+def test_critics_draft_and_a_person_corrects(world):  # noqa: F811
+    vec = np.zeros(512, np.float32)
+    vec[0] = 1
+    noise((400, 300)).save(world.folder / "small.jpg")
+    world.pipe.tagger.text = lambda phrases: np.eye(512, dtype=np.float32)[: len(phrases)] * 0.5
+    for g in world.pipe.groups_of(world.a):
+        world.pipe.build(g, 0)
+    for owner in (world.a, world.b):
+        world.pipe.library(owner).vecs[:] = vec
+    ask.prepare(world.pipe, world.a, each=4, bursts=0)
+    ids = [t["photos"][0] for t in ask.tasks(world.pipe, world.a)]
+    assert len(ids) > 2
+    world.conn.execute("UPDATE almanac.moment_asset SET left_out='maybe private' WHERE asset_id=%s", (UUID(ids[0]),))
+    sent = []
+
+    class Two:
+        def run(self, model, request, owners):
+            sent.append((model.id, request, owners))
+            return said_by(6, ["dull"]) if model.id == "one" else said_by(7, [])
+    spec = lambda i: ModelSpec(provider="x", id=i, usd_per_mtok_in=1, usd_per_mtok_out=1, tokens_per_image=1)
+    world.pipe.settings = replace(world.pipe.settings, critics=["one", "two"], models={"one": spec("one"), "two": spec("two")})
+    done = ask.draft(world.pipe, world.a, Two, workers=1)
+    assert done == {"not sent": 1, "drafted": len(ids) - 1} and len(sent) == 2 * (len(ids) - 1)  # what is held back since is not sent
+    small = Image.open(io.BytesIO(sent[0][1].images[0]))
+    assert max(small.size) <= 768 and not small.getexif() and all(len(o) == 1 for _, _, o in sent)
+    for _, r, _ in sent:  # nothing of the file but what was measured
+        assert not any(x in r.prompt for x in ("Sun ", "ISO 1", "f/", *ids))
+    site = Site(world.pipe, world.a)
+    first, *rest = site.quality()["tasks"]
+    assert first["draft"]["score"] == 6.5 and first["draft"]["marks"] == {"light": ["golden"]} and first["draft"]["kind"] == "animal"
+    good = {"kind": "animal", "score": 8, "keep": "album", "scores": {k: 7 for k in quality.DIMENSIONS} | {"light": 3}}
+    shift = site.post("quality", {"id": first["id"], "answer": good})["shift"]
+    assert shift["score"] == 0.3 and shift["light"] == -0.7  # one correction moves the drafts a little
+    ask.draft(world.pipe, world.a, Two, workers=1)
+    assert len(sent) == 2 * (len(ids) - 1)  # nothing is paid for twice
+
+
+def test_critics_who_disagree_leave_the_kind_to_the_server():
+    a, b = critic.draft(said_by(4, [])), critic.draft(said_by(6, [], "group"))
+    assert critic.together([a, b], "landscape")["kind"] == "landscape" and critic.together([a, b], "landscape")["score"] == 5 and critic.together([a], "landscape") == a
+    r = critic.request(b"x", {"light": ["Faces are very dark"]}, 5.5)
+    jsonschema.validate(said_by(4, ["dull"]), r.schema)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(said_by(11, []), r.schema)
+    assert "Light: Faces are very dark" in r.prompt and "5.5 of 10" in r.prompt
