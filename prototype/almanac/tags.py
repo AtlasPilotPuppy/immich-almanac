@@ -48,10 +48,6 @@ def guess(kind: str | None, said: dict | None, softest: dict[str, float]) -> dic
     return out
 
 
-def vocabulary(own: dict) -> dict[str, set[str]]:
-    return {"activity": set(taxonomy.names(own)), **{f: set(v["options"]) for f, v in taxonomy.facets(own).items()}}
-
-
 def _still_shown(conn, moment: str) -> set[str]:
     """Whose answers were made only from photos the set still shows, a person's too."""
     return {r[0] for r in conn.execute("SELECT source FROM almanac.answer WHERE moment_id=%s AND cardinality(photos) > 0 AND photos <@ ARRAY(SELECT asset_id FROM almanac.moment_asset WHERE moment_id=%s AND left_out IS NULL)",
@@ -70,8 +66,8 @@ def page(pipe, user: UUID, trip: str, skip: int = 0, unsure: bool = False, membe
     rows = [r for r in rows if r[0] in can]
     theirs, may = {r[0]: r[1] in members and not looks for r in rows}, {}
     for o in {r[1] for r in rows}:
-        may[o] = vocabulary(pipe.words(o) if o in members and not looks else pipe.own([user])[0])
-    mine = vocabulary(pipe.own([user])[0])
+        may[o] = taxonomy.vocabulary(pipe.words(o) if o in members and not looks else pipe.own([user])[0])
+    mine = taxonomy.vocabulary(pipe.own([user])[0])
     for m, o, *_ in rows:
         shown = None if theirs[m] else _still_shown(conn, m)
         said[m] = {who: {f: v if f in ("seen", "best") else [k for k in (v if isinstance(v, list) else [v]) if k in may[o].get(f, ())] for f, v in a.items() if theirs[m] or f != "seen"}
@@ -121,7 +117,7 @@ def correct(pipe, moment: str, labels: dict | None) -> None:
         conn.execute("DELETE FROM almanac.answer WHERE moment_id=%s AND source='person'", (moment,))
         return
     owner = conn.execute("SELECT owner_id FROM almanac.moment WHERE id=%s", (moment,)).fetchone()[0]
-    may = vocabulary(pipe.words(owner))
+    may = taxonomy.vocabulary(pipe.words(owner))
     if not labels or not all(f in may and isinstance(v, list) and len(v) <= 20 and all(isinstance(k, str) and k in may[f] for k in v) for f, v in labels.items()):
         raise ValueError("unknown tag")
     before = conn.execute("SELECT answer FROM almanac.answer WHERE moment_id=%s AND source='person'", (moment,)).fetchone()

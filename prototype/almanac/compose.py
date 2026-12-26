@@ -93,17 +93,20 @@ class Composer:
             raise ValueError("captions are written for whole trips of a person or of partners")
         members, source, facts = row
         private = source == "own"  # whoever they share with now or later may read these texts
-        parts = c.execute("SELECT id, kind, first_day, last_day, facts, title, typed FROM almanac.trip WHERE id=%s OR parent=%s ORDER BY first_day, last_day DESC", (root, root)).fetchall()
+        parts = c.execute("SELECT id, kind, first_day, last_day, facts, title, typed, typed_by FROM almanac.trip WHERE id=%s OR parent=%s ORDER BY first_day, last_day DESC", (root, root)).fetchall()
         in_part = defaultdict(set)
         for tid, m in c.execute("SELECT trip_id, moment_id FROM almanac.trip_moment WHERE trip_id = ANY(%s)", ([p[0] for p in parts],)):
             in_part[tid].add(m)
         kept = {r[0] for r in c.execute("SELECT asset_id FROM almanac.trip_asset WHERE trip_id=%s", (root,))}
-        own, hobbies, people = pipe.own(members)
+        _, hobbies, people = pipe.own(members)
+        agreed = [m for m in members if pipe.cloud_allowed(m)]
+        own = pipe.own(agreed)[0]  # what somebody typed is sent only with their yes
         level = min((p.places or self.settings.places_level for p in people), key=places.LEVELS.index)
         self.names, self.signs = profile.told(people, self.settings)
         sets = self._sets(in_part[root], hobbies, level)
         if not sets:
             return {}
+        self._told(sets, agreed)
         ids = [a for s in sets for a in s["photos"]]
         self.prints = {a for a, in c.execute("SELECT asset_id FROM almanac.moment_asset WHERE print AND asset_id = ANY(%s)", (ids,))}
         # Who is on an old print was not there that day.
@@ -147,7 +150,7 @@ class Composer:
             sha = o[0]["sha"] if len(o) == 1 else self._draw(cid, tiles)
             basis = ms | {s["id"] for _, g in near for s in g} | {m for _, _, old, _ in again.values() for m in old}
             rows.append({"basis": basis, "id": cid, "part": part[0], "kind": "occasion", "position": n, "moments": sorted(ms), "photos": tiles,
-                         "owners": sorted({s["owner"] for s in sets if s["id"] in basis}.union(*(whose for *_, whose in again.values()))), "on": [], "card": card, "sha": sha, "names": names})
+                         "owners": sorted({s["owner"] for s in sets if s["id"] in basis}.union(*(whose for *_, whose in again.values()), *(s["givers"] for s in sets if s["id"] in basis))), "on": [], "card": card, "sha": sha, "names": names})
             cards[cid] = card
             day = o[0]["start"].date()
             for s in o:
@@ -176,16 +179,28 @@ class Composer:
             card = self._photo_card(base["card"], a, on, texts, shots, who, level)
             rows.append({**base, "id": pid, "kind": "photo", "photos": [a], "on": [cid], "card": card, "sha": self._draw(pid, [a], one=True)})  # it rests on all its occasion does
         occ = [r for r in rows if r["kind"] == "occasion"]
-        for k, (tid, kind, first, last, saved, title, typed) in enumerate(parts):
+        for k, (tid, kind, first, last, saved, title, typed, typed_by) in enumerate(parts):
             inside = [r for r in occ if set(r["moments"]) & in_part[tid]]
             if not inside:
                 continue
-            tell = typed and not private  # what somebody typed about a trip of their own stays theirs
+            wrote = {typed_by} if typed_by else set(members)
+            tell = typed and not private and wrote <= set(agreed)  # what somebody typed about a trip of their own stays theirs
             card = self._album_card(kind, first, last, saved, inside, who, title if tell else None, sets, in_part[tid], own, tid == root and len(parts) > 1)
             rows.append({"basis": {m for r in inside for m in r["basis"]}, "id": self._id(root, "album", [tid]), "part": tid, "kind": "album", "position": k, "photos": [], "card": card, "sha": None, "names": names,
-                         "moments": sorted({m for r in inside for m in r["moments"]}), "owners": sorted({o for r in inside for o in r["owners"]}), "on": [r["id"] for r in inside]})
+                         "moments": sorted({m for r in inside for m in r["moments"]}), "owners": sorted({o for r in inside for o in r["owners"]} | (wrote if tell else set())), "on": [r["id"] for r in inside]})
         self._save(root, rows, {m: sha for _, _, old, _ in back.values() for m, sha in old.items()} | {s["id"]: s["sha"] for s in sets}, level)
         return dict(Counter(r["kind"] for r in rows))
+
+    def _told(self, sets, agreed) -> None:
+        """Keep only the tags that may go on each set and be sent, and note who added them: a text with their word needs their yes too."""
+        base, theirs = taxonomy.vocabulary(), {m: taxonomy.vocabulary(self.pipe.own([m])[0]) for m in agreed}
+        may = {o: taxonomy.vocabulary(self.pipe.words(o)) for o in {s["owner"] for s in sets}}
+        for s in sets:
+            s["givers"] = set()
+            for f, grades in s["labels"].items():
+                for grade, keys in grades.items():
+                    grades[grade] = [k for k in keys if k in base.get(f, ()) or k in may[s["owner"]].get(f, ()) and any(k in v.get(f, ()) for v in theirs.values())]
+                    s["givers"] |= {m for k in grades[grade] if k not in base.get(f, ()) for m, v in theirs.items() if k in v.get(f, ())}
 
     def _said(self, text, who) -> str:
         """What somebody typed or a model read, with names as they stand only when names and signs are both approved.

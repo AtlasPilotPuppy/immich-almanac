@@ -48,6 +48,11 @@ def names(own: dict | None = None) -> dict[str, str]:
     return {f"{g}/{k}": d for g, v in activities(own).items() for k, d in v["activities"].items()}
 
 
+def vocabulary(own: dict | None = None) -> dict[str, set[str]]:
+    """{list: every tag in it}"""
+    return {"activity": set(names(own)), **{f: set(v["options"]) for f, v in facets(own).items()}}
+
+
 def slug(text: str) -> str:
     return "".join(c if c.isalnum() else "_" for c in text.lower()).strip("_")
 

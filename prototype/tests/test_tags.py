@@ -186,3 +186,39 @@ def test_a_partners_own_word_goes_on_no_photo_that_others_read(world):  # noqa: 
     assert "activity:own_x/meet" in now["closed"] and not any(t["key"] == "own_x/meet" for t in now["tags"])
     site.post("tag", {"set": mid, "labels": {"light": []}})  # and one said before is not kept
     assert "own_x" not in str(world.conn.execute("SELECT answer FROM almanac.answer WHERE moment_id=%s AND source='person'", (mid,)).fetchone())
+
+
+def test_typed_words_are_sent_only_while_their_author_agrees(world):  # noqa: F811
+    from test_captions import TRAVEL, Writer, run, written
+
+    from almanac import compose
+    conn, tid = world.conn, written(world)
+    writer = Writer()
+    run(world, writer)
+    mid, owner = conn.execute("SELECT m.id, m.owner_id FROM almanac.moment m JOIN almanac.trip_moment x ON x.moment_id = m.id WHERE x.trip_id=%s AND m.upload='allowed' ORDER BY m.starts_at LIMIT 1", (tid,)).fetchone()
+    other = world.b if owner == world.a else world.a
+    own = {"own_x": {"name": "Secret club", "activities": {"meet": "secret meeting"}}}
+    agree = lambda yes: profile.save(conn, other, profile.Profile(consent=yes, own=own))
+    agree(True)
+    tags.correct(world.pipe, mid, {"activity": ["own_x/meet"]})
+    conn.execute("UPDATE almanac.trip SET title='Grandest outing', typed=true, typed_by=%s WHERE id=%s", (other, tid))
+    made = compose.Composer(world.pipe)
+    rows = lambda: conn.execute("SELECT card::text, owners, moments, kind FROM almanac.caption WHERE trip_id=%s", (tid,)).fetchall()
+    made.compose(tid)
+    told = [r for r in rows() if "secret meeting" in r[0]]
+    assert told and all(other in r[1] for r in told)  # their yes is needed for the text as well
+    assert any("Grandest outing" in r[0] and other in r[1] for r in rows() if r[3] == "album")
+    # Taken back after the card was laid out: it is not sent. Laid out again, it does not hold the words.
+    agree(False)
+    made.ask(tid, *TRAVEL)
+    n = len(writer.asked)
+    run(world, writer)
+    assert not any("secret meeting" in r.prompt or "Grandest" in r.prompt for _, r in writer.asked[n:])
+    agree(True)
+    conn.execute("DELETE FROM almanac.job WHERE kind='caption'")
+    made.ask(tid, *TRAVEL)
+    run(world, writer)
+    assert any("secret meeting" in r.prompt for _, r in writer.asked[n:])
+    agree(False)
+    made.compose(tid)
+    assert rows() and not any("secret meeting" in r[0] or "own_x" in r[0] or "Grandest" in r[0] for r in rows())
