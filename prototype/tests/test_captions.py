@@ -76,7 +76,8 @@ def test_signs_and_names_are_told_only_when_approved():
     texts = [("Ann, call 5551234", .99), ("12 Oak Street", .99), ("wifi password abcd", .99), ("PASSPORT Lee", .99), ("CAFE", .99)]
     assert context.signs(texts, ["Ann Lee"]) == ["CAFE"]
     assert context.signs(texts, ["Ann Lee"], every=True) == ["Ann, call 5551234", "12 Oak Street", "CAFE"]
-    for secret in ("Password:", "WiFi", "wi fi", "passwords", "PIN 1", "4111 1111 1111 1111", "1234 5678 9012", "ABCDE1234F"):
+    for secret in ("Password:", "WiFi", "wi fi", "passwords", "PIN 1", "4111 1111 1111 1111", "1234 5678 9012", "ABCDE1234F", "DRIVER LICENSE", "Driving Licence", "License Number: D1234567", "VISA"):
+        assert context.signs([(secret, .99)], every=True) == [], secret
         assert context.unsecret([(secret, .4), ("hunter two", .99)]) == [], secret       # and nothing else from that picture
     assert context.unsecret([("Spinning wheel, call +1 555 123 4567", .99)])
     made = compose.Composer.__new__(compose.Composer)
