@@ -11,7 +11,7 @@ from uuid import UUID
 import numpy as np
 from psycopg.types.json import Jsonb
 
-from almanac import places, profile, quality, region, taxonomy
+from almanac import places, profile, quality, region, taxonomy, worth
 from almanac.quality import critic, facts
 from almanac.context import seconds
 from almanac.models import InvalidModelOutput, RequestRejected
@@ -22,7 +22,7 @@ POOL = 5                             # so many times more are measured, to choos
 NEAR, LIKE = 10, 0.92                # frames of one burst: within so many seconds, and this alike
 WORKERS = 4
 CAREFUL = 4
-TOLD = "+occasion"                     # ends the name of the critics who were also told when and where a photo was taken
+TOLD = "+feeling"                      # ends the name of critics who were told the occasion and asked what the photo expresses
 WHAT = "photo, measurements, occasion"  # what the page says is sent. Change it with that text and with `about`: then a go-ahead for less no longer counts
 REASONS = {"ski resort", "cross-country ski area", "beach", "zoo", "museum", "castle", "palace", "stadium", "waterfall", "glacier", "national park area"}   # people go there for it
 
@@ -135,6 +135,7 @@ def tasks(pipe, user: UUID) -> list[dict]:
     rows = [r for r in rows if set(r[1]) <= seen]
     one = [r[1][0] for r in rows if len(r[1]) == 1]
     files, told = pipe.db.details(one) if one else {}, _about(pipe, one)
+    why = worth.reasons(pipe, user, one)
     known = {a: s for a, s in pipe.conn.execute("SELECT asset_id, said FROM almanac.quality WHERE measured=%s AND asset_id = ANY(%s)", (quality.VERSION, one))}
     others = defaultdict(list)
     for _, photos, kind, *_ in rows:
@@ -142,7 +143,7 @@ def tasks(pipe, user: UUID) -> list[dict]:
             others[kind].append(f)
     others, craft = {k: sorted(v) for k, v in others.items()}, technical(pipe, known, {str(r[1][0]): r[2] for r in rows})
     return [{"id": i, "photos": [str(a) for a in photos], "kind": kind, "answer": answer, "allowed": allowed, "open": undrafted, "draft": draft or ({"best": [best]} if type(best) is int else None), "file": (occasion(told[photos[0]][1]) if photos[0] in told else []) + (facts.of_file(files[photos[0]]) if photos[0] in files else []),
-             "measured": facts.of_pixels(kind, known[photos[0]], others.get(kind)) if photos[0] in known and kind in quality.KINDS else {},
+             "worth": why.get(photos[0], []) if len(photos) == 1 else [], "measured": facts.of_pixels(kind, known[photos[0]], others.get(kind)) if photos[0] in known and kind in quality.KINDS else {},
              "technical": craft.get(str(photos[0]))} for i, photos, kind, answer, draft, best, allowed, undrafted in rows]
 
 
@@ -159,7 +160,7 @@ def shift(conn, user: UUID) -> dict[str, float]:
     otherwise agreeing with a number that was rounded up, or already moved, would move the next one further."""
     off = defaultdict(list)
     for said, shown in conn.execute("SELECT answer, shown FROM almanac.quality_task WHERE user_id=%s AND answer ? 'score' AND shown IS NOT NULL", (user,)):
-        for k, v in ({"score": said["score"]} | said.get("scores", {})).items():
+        for k, v in ({k: said[k] for k in ("score", "feeling") if k in said} | said.get("scores", {})).items():
             if k in shown:
                 off[k].append(v - shown[k])
     return {k: round(sum(v) / (len(v) + CAREFUL), 2) for k, v in off.items()}
@@ -205,7 +206,7 @@ def critics(settings) -> list[str]:
     return sorted({settings.models[m].provider for m in settings.critics})
 
 
-# Not drafted yet, or drafted by critics who did not know the occasion, and not answered since.
+# Not drafted yet, or drafted by critics who did not know the occasion and were not asked what it expresses, and not answered since.
 OPEN = f"(draft IS NULL OR answer IS NULL AND drafted_by NOT LIKE '%%{TOLD}')"
 # Whether one photo may go to one provider now: allowed by the person it is laid out for, to this provider, not held back, and in
 # nothing somebody refused to send. The last list: every version of the same shot, RAW and JPEG.
@@ -275,9 +276,12 @@ def points(x) -> bool:
 
 def judged(said) -> bool:
     """Whether this is a whole judgement of one photo: the kind, the score and what it is good for, and any of the rest."""
-    if not isinstance(said, dict) or not {"kind", "score", *quality.QUESTIONS} <= set(said) <= {"kind", "score", "scores", "marks", *quality.QUESTIONS}:
+    if not isinstance(said, dict) or not {"kind", "score", *quality.QUESTIONS} <= set(said) <= {"kind", "score", "scores", "marks", "feeling", "expresses", *quality.QUESTIONS}:
         return False
     scores, marks = said.get("scores", {}), said.get("marks", {})
+    expresses = said.get("expresses", [])
+    if not (points(said.get("feeling", 0)) and isinstance(expresses, list) and all(isinstance(x, str) and x in quality.FEELING["options"] for x in expresses) and len(set(expresses)) == len(expresses)):
+        return False
     return (said["kind"] in quality.KINDS and points(said["score"]) and all(said[q] in v["options"] for q, v in quality.QUESTIONS.items())
             and isinstance(scores, dict) and all(k in quality.DIMENSIONS and points(v) for k, v in scores.items())
             and isinstance(marks, dict) and all(k in quality.DIMENSIONS and isinstance(v, list) and len(v) <= 12
@@ -289,7 +293,7 @@ def _shown(shown, moved) -> dict | None:
     """{"score" or dimension: the number the page had filled in, less what this person's taste had added to it}"""
     if shown is None:
         return None
-    moved, known = moved or {}, {"score", *quality.DIMENSIONS}
+    moved, known = moved or {}, {"score", "feeling", *quality.DIMENSIONS}
     if not (isinstance(shown, dict) and isinstance(moved, dict) and set(shown) <= known and set(moved) <= known and all(points(v) for v in shown.values())
             and all(type(v) in (int, float) and -10 <= v <= 10 for v in moved.values())):
         raise ValueError("unknown answer")

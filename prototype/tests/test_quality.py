@@ -138,7 +138,7 @@ def test_a_person_judges_photos_that_stay_theirs_to_see(world):  # noqa: F811
     site, other = Site(world.pipe, world.a), Site(world.pipe, world.stranger)
     said = site.quality()
     assert n == len(said["tasks"]) > 0 and not other.quality()["tasks"]
-    assert all(set(t) == {"id", "photos", "kind", "answer", "allowed", "open", "draft", "file", "measured", "technical"} for t in said["tasks"])  # not how the server ranked them
+    assert all(set(t) == {"id", "photos", "kind", "answer", "allowed", "open", "draft", "file", "measured", "technical", "worth"} for t in said["tasks"])  # not how the server ranked them
     task = said["tasks"][0]
     photo = task["photos"][0]
     assert site.picture(f"quality/{photo}.jpg") and not other.picture(f"quality/{photo}.jpg")
@@ -164,7 +164,7 @@ def test_bursts_are_frames_close_in_time_that_look_alike():
 
 
 def said_by(score, mark, kind="animal"):
-    return {"why": "Fence in front, good light.", "kind": kind, "score": score, **{k: {"score": score, "marks": ["golden", *mark] if k == "light" else []} for k in quality.DIMENSIONS}}
+    return {"feeling": 7 if score > 6 else 4, "expresses": ["funny", "calm"] if score > 6 else ["funny"], "why": "Fence in front, good light.", "kind": kind, "score": score, **{k: {"score": score, "marks": ["golden", *mark] if k == "light" else []} for k in quality.DIMENSIONS}}
 
 
 def test_critics_draft_and_a_person_corrects(world):  # noqa: F811
@@ -259,6 +259,8 @@ def test_critics_who_disagree_leave_the_kind_to_the_server():
     jsonschema.validate(said_by(4, ["dull"]), r.schema)
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate(said_by(11, []), r.schema)
+    both = critic.together([critic.draft(said_by(4, [])), critic.draft(said_by(7, []))], "animal")
+    assert both["feeling"] == 5.5 and both["expresses"] == ["funny"]  # what they agree on
     assert "Light: Faces are very dark" in r.prompt and "5.5 of 10" in r.prompt
 
 
@@ -280,3 +282,10 @@ def test_the_strictest_place_setting_counts_when_a_photo_is_sent(world):  # noqa
     assert town not in ask._now(world.conn, settings, photo, [owner, other]) and town in ask._now(world.conn, settings, photo, [owner])
     level(owner, "off")
     assert "Place" not in ask._now(world.conn, settings, photo, [owner])
+
+
+def test_what_a_photo_expresses_is_said_apart_from_its_score():
+    said = {"kind": "animal", "score": 5, "keep": "album"}
+    assert ask.judged(said) and ask.judged(said | {"feeling": 8, "expresses": ["funny"]})
+    for bad in ({"feeling": 11}, {"feeling": 7.5}, {"feeling": None}, {"expresses": ["sad"]}, {"expresses": "funny"}, {"expresses": ["funny", "funny"]}, {"expresses": [["funny"]]}):
+        assert not ask.judged(said | bad)

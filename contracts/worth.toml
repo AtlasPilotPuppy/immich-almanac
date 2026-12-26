@@ -1,0 +1,21 @@
+# What a photo is worth to the family, apart from how good it is. The quality score never changes: these points only decide whether an
+# ordinary photo still belongs in an album. A photo gets the points of every reason that holds, up to `most`.
+# Prints go by quality alone.
+
+most = 3
+from = 4        # below this score nothing helps: nobody can see what it was
+album = 7       # score and points together; without any points an album takes photos from `alone`
+alone = 6
+
+# What it expresses, 0 to 10, by a person or drafted by the critics: [from, points], the first that holds.
+feeling = [[7, 2], [6, 1]]
+
+[reasons]
+family = { points = 2, says = "Family you do not live with" }
+friends = { points = 1, says = "People you named" }
+together = { points = 1, says = "Several of your people in one picture" }
+birthday = { points = 2, says = "Somebody in it had their birthday" }
+day = { points = 2, says = "A special day, and it looks like it" }
+celebration = { points = 2, says = "A celebration or ceremony" }
+highlight = { points = 2, says = "One of the big occasions of its trip" }
+trip = { points = 1, says = "On a trip" }

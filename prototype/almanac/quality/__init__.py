@@ -13,7 +13,7 @@ import numpy as np
 from PIL import Image, ImageOps
 
 CONTRACT = tomllib.loads((Path(__file__).resolve().parents[3] / "contracts/quality.toml").read_text())
-KINDS, QUESTIONS, DIMENSIONS, SCALE = (CONTRACT[k] for k in ("kinds", "questions", "dimensions", "scale"))
+KINDS, QUESTIONS, DIMENSIONS, SCALE, FEELING = (CONTRACT[k] for k in ("kinds", "questions", "dimensions", "scale", "feeling"))
 VERSION = 2
 COLUMNS = ("part", "all", "whole", "light", "black", "white", "mid", "contrast", "range", "noise", "vivid")   # what the technical score reads
 SIDE, GRID = 1024, 8       # every photo is measured at the same size, in 8 x 8 parts

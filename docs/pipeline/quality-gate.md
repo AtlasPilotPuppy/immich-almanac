@@ -49,6 +49,8 @@ dimensions, faults and strengths. The person corrects what they see differently,
 - A go-ahead names the providers and what is sent (`allowed_what`). When more is sent than before, it has to be given again. Tags that people added are never sent, and the strictest
   place setting of everybody concerned is read again before each photo.
 - Only a change of the number that was shown moves later drafts (`shown`). Agreeing never does, or rounding alone would push the drafts further with every answer.
+- What a photo expresses (`feeling`, 0 to 10, and words such as funny, affection, smiles) is asked apart from its quality, and never changes the score.
+  On 36 public photos the two critics agreed on it (0.65), and it hardly followed the light (0.21, the score 0.66). Asking it left the scores where they were (+0.14).
 - A draft pulls towards itself. Agreement on corrected drafts therefore looks better than it is; whether the server may pick on its own has to be shown on photos scored without a draft.
 
 How the critics compare with people, on 120 public photos (rank correlation; technical on 40 of KonIQ-10k, the rest on 80 of AADB):
@@ -93,3 +95,23 @@ instance and disable what does not match it.
 ## Rollout
 The first run per user publishes a "Proposed archive" album and archives nothing. Archiving starts
 after the owner or admin has looked at it and precision on the sample is at least 0.99.
+
+## Quality and worth are two layers
+
+A weak photo can matter: everybody on one sofa, two dogs asleep in bad light. The quality score stays what it is. A second layer (`almanac/worth.py`,
+`contracts/worth.toml`) gives points for who is on it, what day it was, what was going on and what the photo expresses:
+
+| Reason | Points | From |
+|---|---|---|
+| Family who do not live there | 2 | relations on the setup page and recognised faces; accounts are matched to faces by first name |
+| Named people; three or more of them together | 1 each | recognised faces |
+| Birthday of somebody on it | 2 | Immich |
+| A kept day, and the photos look like it | 2 | calendar and local tagger |
+| Celebration or ceremony | 2 | labels two models agree on, or a person's |
+| Big occasion of its trip | 2 | the judge's weight |
+| On a trip | 1 | trips; alone it lifts nothing |
+| What it expresses | 1 from 6, 2 from 7 | a person, or the critics' draft |
+
+At most 3 points count. An album takes a photo from score 6, or from score 4 if score and points reach 7. Below 4 nothing helps, and prints go by quality alone.
+Who somebody is counts only in a person's own photos and only for that person. All of it is worked out on the server; no reason is sent to a model.
+So far it fills in "What is it good for?" for a person to correct. Albums will use it once enough answers show that it agrees with people.

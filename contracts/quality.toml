@@ -228,6 +228,16 @@ high = "A way of seeing this that nobody else had"
 measured = []
 strengths = { angle = "Unusual angle", idea = "A real idea", technique = "Special technique" }
 
+# What a photo expresses, apart from how good it is. It never changes the score: a dark, crooked photo can be the one everybody laughs at.
+# Together with contracts/worth.toml it decides whether an ordinary photo belongs in an album.
+[feeling]
+name = "What it expresses"
+ask = "Would somebody who loves these people, animals or places smile, laugh or be moved when it turns up in ten years?"
+low = "Says nothing: a thing, a view or a face without any expression"
+middle = "Pleasant, but like many others"
+high = "Nobody who knows them can look at it without feeling something"
+options = { joy = "Smiles and laughter", funny = "Funny", tender = "Affection", proud = "Pride", excited = "Excitement", wonder = "Wonder", calm = "Peace and quiet", solemn = "Solemn", character = "So typical of them" }
+
 # What to do with it. Asked last.
 [questions.keep]
 ask = "What is it good for?"
