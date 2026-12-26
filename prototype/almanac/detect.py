@@ -80,6 +80,15 @@ def ask(gateway: Gateway, settings: Settings, route: str, req: Request, owner, k
         raise failed
 
 
+def current(conn, moment: str) -> dict[str, dict]:
+    """{who: answer} for a set as it is now. What a model said of other photos than the set still shows does not count: its words
+    could tell of one that was taken out. What a person said of it stays."""
+    return dict(conn.execute("""
+        SELECT a.source, a.answer FROM almanac.answer a, LATERAL (SELECT ARRAY(SELECT asset_id FROM almanac.moment_asset
+            WHERE moment_id = a.moment_id AND left_out IS NULL) AS now) s
+        WHERE a.moment_id=%s AND (a.source='person' OR cardinality(a.photos) > 0 AND a.photos <@ s.now AND s.now <@ a.photos)""", (moment,)).fetchall())
+
+
 def labels(answers: dict[str, dict], hobbies: list[str] = ()) -> dict:
     """{dimension: {"yes": [...], "maybe": [...]}}. A person's answer stands alone. Otherwise two models must
     agree; a single model is enough when only one answered, or when it names one of the person's hobbies."""

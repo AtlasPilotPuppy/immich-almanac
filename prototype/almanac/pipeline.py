@@ -236,13 +236,20 @@ class Pipeline:
                     for row in assets:
                         copy.write_row(row)
             # Other photos than before: the old sheet and the go-ahead for it no longer count.
-            self.conn.execute("UPDATE almanac.moment SET sheet_sha=NULL, allowed_sha=NULL, upload='waiting' WHERE id = ANY(%s)",
-                              ([m for m, ids in before.items() if m in counted.keys() | {r[0] for r in rows} and counted[m] != ids],))
+            changed = [m for m, ids in before.items() if m in counted.keys() | {r[0] for r in rows} and counted[m] != ids]
+            self.conn.execute("UPDATE almanac.moment SET sheet_sha=NULL, allowed_sha=NULL, upload='waiting' WHERE id = ANY(%s)", (changed,))
+            self._void(changed)
             # Kept here once, kept here always: in whatever moment the photo is now.
             self.conn.execute("UPDATE almanac.moment SET upload='refused', allowed_sha=NULL WHERE owner_id=%s AND id IN (SELECT moment_id "
                               "FROM almanac.moment_asset JOIN almanac.refused_asset USING (asset_id) WHERE left_out IS NULL)", (owner,))
         p.held = self.held_shots(owner)
         return len(rows)
+
+    def _void(self, moments: list[str]) -> None:
+        """Captions laid out from these sets wait until they are laid out anew. The hash of the sheet is not enough: a sheet shows
+        a sample of a large set, and can come out the same without a photo that the caption tells of."""
+        for m in moments:
+            self.conn.execute("UPDATE almanac.caption SET sheets = sheets || jsonb_build_object(%s::text, '') WHERE sheets ? %s", (m, m))
 
     # --- trips ----------------------------------------------------------------------------------------------
 
@@ -660,6 +667,7 @@ class Pipeline:
                                      (fine, sorted(owners), [*fine, *keep], keep)).fetchall()
             self.conn.execute("UPDATE almanac.moment SET sheet_sha=NULL, allowed_sha=NULL, upload=CASE WHEN upload='refused' THEN upload "
                               "ELSE 'waiting' END WHERE id = ANY(%s)", ([m for m, ok in done if ok],))
+            self._void(sorted({m for m, ok in done if ok}))
             if keep:
                 self.conn.execute("DELETE FROM almanac.trip_asset USING almanac.trip t WHERE t.id = trip_id AND t.status IN ('proposed','approved') AND asset_id = ANY(%s::uuid[])", (keep,))
                 self.conn.execute("UPDATE almanac.trip SET cover=NULL, cover_sha=NULL WHERE cover && %s::uuid[]", (keep,))
@@ -708,7 +716,8 @@ class Pipeline:
                 title = text = None
         answers = defaultdict(dict)
         for m, model, answer, photos in self.conn.execute("SELECT a.moment_id, a.source, a.answer, a.photos FROM almanac.answer a "
-                                                  "JOIN almanac.trip_moment x USING (moment_id) WHERE x.trip_id=%s", (tid,)):
+                                                  "JOIN almanac.trip_moment x USING (moment_id) WHERE x.trip_id=%s AND (a.source='person' OR a.photos <@ ARRAY(SELECT s.asset_id "
+                                                  "FROM almanac.moment_asset s WHERE s.moment_id = a.moment_id AND s.left_out IS NULL))", (tid,)):  # none taken out since
             # In an album, and for a guest, an answer counts only while its readers can open every photo it was made from.
             readers = members if source == "album" else [viewer] if guest else []
             if not readers or photos and all(set(photos) <= self.db.visible_to(who, photos) for who in readers):

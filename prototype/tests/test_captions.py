@@ -293,6 +293,29 @@ def test_names_reach_the_writer_only_while_everybody_agrees(world, monkeypatch):
     assert len(writer.asked) == n and Site(world.pipe, world.a).captions()["stopped"]["settings"] > 3  # and the page says why
 
 
+def test_words_about_a_photo_that_was_taken_out_are_not_used_again(world):
+    from almanac.web import Site
+    tid, writer = written(world), Writer()
+    run(world, writer)
+    made = compose.Composer(world.pipe)
+    made.compose(tid)
+    made.ask(tid, "plain", "")
+    run(world, writer)
+    site = Site(world.pipe, world.a)
+    mid, sha = world.conn.execute("SELECT m.id, m.sheet_sha FROM almanac.moment m JOIN almanac.answer a ON a.moment_id = m.id WHERE a.source='x' AND m.owner_id=%s LIMIT 1", (world.a,)).fetchone()
+    resting = {r[0] for r in world.conn.execute("SELECT id FROM almanac.caption WHERE sheets ? %s", (mid,))}
+    texts = lambda: {c["id"] for c in site.captions()["captions"]}
+    assert resting & texts()
+    photo = world.conn.execute("SELECT asset_id FROM almanac.moment_asset WHERE moment_id=%s AND left_out IS NULL ORDER BY position DESC LIMIT 1", (mid,)).fetchone()[0]
+    world.conn.execute("UPDATE almanac.answer SET answer = answer || '{\"seen\": \"A purple kite.\"}' WHERE moment_id=%s", (mid,))
+    world.pipe.review({world.a}, [], [str(photo)])
+    # Even if the new sheet looks the same, as with a large set, and is allowed again.
+    world.conn.execute("UPDATE almanac.moment SET upload='allowed', sheet_sha=%s, allowed_sha=%s WHERE id=%s", (sha, sha, mid))
+    assert not resting & texts()
+    compose.Composer(world.pipe).compose(tid)
+    assert "purple kite" not in str(world.conn.execute("SELECT card FROM almanac.caption WHERE trip_id=%s", (tid,)).fetchall())
+
+
 def test_medical_care_is_held_back_and_never_written_about(world):
     tid, writer = written(world), Writer()
     run(world, writer)

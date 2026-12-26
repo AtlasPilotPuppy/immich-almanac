@@ -61,3 +61,7 @@ hour for the whole world, so no place is asked for. Taking back a go-ahead stops
 records every sheet its card draws on, also those of the occasions before and after, and is neither written nor shown once one of them is withdrawn or
 redrawn, a photo can no longer be opened, the place setting got stricter, or its writer's provider was not named when the go-ahead was given. Signs are
 read only from the pictures that are sent, without names of anybody known, phone numbers or addresses unless `signs_level` was approved.
+
+What a model said of a set counts only while the set still shows exactly the photos it was said of. Once a photo is taken out, the old
+labels are not sent to a caption writer, the captions built on them wait to be laid out anew, and the set is labelled again if a person
+allows it. What a person said of a set stays.

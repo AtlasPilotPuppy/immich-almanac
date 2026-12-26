@@ -53,7 +53,7 @@ def do_detect(conn: psycopg.Connection, settings: Settings, providers, queue: Qu
     if hashlib.sha256(image).hexdigest() != payload["sha"]:
         return
     owner, level = row[0], profile.load(conn, row[0]).places or settings.places_level
-    known = dict(conn.execute("SELECT source, answer FROM almanac.answer WHERE moment_id=%s", (payload["moment"],)).fetchall())
+    known = detect.current(conn, payload["moment"])
     request = detect.request(row[1], image, own_names(conn, settings, owner), level)
     for model, answer in detect.ask(Gateway(settings, conn, providers), settings, payload["route"], request, owner, known):
         conn.execute("INSERT INTO almanac.answer (moment_id, source, answer, photos) VALUES (%s,%s,%s,%s) "

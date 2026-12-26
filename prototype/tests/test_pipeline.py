@@ -232,7 +232,9 @@ def test_a_labelled_set_that_changed_comes_back_for_a_look(world, dsn):
     again = next(s for s in site.sets() if s["id"] == first["id"])
     assert again["sha"] != first["sha"] and not again["allowed"]
     site.post("look", {"to": ["p"], "allow": {again["id"]: again["sha"]}, "refuse": []})
-    assert not work(world, dsn).images                                      # its labels are kept, nothing is paid twice
+    from almanac import detect
+    assert not detect.current(world.conn, first["id"])                      # what was said with that photo in it is not used
+    assert len(work(world, dsn).images) == asked and detect.current(world.conn, first["id"])
     assert first["id"] not in {s["id"] for s in site.sets()}
 
 
@@ -680,8 +682,8 @@ def test_two_partners_who_do_not_share_with_each_other_stay_apart(world):
     assert "own_x" not in worker.own_names(world.conn, world.settings, world.a)
     for m, in world.conn.execute("SELECT DISTINCT moment_id FROM almanac.trip_moment").fetchall():
         for model in "xy":
-            world.conn.execute("INSERT INTO almanac.answer (moment_id, source, answer) VALUES (%s,%s,%s)",
-                               (m, model, Jsonb({"activity": ["own_x/meet", "trail/camping"], "scene": [], "subject": [], "light": []})))
+            world.conn.execute("INSERT INTO almanac.answer (moment_id, photos, source, answer) SELECT %s, array_agg(asset_id), %s, %s FROM almanac.moment_asset WHERE moment_id=%s AND left_out IS NULL",
+                               (m, model, Jsonb({"activity": ["own_x/meet", "trail/camping"], "scene": [], "subject": [], "light": []}), m))
     shown = {who: Site(world.pipe, who).trips()[0] for who in (world.b, world.c)}
     assert "secret meeting" in str(shown[world.b]) and "camping" in str(shown[world.c]).lower()
     assert "secret" not in str(shown[world.c]) and "own_x" not in str(shown[world.c])

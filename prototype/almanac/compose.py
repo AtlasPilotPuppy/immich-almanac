@@ -184,9 +184,9 @@ class Composer:
                 "SELECT m.id, m.owner_id, m.starts_at, m.ends_at, m.context, m.sheet_sha, array_agg(a.asset_id ORDER BY a.position) FROM almanac.moment m "
                 "JOIN almanac.moment_asset a ON a.moment_id = m.id AND a.left_out IS NULL WHERE m.id = ANY(%s) AND m.upload='allowed' AND m.allowed_sha = m.sheet_sha "
                 "GROUP BY m.id ORDER BY m.starts_at", (sorted(moments),)).fetchall():
-            answers = dict(self.conn.execute("SELECT source, answer FROM almanac.answer WHERE moment_id=%s", (mid,)).fetchall())
-            if detect.medical(answers):
-                continue
+            if detect.medical(dict(self.conn.execute("SELECT source, answer FROM almanac.answer WHERE moment_id=%s", (mid,)).fetchall())):
+                continue  # whatever photos that was said of
+            answers = detect.current(self.conn, mid)
             tiles = _even(photos)
             votes = detect.best(answers)
             start, end = start.astimezone(timezone.utc), end.astimezone(timezone.utc)  # local time at the place, stored as if it were UTC
