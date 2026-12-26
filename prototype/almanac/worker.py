@@ -14,7 +14,7 @@ import httpx
 import psycopg
 from psycopg.types.json import Jsonb
 
-from almanac import detect, profile, taxonomy
+from almanac import captions, detect, profile, taxonomy
 from almanac.config import Settings, cloud_allowed, env_secret
 from almanac.jobs import Job, NotReady, Queue
 from almanac.ledger import BudgetExceeded
@@ -62,6 +62,45 @@ def do_detect(conn: psycopg.Connection, settings: Settings, providers, queue: Qu
             return  # refused meanwhile, or another worker has the job: ask no more models
 
 
+def do_caption(conn: psycopg.Connection, settings: Settings, providers, queue: Queue, job: Job) -> None:
+    """Write one caption, check it, and ask once more when the check finds something."""
+    p = job.payload
+    row = conn.execute("SELECT kind, moments, owners, builds_on, card, sha FROM almanac.caption WHERE id=%s", (p["caption"],)).fetchone()
+    if not row or not re.fullmatch(r"[0-9a-f]{16}", p["caption"]):
+        return
+    kind, moments, owners, builds_on, card, sha = row
+    go = conn.execute("SELECT count(*) FILTER (WHERE upload='allowed' AND allowed_sha = sheet_sha), count(*) FILTER (WHERE checked_at > now() - %s::interval), "
+                      "min(sheet_sha) FROM almanac.moment WHERE id = ANY(%s)", (CHECKED, moments)).fetchone()
+    if go[0] != len(moments):
+        return  # somebody took back a go-ahead: nothing about it is written
+    if go[1] != len(moments):
+        raise NotReady("sharing is checked once more before anything is sent: open the page")
+    image = None
+    if sha:
+        own = settings.data_dir / "sheets" / f"cap-{p['caption']}.jpg"
+        image = (own if len(moments) > 1 or kind == "photo" else settings.data_dir / "sheets" / f"{moments[0]}.jpg").read_bytes()
+        if hashlib.sha256(image).hexdigest() != sha:
+            return
+    if builds_on:
+        first = settings.writers["occasion"][0]
+        done = {i: (a, bad, c) for i, a, bad, c in conn.execute("SELECT c.id, t.answer, t.problems, c.card FROM almanac.caption c JOIN almanac.caption_text t ON t.caption_id = c.id "
+                                                                "AND t.variant=%s WHERE c.id = ANY(%s)", (first, builds_on))}
+        if len(done) < len(builds_on):
+            raise NotReady("the occasions are written first")
+        card = {**card, "written": [(f"{c['measured'][0]}: " if kind == "album" else "") + (captions.words(a) if not bad else captions.plain(c)) for a, bad, c in (done[i] for i in builds_on)]}
+    if p.get("thin"):
+        card = {"matched": card["thin"]}
+    gateway, model = Gateway(settings, conn, providers), settings.models[p["model"]]
+    answer = gateway.run(model, captions.request(kind, card, image), owners)
+    bad = captions.problems(kind, card, answer)
+    if bad and queue.renew(job, LEASE):
+        answer = gateway.run(model, captions.request(kind, card, image, "; ".join(bad)), owners)
+        bad = captions.problems(kind, card, answer)
+    conn.execute("INSERT INTO almanac.caption_text (caption_id, variant, answer, problems) SELECT id, %s, %s, %s FROM almanac.caption WHERE id=%s "
+                 "ON CONFLICT (caption_id, variant) DO UPDATE SET answer=excluded.answer, problems=excluded.problems, verdict=NULL, better=NULL, created_at=now()",
+                 (p["model"] + ("-thin" if p.get("thin") else ""), Jsonb(answer), bad, p["caption"]))
+
+
 def do_publish(conn: psycopg.Connection, settings: Settings, payload: dict) -> None:
     row = conn.execute("SELECT members, status, checked_at > now() - %s::interval FROM almanac.trip WHERE id=%s",
                        (CHECKED, payload["trip"])).fetchone()
@@ -81,7 +120,10 @@ def do_publish(conn: psycopg.Connection, settings: Settings, payload: dict) -> N
 
 def handle(conn, settings, providers, queue: Queue, job: Job) -> None:
     try:
-        do_detect(conn, settings, providers, queue, job) if job.kind == "detect" else do_publish(conn, settings, job.payload)
+        if job.kind == "publish":
+            do_publish(conn, settings, job.payload)
+        else:
+            {"detect": do_detect, "caption": do_caption}[job.kind](conn, settings, providers, queue, job)
         queue.complete(job)
     except BudgetExceeded as e:
         queue.release(job, str(e), retry_in=600)
@@ -123,7 +165,7 @@ def run(settings: Settings, dsn: str, providers, workers: int = 12, once: bool =
                 time.sleep(5)
     # Albums one at a time: they must not wait behind hundreds of detections, nor race each other.
     threads = [threading.Thread(target=loop, args=(["publish"],))]
-    threads += [threading.Thread(target=loop, args=(["detect"],)) for _ in range(workers)]
+    threads += [threading.Thread(target=loop, args=(["detect", "caption"],)) for _ in range(workers)]
     for t in threads:
         t.start()
     for t in threads:

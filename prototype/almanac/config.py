@@ -68,6 +68,8 @@ class Settings:
     models: dict[str, ModelSpec] = field(default_factory=dict)
     routes: dict[str, Route] = field(default_factory=dict)
     default_route: str | None = None
+    writers: dict[str, list[str]] = field(default_factory=dict)  # occasion, photo, album -> models. The first is used, others are compared
+    weather_dir: Path | None = None    # open weather records, see almanac.context
     immich_keys: dict[str, str] = field(default_factory=dict)  # user id -> environment variable with their API key
 
     @classmethod
@@ -79,7 +81,7 @@ class Settings:
             raise ValueError(f"unknown settings: {sorted(unknown)}")
         if "consent_mode" in raw:
             raw["consent_mode"] = ConsentMode(raw["consent_mode"])
-        for name in ("data_dir", "places_dir"):
+        for name in ("data_dir", "places_dir", "weather_dir"):
             if name in raw:
                 raw[name] = (path.parent / raw[name]).resolve()
         raw["providers"] = {k: ProviderSpec(**v) for k, v in raw.get("providers", {}).items()}
@@ -99,6 +101,8 @@ class Settings:
         for name, r in self.routes.items():
             if not r.models or set(r.models) - set(self.models) or r.how not in ("vote", "cascade", "first"):
                 raise ValueError(f"route {name} names an unknown model or method")
+        if set(self.writers) - {"occasion", "photo", "album"} or {m for v in self.writers.values() for m in v} - set(self.models):
+            raise ValueError("writers names an unknown task or model")
         if self.default_route is not None and self.default_route not in self.routes:
             raise ValueError("default_route is not a route")
 

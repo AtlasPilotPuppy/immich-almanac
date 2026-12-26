@@ -1,0 +1,235 @@
+"""Facts for captions, the check of what was written, and the whole way from allowed sets to an album's words."""
+import json
+from datetime import datetime, timedelta, timezone
+
+import httpx
+import numpy as np
+import pytest
+
+from almanac import captions, compose, context, detect, weather
+from almanac.jobs import Queue
+from almanac.models import Reply
+from test_pipeline import START, world  # noqa: F401  (a fixture)
+
+UTC = timezone.utc
+
+
+def test_the_sun_is_where_it_should_be():
+    assert context.sun(datetime(2024, 6, 20, 12, 0, tzinfo=UTC), 23.4, 0) > 88         # overhead on the tropic at noon
+    assert context.sun(datetime(2024, 12, 21, 12, 0, tzinfo=UTC), 70, 0) < 0           # polar night
+    day = datetime(2024, 3, 20, tzinfo=UTC)
+    assert "sunrise" in context.daylight(day + timedelta(hours=6), day + timedelta(hours=6, minutes=20), 0, 0)
+    assert "sunset" in context.daylight(day + timedelta(hours=18), day + timedelta(hours=18, minutes=20), 0, 0)
+    assert context.daylight(day, day, 0, 0) == "night"
+
+
+def test_light_and_movement_are_measured_not_guessed():
+    assert context.light([(100, 16, 1 / 100)]) == "measured light: full sun" and "dim" in context.light([(1600, 1.8, 1 / 50)])
+    assert context.light([(None, 2, 1)]) is None and context.seconds("1/250") == 1 / 250 and context.seconds("x") is None
+    t = np.arange(4) * 600.0
+    assert context.movement(t, np.array([[10, 10]] * 4, float)) == "stayed within a kilometre"
+    assert "km/h" in context.movement(t, np.array([[10 + k * .1, 10] for k in range(4)], float))
+    assert context.movement(t, np.full((4, 2), np.nan)) is None
+    assert context.movement(t / 60, np.array([[10 + k * .1, 10] for k in range(4)], float)) is None  # a lost signal
+
+
+def test_people_are_numbered_and_signs_lose_private_text():
+    who = context.cast(["Ann Lee", "Bo", "ann", "Bo", "Bo"])
+    assert who == {"bo": "P1", "ann": "P2"}
+    assert context.positions([("Bo", .9), ("Ann Lee", .1), (None, .5)], who) == "P2 left, P1 right, 1 other"
+    got = context.signs([("SUMMIT TRAIL", .99), ("Ann", .99), ("call 5551234", .99), ("a@b.example", .99), ("blurry", .5)], ["Ann Lee"])
+    assert got == ["SUMMIT TRAIL"]
+    assert context.coded("A sign: 'Ann will you?' by Annabel", who) == "A sign: 'P2 will you?' by Annabel"
+
+
+CARD = {"measured": ["Friday, 07:00"], "matched": ["place: Smallville, Norway", "people recognised: P1 in 3, P2 in 1 of 4 pictures"], "hints": ["the birthday of P9"], "plain": "Smallville, 3 May, morning"}
+
+
+@pytest.mark.parametrize("text, fault", [
+    ("P1 and P2 on the ridge above Smallville.", None),
+    ("P1's first turns of the day. Snow on Friday.", None),
+    ("P1 and P7 on the ridge.", "P7"),
+    ("P9 has a birthday.", "P9"),                      # a hint is not a fact
+    ("Lunch in Oslo with P1.", "Oslo"),
+    ("P1 after 12 kilometres.", "12"),
+    ("P1 captured at sunrise.", "captured"),
+    ("P1 lost her hat.", "her"),
+    ("word " * 60, "longer"),
+    ("", "empty"),
+])
+def test_a_caption_says_only_what_is_on_its_card(text, fault):
+    found = captions.problems("occasion", CARD, {"caption": text})
+    assert not found if fault is None else fault in " ".join(found)
+
+
+def test_names_are_put_in_here_and_never_sent():
+    assert captions.named("P1 and P12's dog, P3", {"P1": "Ann", "P12": "Bo"}) == "Ann and Bo's dog, somebody"
+    r = captions.request("photo", {**CARD, "written": ["On the ridge."]}, b"x", fault="the name 'Oslo'")
+    assert "HINTS: the birthday of P9" in r.prompt and "On the ridge." in r.prompt and "Oslo" in r.prompt and r.images == (b"x",)
+
+
+def test_partners_at_one_event_make_one_occasion():
+    at = lambda who, m, spot=(1.0, 1.0): {"owner": who, "start": START + timedelta(minutes=m), "end": START + timedelta(minutes=m + 10), "spot": spot}
+    size = lambda *sets: [len(o) for o in compose.occasions(list(sets))]
+    assert size(at("a", 0), at("b", 25)) == [2]
+    assert size(at("a", 0), at("b", 60)) == [1, 1] and size(at("a", 0), at("a", 15)) == [1, 1]
+    assert size(at("a", 0), at("b", 5, (1.5, 1.0))) == [1, 1]
+    assert size(at("a", 0), at("b", 5, None)) == [2] and size(at("a", 0), at("b", 15, None)) == [1, 1]  # without a place they must overlap
+
+
+def test_key_pictures_are_spread_and_need_a_vote():
+    got = compose.key_pictures([("a", 3, 1, 1), ("b", 3, 1, 1), ("c", 2, 2, 1), ("d", 1, 3, 2), ("e", 0, 4, 3)], 3)
+    assert got[0] == "a" and set(got) == {"a", "c", "b"} or set(got) == {"a", "c", "d"}
+    assert "e" not in compose.key_pictures([("e", 0, 4, 3)], 3)
+
+
+def test_what_is_seen_and_which_tiles_stand_out_are_no_labels():
+    answers = {"x": {"activity": ["trail/camping"], "seen": "A tent.", "best": [2, 1]}, "y": {"activity": ["trail/camping"], "seen": "", "best": [2]}}
+    assert set(detect.labels(answers)) == {"activity"} and detect.seen(answers) == ["A tent."] and detect.best(answers) == {1: 2, 0: 1}
+
+
+def test_weather_asks_for_hours_of_the_whole_world_and_never_for_a_place(tmp_path):
+    from numcodecs import Blosc
+    asked, value = [], {weather.TEMP: 280.0, weather.GUST: 20.0, weather.CLOUD: 1.0, weather.RAIN: 0.0, weather.SNOW: .002, weather.LYING: .1, weather.GROUND: 9806.65}
+
+    def answer(request):
+        asked.append(str(request.url))
+        what = request.url.path.split("/")[-2]
+        return httpx.Response(200, content=Blosc().encode(np.full((721, 1440), value[what], "<f4").tobytes()))
+    area = weather.Area(tmp_path, httpx.Client(transport=httpx.MockTransport(answer)))
+    t = datetime(2024, 1, 5, 10, tzinfo=UTC)
+    area.fetch([(t, t, 12.34, 56.78)])
+    assert not any("12.3" in u or "56.7" in u for u in asked) and (area.file.stat().st_mode & 0o77) == 0
+    said = area.line(t, t, 12.34, 56.78, height=2000)
+    assert said.startswith("cold, very windy, gusts to 72 km/h") and "fresh snow" in said and "snow lying" in said
+    assert area.line(t, t, -40, 10) is None
+    asked.clear()
+    area.fetch([(t, t, 12.34, 56.78)])
+    assert not asked
+
+
+class Writer:
+    """Labels for sheets, and captions that first name a place nobody knows."""
+
+    def __init__(self):
+        self.asked = []
+
+    def complete(self, model, request):
+        self.asked.append((model.id, request))
+        if request.tier == "detect":
+            text = {"activity": ["trail/camping"], "scene": ["lake"], "subject": ["group"], "light": [], "matters": "nice", "seen": "Tents by a lake.", "best": [1]}
+        elif request.tier == "album":
+            text = {"title": "Tents at the lake", "text": "Three days of tents by the lake."}
+        else:
+            text = {"caption": "Tents by the lake." if "refused" in request.prompt else "Tents near Atlantis."}
+        return Reply(json.dumps(text), 100, 20)
+
+
+def written(world):
+    from dataclasses import replace
+    models = {m: replace(world.settings.models["x"], id=m) for m in ("x", "y", "mid", "top")}
+    for m in (world.a, world.b):
+        world.pipe.build_moments(m)
+    group = world.group()
+    world.pipe.build_trips(group)
+    world.settings = world.pipe.settings = replace(world.settings, models=models, writers={"occasion": ["mid"], "photo": ["top", "mid"], "album": ["top"]})
+    world.consent(world.a, world.b)
+    world.pipe.prepare(world.pipe.choose(group, 50))
+    allow = dict(world.conn.execute("SELECT id, sheet_sha FROM almanac.moment WHERE sheet_sha IS NOT NULL").fetchall())
+    world.pipe.look({world.a, world.b}, allow, [], by=world.a)
+    return world.pipe.trips(group.members, "partners")[0]["id"]
+
+
+def run(world, provider):
+    from almanac import worker
+    queue = Queue(world.conn)
+    for _ in range(60):
+        world.conn.execute("UPDATE almanac.job SET run_after=now() WHERE state='queued'")
+        job = queue.claim("detect") or queue.claim("caption")
+        if not job:
+            return
+        worker.handle(world.conn, world.settings, {"p": provider}, queue, job)
+
+
+def test_from_allowed_sets_to_the_words_of_an_album(world):
+    tid, writer = written(world), Writer()
+    run(world, writer)
+    made = compose.Composer(world.pipe)
+    count = made.compose(tid)
+    assert count["occasion"] >= 3 and count["photo"] >= 3 and count["album"] >= 1
+    made.ask(tid, {"occasion": 2, "photo": 2})
+    run(world, writer)
+    rows = world.conn.execute("SELECT c.kind, t.variant, t.answer, t.problems FROM almanac.caption c JOIN almanac.caption_text t ON t.caption_id=c.id").fetchall()
+    assert {(k, v) for k, v, *_ in rows} == {("occasion", "mid"), ("occasion", "mid-thin"), ("photo", "top"), ("photo", "mid"), ("album", "top")}
+    assert all(not bad for *_, bad in rows)                                   # the unknown name was refused, and written again without
+    trip = world.pipe.trip(tid)
+    assert trip["title"].startswith("Tents at the lake, ") and trip["description"] == "Three days of tents by the lake."
+    sent = " ".join(r.prompt for _, r in writer.asked if r.tier != "detect")
+    assert "Test User" not in sent and str(world.a) not in sent and "Faraway" not in sent  # this family shares no places here
+    world.conn.execute("UPDATE almanac.caption_text SET verdict='wrong' WHERE variant='top'")
+    assert "Tents" not in world.pipe.trip(tid)["title"]
+    before = len(writer.asked)
+    made.compose(tid)
+    assert made.ask(tid) == 0 and len(writer.asked) == before                 # nothing changed: nothing is written again
+
+
+def test_nothing_is_written_about_a_set_whose_go_ahead_was_taken_back(world):
+    tid, writer = written(world), Writer()
+    run(world, writer)
+    made = compose.Composer(world.pipe)
+    made.compose(tid)
+    made.ask(tid)
+    world.conn.execute("UPDATE almanac.moment SET upload='refused', allowed_sha=NULL")
+    n = len(writer.asked)
+    run(world, writer)
+    assert len(writer.asked) == n and not world.conn.execute("SELECT 1 FROM almanac.caption_text").fetchone()
+    assert made.compose(tid) == {}
+
+
+def test_texts_are_judged_without_telling_who_wrote_them(world):
+    from almanac.web import Site
+    tid, writer = written(world), Writer()
+    run(world, writer)
+    made = compose.Composer(world.pipe)
+    made.compose(tid)
+    made.ask(tid, {"occasion": 2, "photo": 2})
+    run(world, writer)
+    site = Site(world.pipe, world.a)
+    got = site.captions()
+    assert got["open_pairs"] == 4 and got["score"] is None and not any(v in json.dumps(got) for v in ("mid", "top", "thin"))
+    pairs = [c for c in got["captions"] if len(c["texts"]) == 2]
+    for k, c in enumerate(pairs):
+        got = site.post("caption", {"id": c["id"], "which": 0 if k else -1, "better": True})
+    assert got["open_pairs"] == 0 and sum(s["better"] for s in got["score"].values()) == 3
+    assert site.post("caption", {"id": pairs[0]["id"], "which": 1, "verdict": "wrong"})
+    assert site.picture(f"caps/{pairs[0]['id']}.jpg")
+    other = Site(world.pipe, world.c)
+    assert not other.captions()["captions"] and other.picture(f"caps/{pairs[0]['id']}.jpg") is None
+    with pytest.raises(ValueError):
+        other.post("caption", {"id": pairs[0]["id"], "which": 0, "better": True})
+    world.conn.execute("UPDATE public.asset SET visibility='locked'")
+    assert not site.captions()["captions"] and site.picture(f"caps/{pairs[0]['id']}.jpg") is None
+
+
+def test_medical_care_is_held_back_and_never_written_about(world):
+    tid, writer = written(world), Writer()
+    run(world, writer)
+    mid = world.conn.execute("SELECT moment_id FROM almanac.answer WHERE source='x' LIMIT 1").fetchone()[0]
+    world.conn.execute("""UPDATE almanac.answer SET answer = answer || '{"seen": "Someone has blood drawn."}' WHERE moment_id=%s AND source='x'""", (mid,))
+    made = compose.Composer(world.pipe)
+    made.compose(tid)
+    assert not world.conn.execute("SELECT 1 FROM almanac.caption WHERE %s = ANY(moments)", (mid,)).fetchone()
+    owner = world.conn.execute("SELECT owner_id FROM almanac.moment WHERE id=%s", (mid,)).fetchone()[0]
+    for _ in range(2):                                                         # and it stays so
+        world.pipe.build_moments(owner)
+        assert {r[0] for r in world.conn.execute("SELECT left_out FROM almanac.moment_asset WHERE moment_id=%s", (mid,))} == {"maybe private"}
+
+
+def test_every_set_keeps_its_own_place(world):
+    """Once, the place of the last set was given to all of them."""
+    made = compose.Composer(world.pipe)
+    shot = lambda state, lat: {"iso": None, "f": None, "shutter": None, "lat": lat, "lon": 10.0, "utc": START, "path": "/nowhere/x.jpg", "state": state}
+    one = lambda n, town: {"photos": [n], "start": START + timedelta(days=n), "towns": [f"{town}, X"], "context": {}}
+    sets = [one(1, "Mitte"), one(2, "Smallville"), one(3, "Wedding")]
+    made._measure(sets, {1: shot("Berlin", 52.5), 2: shot("Elsewhere", 48.0), 3: shot("Berlin", 52.6)}, "name")
+    assert [s["village"] for s in sets] == ["Berlin, X", None, "Berlin, X"]

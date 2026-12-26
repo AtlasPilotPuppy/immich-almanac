@@ -19,7 +19,7 @@ from almanac.web import Site
 
 HOME, FAR = (40.0, -100.0), (44.0, -100.0)
 START = datetime(2023, 5, 1, 12, tzinfo=timezone.utc)
-ANSWER = ('{"activity": ["trail/camping"], "scene": ["lake"], "subject": ["group"], "light": [], "matters": "nice"}')
+ANSWER = ('{"activity": ["trail/camping"], "scene": ["lake"], "subject": ["group"], "light": [], "matters": "nice", "seen": "Tents.", "best": [1]}')
 
 
 class World:

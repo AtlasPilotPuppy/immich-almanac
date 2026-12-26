@@ -14,7 +14,7 @@ import numpy as np
 import psycopg
 from psycopg.types.json import Jsonb
 
-from almanac import detect, groups, health, household, places, profile, taxonomy
+from almanac import compose, detect, groups, health, household, places, profile, taxonomy
 from almanac.config import Settings, cloud_allowed
 from almanac.jobs import Queue
 from almanac.ledger import Ledger
@@ -117,6 +117,11 @@ class Pipeline:
             p.vecs = np.zeros((len(p), 512), np.float32)
         r, ids = p.rows, p.rows["id"]
         private, looks, score = self.tagger.private(p.vecs)
+        # Medical care the local filter missed and a model then named.
+        ill = {str(a) for m, photos in self.conn.execute("SELECT a.answer, a.photos FROM almanac.answer a JOIN almanac.moment m ON m.id = a.moment_id "
+                                                         "WHERE m.owner_id=%s AND a.answer ? 'seen'", (owner,)) if detect.medical({"x": m}) for a in photos or ()}
+        for i in [i for i, a in enumerate(ids) if a in ill]:
+            private[i], looks[i], score[i] = True, "Wound or medical", 1.0
         said = dict(self.conn.execute("SELECT asset_id::text, fine FROM almanac.reviewed_asset WHERE owner_id=%s", (owner,)).fetchall())
         private = np.array([not said.get(i, not held) for i, held in zip(ids, private)], bool)
         cell = lambda spot: tuple(np.round(spot / 0.005).astype(int))
@@ -504,7 +509,8 @@ class Pipeline:
         sends a set only soon after this, because it cannot look at Immich's sharing itself."""
         rows = self.conn.execute(
             "SELECT id, owner_id FROM almanac.moment WHERE upload='allowed' AND allowed_by=%s AND id IN "
-            "(SELECT payload->>'moment' FROM almanac.job WHERE kind='detect' AND state IN ('queued','running'))", (user,)).fetchall()
+            "(SELECT payload->>'moment' FROM almanac.job WHERE kind='detect' AND state IN ('queued','running') UNION ALL "
+            "SELECT unnest(c.moments) FROM almanac.job j JOIN almanac.caption c ON c.id = j.payload->>'caption' WHERE j.kind='caption' AND j.state IN ('queued','running'))", (user,)).fetchall()
         if not rows:
             return 0
         good = self.viewable(user, [m for m, owner in rows if owner in owners])
@@ -593,9 +599,10 @@ class Pipeline:
                 for v in answers.values()]
         f = describe.facts(saved["stops"], seen, saved["people"], saved["home"], kind, saved.get("land"))
         dates = describe.when((first - EPOCH).days, (last - EPOCH).days)
-        return {"id": tid, "kind": kind, "parent": parent, "maybe": saved["maybe"], "titled": saved.get("titled", []), "first": str(first), "members": [str(m) for m in members], "source": source, "status": status, "dates": dates,
-                "title": title or f"{describe.title(f)}, {dates}", "typed": title is not None,
-                "description": text if text is not None else describe.description(f, own),
+        wrote = compose.shown(self.conn, tid) if source != "album" else None
+        return {"written": wrote is not None, "id": tid, "kind": kind, "parent": parent, "maybe": saved["maybe"], "titled": saved.get("titled", []), "first": str(first), "members": [str(m) for m in members], "source": source, "status": status, "dates": dates,
+                "title": title or f"{wrote['title'] if wrote else describe.title(f)}, {dates}", "typed": title is not None,
+                "description": text if text is not None else wrote["description"] if wrote else describe.description(f, own),
                 "ideas": describe.ideas(f), "looked_at": len(seen),
                 "activities": [describe.short(a, own) for a, _ in f["activities"][:8]],
                 "held": saved.get("held", 0), **{k: saved[k] for k in ("photos", "left_out", "by", "people", "album")}}

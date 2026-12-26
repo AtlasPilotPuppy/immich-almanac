@@ -5,6 +5,7 @@ immich_url = "http://immich-server:2283"
 ml_url = "http://immich-machine-learning:3003"  # local; needed to look for private photos
 data_dir = "data"            # contact sheets; relative to this file
 places_dir = "places"        # open map data: python -m almanac.places places
+weather_dir = "weather"              # weather of the areas you were in, looked up in files of the whole world
 places_level = "kind"        # what models may know about places: off, kind, name, coordinates. Users can change theirs
 look_first = true            # a person looks at every contact sheet before it is sent
 share_partners = true        # partners who share both ways are one library
@@ -64,6 +65,28 @@ extra = { reasoning_effort = "low" }
 # usd_per_mtok_in = 2.0
 # usd_per_mtok_out = 10.0
 # tokens_per_image = 2500
+
+# Writers of captions. [writers] names who writes what: the first is used, any other can be compared with it.
+[models.terra]
+provider = "openai"
+id = "gpt-6.1-terra"
+usd_per_mtok_in = 1.0
+usd_per_mtok_out = 5.0
+tokens_per_image = 1500
+extra = { reasoning_effort = "low" }
+
+[models.sol]
+provider = "openai"
+id = "gpt-6.2-sol"
+usd_per_mtok_in = 2.0
+usd_per_mtok_out = 10.0
+tokens_per_image = 1500
+extra = { reasoning_effort = "low" }
+
+[writers]
+occasion = ["terra"]
+photo = ["sol", "terra"]
+album = ["sol"]
 
 [routes.thorough]
 models = ["glm-flash", "luna", "hy4-flash"]

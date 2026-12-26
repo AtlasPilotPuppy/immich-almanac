@@ -18,7 +18,7 @@ from uuid import UUID
 
 import psycopg
 
-from almanac import profile, taxonomy
+from almanac import captions, profile, taxonomy
 from almanac.jobs import Queue
 from almanac.ledger import Ledger
 from almanac.pipeline import Pipeline
@@ -73,6 +73,53 @@ class Site:
     def trips(self) -> list[dict]:
         return sorted((t for g in self.groups for t in self.pipe.trips(g.members, g.source)), key=lambda t: t["first"], reverse=True)
 
+    def _written(self):
+        """Captions of this person's trips, while every photo behind them can still be opened."""
+        ours = {g.members for g in self.groups if g.source != "album"}
+        rows = self.pipe.conn.execute("SELECT c.id, c.trip_id, c.part_id, c.kind, c.position, c.photos, c.people, c.card->>'plain', c.sha, c.moments, r.members, "
+                                      "r.status <> 'refused' FROM almanac.caption c JOIN almanac.trip r ON r.id = c.trip_id WHERE %s = ANY(r.members) "
+                                      "ORDER BY r.first_day DESC, c.position, c.kind, c.id", (self.user,)).fetchall()
+        can = self.pipe.viewable(self.user, sorted({m for r in rows for m in r[9]}))
+        return [r for r in rows if tuple(sorted(r[10])) in ours and r[11] and set(r[9]) <= can]
+
+    def captions(self) -> dict:
+        """What was written, to be judged without being told who wrote it. The outcome is told once every pair is judged."""
+        rows, texts = self._written(), {}
+        for cid, variant, answer, bad, verdict, better in self.pipe.conn.execute(
+                "SELECT caption_id, variant, answer, problems, verdict, better FROM almanac.caption_text WHERE caption_id = ANY(%s) ORDER BY 1, 2", ([r[0] for r in rows],)):
+            texts.setdefault(cid, []).append((variant, answer, bad, verdict, better))
+        out, score, open_pairs = [], {}, 0
+        for cid, trip, part, kind, _, _, people, plain, sha, *_ in rows:
+            mine = sorted(texts.get(cid, []), key=lambda x: hashlib.sha256((cid + x[0]).encode()).hexdigest())
+            if not mine:
+                continue
+            open_pairs += len(mine) > 1 and not any(x[4] for x in mine) and not all(x[4] is False for x in mine)
+            for v, _, bad, verdict, better in mine:
+                s = score.setdefault(f"{kind}: {v}", {"right": 0, "wrong": 0, "dull": 0, "better": 0, "pairs": 0, "refused": 0})
+                s["refused"] += bool(bad)
+                s["pairs"] += len(mine) > 1 and better is not None
+                s["better"] += bool(better)
+                if verdict:
+                    s[verdict] += 1
+            out.append({"id": cid, "trip": trip, "part": part, "kind": kind, "picture": sha is not None, "texts": [
+                {"title": captions.named(a.get("title", ""), people), "text": captions.named(a.get("text") or a.get("caption") or "", people) if len(mine) > 1 or not bad else plain,
+                 "plain": bool(bad) and len(mine) == 1, "verdict": verdict, "better": better} for _, a, bad, verdict, better in mine]})
+        return {"captions": out, "open_pairs": open_pairs, "score": None if open_pairs else score}
+
+    def judge(self, cid: str, which: int, verdict=None, better=None) -> dict:
+        """which: the place of the text as shown. better: this one, or with -1 neither."""
+        if cid not in {r[0] for r in self._written()}:
+            raise ValueError("not a caption of yours")
+        c = self.pipe.conn
+        shown = sorted((r[0] for r in c.execute("SELECT variant FROM almanac.caption_text WHERE caption_id=%s", (cid,))), key=lambda v: hashlib.sha256((cid + v).encode()).hexdigest())
+        if better:
+            c.execute("UPDATE almanac.caption_text SET better = variant = %s WHERE caption_id=%s", (shown[which] if 0 <= which < len(shown) else "", cid))
+        elif verdict in ("right", "wrong", "dull", None) and 0 <= which < len(shown):
+            c.execute("UPDATE almanac.caption_text SET verdict=%s WHERE caption_id=%s AND variant=%s", (verdict, cid, shown[which]))
+        else:
+            raise ValueError("unknown mark")
+        return self.captions()
+
     def progress(self) -> dict:
         self.pipe.recheck(self.user)
         if time.monotonic() - self._recalled > 60:
@@ -82,7 +129,7 @@ class Site:
         problem = self.pipe.conn.execute("SELECT last_error FROM almanac.job WHERE state IN ('queued','dead') AND last_error IS NOT NULL "
                                          "ORDER BY id DESC LIMIT 1").fetchone()
         run = self.building.poll() if self.building else 0
-        return {"build": "running" if run is None else "failed" if run else "", "detect": queue.counts("detect"), "publish": queue.counts("publish"), "budget": s.budget_usd,
+        return {"build": "running" if run is None else "failed" if run else "", "detect": queue.counts("detect"), "publish": queue.counts("publish"), "caption": queue.counts("caption"), "budget": s.budget_usd,
                 "spent": round(Ledger(self.pipe.conn).spent(), 4), "problem": problem[0] if problem else None}
 
     def state(self) -> dict:
@@ -116,6 +163,12 @@ class Site:
             path = self.pipe.db.thumbnails([asset])[0]
             path = path and map_path(path, self.pipe.settings.path_map)
             return Path(path).read_bytes() if path and Path(path).is_file() else None
+        if kind == "caps":
+            row = next((r for r in self._written() if r[0] == key and r[8]), None)
+            for file in (self.pipe.sheets / f"cap-{key}.jpg", self.pipe.sheets / f"{row[9][0]}.jpg") if row else ():
+                if file.is_file() and hashlib.sha256(data := file.read_bytes()).hexdigest() == row[8]:
+                    return data
+            return None
         if kind != "sheets" or not re.fullmatch(r"(trip-)?[0-9a-f]{16}", key):
             return None
         c = self.pipe.conn
@@ -163,6 +216,8 @@ class Site:
                 if self.pipe.decide(str(body["id"]), g.members, body["action"], body.get("title"), body.get("description")):
                     return {"trip": self.pipe.trip(str(body["id"]))}
             raise ValueError("not an open proposal of yours")
+        if path == "caption":
+            return self.judge(str(body["id"]), int(body["which"]), body.get("verdict"), body.get("better"))
         if path == "health":
             return self.health(again=True)
         raise KeyError(path)
@@ -200,7 +255,7 @@ def serve(pipe: Pipeline, user: UUID, port: int = 8766, ready=print, build: list
             path = self.inside()
             if path == "":
                 self.reply(200, "text/html; charset=utf-8", PAGE.read_bytes())
-            elif path in ("state", "progress", "trips"):
+            elif path in ("state", "progress", "trips", "captions"):
                 self.answer(getattr(site, path))
             elif path and path.endswith(".jpg"):
                 with site.lock:
@@ -211,7 +266,7 @@ def serve(pipe: Pipeline, user: UUID, port: int = 8766, ready=print, build: list
 
         def do_POST(self):
             size, path = int(self.headers.get("Content-Length") or 0), self.inside()
-            if path not in ("profile", "look", "trip", "health", "held", "review", "build") or not 0 < size < 400_000:
+            if path not in ("profile", "look", "trip", "health", "held", "review", "build", "caption") or not 0 < size < 400_000:
                 return self.reply(404)
             body = self.rfile.read(size)
             self.answer(lambda: site.post(path, json.loads(body)))

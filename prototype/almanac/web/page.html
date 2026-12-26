@@ -27,8 +27,10 @@ nav button{border-color:transparent}nav button[aria-current=page]{background:var
 .parts{grid-column:1/-1;border-left:3px solid var(--line);padding-left:18px}.parts summary{cursor:pointer}article{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;padding:18px 0;border-bottom:1px solid var(--line)}article img{width:100%;border-radius:8px;display:block;background:#000}
 article input,article textarea{width:100%}article input{font-weight:600}article textarea{min-height:92px;margin-top:8px;resize:vertical}
 @media(max-width:800px){article{grid-template-columns:minmax(0,1fr)}}
+.pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:18px;padding:18px 0;border-bottom:1px solid var(--line)}.pair img{width:100%;max-height:440px;object-fit:contain;border-radius:8px;background:#000}.say{border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin-bottom:10px}.say p{font-size:17px}.say.on{border-color:var(--a);box-shadow:0 0 0 1px var(--a)}
+@media(max-width:800px){.pair{grid-template-columns:minmax(0,1fr)}}
 </style>
-<nav><b>Almanac</b><button data-to="check">Library check</button><button data-to="you">About you</button><button data-to="held">Held back</button><button data-to="look">Quick look</button><button data-to="trips">Trips</button><span class="muted" id="who"></span></nav>
+<nav><b>Almanac</b><button data-to="check">Library check</button><button data-to="you">About you</button><button data-to="held">Held back</button><button data-to="look">Quick look</button><button data-to="trips">Trips</button><button data-to="captions">Captions</button><span class="muted" id="who"></span></nav>
 <main id="main"><p>Loading…</p></main>
 <script>
 const $=q=>document.querySelector(q),el=(t,p={},...c)=>{const e=document.createElement(t);for(const[k,v]of Object.entries(p))k.startsWith('aria-')||k==='for'?e.setAttribute(k,v):e[k]=v;e.append(...c.filter(x=>x!==null&&x!==undefined&&x!==false));return e};
@@ -99,7 +101,7 @@ function you(){const P=draft,out=[el('h1',{},'About you')];
   const how={vote:'all are asked, and two must agree',cascade:'the next is asked only when the last was unsure',first:'the next is asked only when the last failed'};
   out.push(el('h2',{},'Which models look at your photos?'),...Object.entries(S.routes).map(([k,r])=>radio('route',k,k[0].toUpperCase()+k.slice(1).replaceAll('_',' '),`${r.about} ${r.models.join(', ')}${r.models.length>1?': '+how[r.how]:''}. About ${usd(r.usd*1000)} per 1,000 sets.`)),
     el('h2',{},'What may they know about places?'),radio('places','off','Nothing','Only the photos and the date.'),radio('places','kind','The country and the kind of place','“Small airfield nearby”, without its name.'),radio('places','name','Names','Town, park or airfield by name.'),radio('places','coordinates','Names and rough coordinates','To about 1 km. Never for spots you are at often, such as home.'),
-    el('h2',{},'May photos leave this server?'),radio('consent',true,'Yes','Small contact sheets only, after your quick look. Never originals, names of people or faces.'),radio('consent',false,'No','Trips are still found, from dates and places.'));
+    el('h2',{},'May photos leave this server?'),radio('consent',true,'Yes','Small contact sheets only, after your quick look. Never originals or names of people. For captions also the time, light, weather and signs of the place, and people as P1, P2.'),radio('consent',false,'No','Trips are still found, from dates and places.'));
   out.push(el('div',{className:'bar'},el('button',{className:'go',onclick:async()=>{const r=await post('profile',P);if(r){S=r;draft=structuredClone(S.profile);go(S.sets.some(x=>!x.allowed)?'look':'trips')}}},'Save'),el('span',{className:'muted'},'Activities and tags you add are sent to the models as answer options. People and relationships are not.')));return out}
 
 const OUT='Screenshots and documents';let H,pile,skip=0,keep=new Set(),told=0;
@@ -124,7 +126,7 @@ function look(){const left=S.sets.filter(s=>!s.allowed),out=[el('h1',{},'A quick
   if(S.progress.problem&&running)out.push(p('Last problem: '+S.progress.problem,'muted'));
   if(!left.length)return[...out,p('There is nothing waiting for you here.'),el('button',{className:'go',onclick:()=>go('trips')},'Go to trips')];
   if(S.alerts.length&&!S.profile.done)out.push(el('p',{className:'warn'},'You have not told Almanac about yourself yet. Doing that first gives better answers for the same money. ',el('button',{onclick:()=>go('you')},'About you')));
-  out.push(p(`Each picture below is exactly what would be sent, to ${S.providers.join(' and ')}, with the date, place and your own tag names. Received pictures, screenshots and photos that look private (see Held back) are already left out, but please check. Tap any set that should stay here.`));
+  out.push(p(`Each picture below is exactly what would be sent, to ${S.providers.join(' and ')}, with the date, place and your own tag names. Trips you allow may later get captions: for those the same pictures, and a few single ones a little larger, are sent with the time, light, weather, readable signs and people as P1, P2. Names are never added. Received pictures, screenshots and photos that look private (see Held back) are already left out, but please check. Tap any set that should stay here.`));
   const title=Object.fromEntries(S.trips.map(t=>[t.id,t.title])),by=new Map;for(const s of left){const k=s.trip||'';by.has(k)?by.get(k).push(s):by.set(k,[s])}
   const allow=el('button',{className:'go'}),cost=el('span',{className:'muted'});
   const label=()=>{const n=left.filter(s=>!hold.has(s.id)).length;allow.textContent=`Allow ${plural(n,'set')}`+(hold.size?`, keep ${num(hold.size)} here`:'');cost.textContent=`About ${usd(n*S.routes[S.route].usd)}, never more than ${usd(Math.max(0,S.progress.budget-S.progress.spent))}.`};
@@ -164,8 +166,24 @@ function trips(){const ids=new Set(S.trips.map(t=>t.id)),T=S.trips.filter(t=>!id
   out.push(el('div',{className:'chips'},...Object.entries(views).map(([k,[n,l]])=>{const b=el('button',{onclick:()=>{only=k;show()}},`${n} (${l.length})`);b.setAttribute('aria-pressed',only===k);return b})));
   const list=views[only][1];return[...out,...(list.length?list.map(card):[p('Nothing here.')])]}
 
+let C;
+function captions(){const out=[el('h1',{},'Captions to review')];if(!C){fetch('captions').then(r=>r.json()).then(r=>{C=r;if(tab==='captions')show()});return[...out,p('Loading…')]}
+  const L=C.captions;if(!L.length)return[...out,p('Nothing has been written yet.')];
+  const mark=async(c,which,x)=>{const r=await post('caption',{id:c.id,which,...x});if(r){C=r;const y=scrollY;show();scrollTo(0,y)}};
+  const one=c=>{const two=c.texts.length>1,said=c.texts.map((t,i)=>el('div',{className:'say'+(t.better?' on':'')},t.title?el('b',{},t.title):null,p(t.text),t.plain?p('Plain facts: what was written did not pass the check.','muted'):null,
+      el('div',{className:'chips'},...(two?[(()=>{const b=el('button',{onclick:()=>mark(c,i,{better:true})},'This one is better');b.setAttribute('aria-pressed',!!t.better);return b})()]:[]),...[['right','Right'],['wrong','Something is wrong'],['dull','Dull']].map(([k,n])=>{const b=el('button',{onclick:()=>mark(c,i,{verdict:t.verdict===k?null:k})},n);b.setAttribute('aria-pressed',t.verdict===k);return b}))));
+    const none=two?(()=>{const b=el('button',{onclick:()=>mark(c,-1,{better:true})},'No difference');b.setAttribute('aria-pressed',c.texts.every(t=>t.better===false));return el('div',{className:'chips'},b)})():null;
+    return el('div',{className:'pair'},c.picture?el('img',{src:`caps/${c.id}.jpg`,loading:'lazy',alt:c.kind==='photo'?'The picture this caption is for':'Contact sheet of the occasion'}):el('div',{},p((S.trips.find(t=>t.id===c.part)||{}).dates||'','muted')),el('div',{},...said,none))};
+  const pairs=L.filter(c=>c.texts.length>1),albums=L.filter(c=>c.kind==='album'),rest=L.filter(c=>c.texts.length===1&&c.kind!=='album');
+  if(pairs.length)out.push(el('h2',{},'1. Which is better?'),p('Two texts for the same pictures, in random order. You will see who wrote which once all are compared.'),p(C.open_pairs?`${plural(C.open_pairs,'pair')} to go.`:'All compared.',C.open_pairs?'warn':'good'));
+  if(C.score&&pairs.length)out.push(el('div',{className:'scroll'},el('table',{},el('thead',{},el('tr',{},...['Writer','Better','Right','Wrong','Dull','Refused by the check'].map(t=>el('th',{scope:'col'},t)))),el('tbody',{},...Object.entries(C.score).map(([k,s])=>el('tr',{},el('td',{},k),el('td',{},s.pairs?`${s.better} of ${s.pairs}`:'–'),...['right','wrong','dull','refused'].map(x=>el('td',{},num(s[x])))))))));
+  out.push(...pairs.map(one));
+  if(albums.length)out.push(el('h2',{},(pairs.length?'2. ':'')+'Album titles and texts'),p('These are already filled in under Trips, where you can change them and make the album. Marked wrong, they are not used.'),...albums.map(one));
+  if(rest.length)out.push(el('details',{},el('summary',{},el('b',{},`${plural(rest.length,'more caption')}: mark any that say something false`)),...rest.map(one)));
+  return out}
+
 const unasked=P=>(S.health?.lives||[]).filter(q=>!q.ids.some(i=>P.household.includes(i)||(P.apart||[]).includes(i)));
-const pages={check,you,held,look,trips};
+const pages={check,you,held,look,trips,captions};
 function show(){for(const b of document.querySelectorAll('nav button'))b.dataset.to===tab?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current');$('#who').textContent=S.names[S.user];const n=unasked(S.profile).length;$('nav button[data-to=you]').textContent='About you'+(n?` (${n} to answer)`:'');$('#main').replaceChildren(...pages[tab]().filter(Boolean))}
 function go(t){tab=t;location.hash=t;show();scrollTo(0,0)}
 async function load(){const r=await fetch('state');if(!r.ok)throw 0;S=await r.json();draft=structuredClone(S.profile)}

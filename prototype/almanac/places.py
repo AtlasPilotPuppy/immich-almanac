@@ -101,6 +101,62 @@ class Index:
         return out[:limit]
 
 
+def spelled(name: str) -> str:
+    """Without the long marks of transliteration, which nobody writes: Kyoto, not Kyōto."""
+    import unicodedata
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFD", name).replace("\u0304", ""))
+
+
+class Villages:
+    """Every village and city quarter of the world (GeoNames), for spots whose nearest large town is far away."""
+    KM = 2.0
+
+    def __init__(self, folder):
+        self.at = np.load(folder / "villages.npy", mmap_mode="r")              # lat, lon, where the name starts; sorted by lat
+        self.names = np.memmap(folder / "villages.txt", np.uint8, "r")
+
+    def _name(self, i) -> str:
+        start = int(self.at["name"][i])
+        return spelled(clean(bytes(self.names[start:start + 200]).split(b"\n", 1)[0].decode(errors="ignore")))
+
+    def distance(self, name, lat, lon) -> float | None:
+        """How far this town lies from the spot, if it is within some 30 km."""
+        a, b = np.searchsorted(self.at["lat"], [lat - 0.3, lat + 0.3])
+        d = km(lat, lon, self.at["lat"][a:b].astype(float), self.at["lon"][a:b].astype(float))
+        return next((round(float(d[i]), 1) for i in np.argsort(d) if d[i] <= 30 and self._name(a + i) == name), None) if name else None
+
+    def called(self, words: set[str], lat, lon, reach=7.0) -> str | None:
+        """The word people use for this area: one from their own album names that is also a village on the map right here."""
+        for name, _ in self.near(lat, lon, 10_000, reach) if words else ():
+            for w in re.findall(r"\w{3,}", name):
+                if w.casefold() in words:
+                    return w
+        return None
+
+    def near(self, lat, lon, limit=2, reach=KM) -> list[tuple[str, float]]:
+        a, b = np.searchsorted(self.at["lat"], [lat - reach / 111, lat + reach / 111])
+        d = km(lat, lon, self.at["lat"][a:b].astype(float), self.at["lon"][a:b].astype(float))
+        out = {}
+        for i in np.argsort(d):
+            if d[i] > reach or len(out) == limit:
+                break
+            name = self._name(a + i)
+            if name and not TRAGIC.search(name):
+                out.setdefault(name, round(float(d[i]), 1))
+        return list(out.items())
+
+
+def _villages(lines, folder):
+    """lines: (name, lat, lon). Written as two flat files, so that nothing is loaded that is not looked at."""
+    rows, blob = [], bytearray()
+    for name, lat, lon in lines:
+        rows.append((lat, lon, len(blob)))
+        blob += name.encode() + b"\n"
+    at = np.array(rows, dtype=[("lat", "f4"), ("lon", "f4"), ("name", "u4")])
+    (folder / "villages.txt").write_bytes(blob)
+    np.save(folder / "villages.npy", at[np.argsort(at["lat"], kind="stable")])
+
+
 def clean(name):
     return " ".join("".join(c for c in str(name or "") if c.isprintable()).split())[:60]
 
@@ -139,7 +195,7 @@ def build(folder):
 
     def fetch(item):
         name, url = item
-        if not (folder / name).exists() and not (name == "geonames.zip" and (folder / "geonames.tsv").exists()):
+        if not (folder / name).exists() and not (name == "geonames.zip" and (folder / "geonames.tsv").exists() and (folder / "villages.npy").exists()):
             part = folder / f"{name}.part"
             with httpx.stream("GET", url, follow_redirects=True, timeout=60) as r, part.open("wb") as f:
                 r.raise_for_status()
@@ -148,16 +204,20 @@ def build(folder):
             part.rename(folder / name)
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(fetch, SOURCES.items()))
-    if not (folder / "geonames.tsv").exists():
+    if not (folder / "geonames.tsv").exists() or not (folder / "villages.npy").exists():
+        found = []
         with zipfile.ZipFile(folder / "geonames.zip") as z, z.open("allCountries.txt") as f, \
                 (folder / "geonames.part").open("w") as out:
             for line in f:
                 c = line.decode().split("\t")
                 if f"{c[6]}.{c[7]}" in GEONAMES:
                     out.write(f"{c[1]}\t{c[4]}\t{c[5]}\t{c[6]}.{c[7]}\n")
+                elif c[6] == "P" and c[7] not in ("PPLH", "PPLQ", "PPLW", "PPLCH"):  # not the abandoned ones
+                    found.append((c[1], float(c[4]), float(c[5])))
+        _villages(found, folder)
         (folder / "geonames.part").rename(folder / "geonames.tsv")
         (folder / "geonames.zip").unlink()
-    index = load()
+    index = load(folder)
     print(len(index.points), "points,", len(index.outlines), "outlines")
 
 

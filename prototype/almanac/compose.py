@@ -1,0 +1,417 @@
+"""Lays out what is to be written about one trip or journey: its occasions, key pictures and album texts, each with a card of
+facts. Everything here is local and free. See docs/pipeline/captions.md; almanac.worker does the writing.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+from collections import Counter, defaultdict
+from datetime import timedelta, timezone
+from uuid import UUID
+
+import numpy as np
+from psycopg.types.json import Jsonb
+
+from almanac import captions, context, detect, places, profile, taxonomy
+from almanac.jobs import Queue
+from almanac.moments import describe
+from almanac.moments.timeline import km
+from almanac.sheets import jpeg
+from almanac.source.paths import map_path
+from almanac.weather import Area
+
+TILES = 12
+SAME_KM, SAME_TIME = 1.0, timedelta(minutes=20)
+FEWEST, MOST, PER_DAY = 3, 6, 3   # key pictures of a chapter or trip, and of a big day
+TOWN_KM = 5   # further from its centre than this, a spot goes by the name of its village
+FACETS = ("scene", "subject", "light")
+
+
+def occasions(sets: list[dict]) -> list[list[dict]]:
+    """Two people at the same event make two sets of it. Sets of different people that overlap or follow within 20 minutes,
+    within a kilometre, are one occasion. sets: {owner, start, end, spot or None}, any order."""
+    out: list[list[dict]] = []
+    def same(x, s):
+        if x["owner"] == s["owner"]:
+            return False
+        if x["spot"] is None or s["spot"] is None:
+            return s["start"] <= x["end"]
+        return s["start"] <= x["end"] + SAME_TIME and float(km(np.array(x["spot"]), np.array([s["spot"]]))[0]) <= SAME_KM
+    for s in sorted(sets, key=lambda s: s["start"]):
+        for o in reversed(out[-3:]):
+            if any(same(x, s) for x in o):
+                o.append(s)
+                break
+        else:
+            out.append([s])
+    return out
+
+
+def key_pictures(choices, most: int) -> list:
+    """choices: [(photo, votes, occasion, day)]. The most chosen first, spread over occasions and days."""
+    out, seen_o, seen_d = [], Counter(), Counter()
+    left = list(choices)
+    while left and len(out) < most:
+        best = max(left, key=lambda c: (c[1] - 1.5 * seen_o[c[2]] - 0.5 * seen_d[c[3]], c[1], -left.index(c)))
+        if best[1] < 1 or seen_o[best[2]] >= 2:
+            left.remove(best)
+            continue
+        left.remove(best)
+        out.append(best[0])
+        seen_o[best[2]] += 1
+        seen_d[best[3]] += 1
+    return out
+
+
+def _clock(a, b) -> str:
+    same = (b - a) < timedelta(minutes=10)
+    return f"{a:%A}, {a:%H:%M}" + ("" if same else f" to {b:%H:%M}")
+
+
+def _part_of_day(h: int) -> str:
+    return "night" if h < 5 else "morning" if h < 12 else "afternoon" if h < 17 else "evening" if h < 22 else "night"
+
+
+class Composer:
+    def __init__(self, pipe, area: Area | None = None):
+        self.pipe, self.conn, self.db, self.settings = pipe, pipe.conn, pipe.db, pipe.settings
+        folder = self.settings.places_dir
+        self.villages = places.Villages(folder) if folder and (folder / "villages.npy").exists() else None
+        self.area = area or (Area(self.settings.weather_dir) if self.settings.weather_dir else None)
+
+    def compose(self, root: str) -> dict:
+        """Write the captions table for this journey or trip. What did not change keeps its texts."""
+        c, pipe = self.conn, self.pipe
+        row = c.execute("SELECT members, source, facts FROM almanac.trip WHERE id=%s AND parent IS NULL", (root,)).fetchone()
+        if not row or row[1] == "album":
+            raise ValueError("captions are written for whole trips of a person or of partners")
+        members, _, facts = row
+        parts = c.execute("SELECT id, kind, first_day, last_day, facts, title, typed FROM almanac.trip WHERE id=%s OR parent=%s ORDER BY first_day, last_day DESC", (root, root)).fetchall()
+        in_part = defaultdict(set)
+        for tid, m in c.execute("SELECT trip_id, moment_id FROM almanac.trip_moment WHERE trip_id = ANY(%s)", ([p[0] for p in parts],)):
+            in_part[tid].add(m)
+        kept = {r[0] for r in c.execute("SELECT asset_id FROM almanac.trip_asset WHERE trip_id=%s", (root,))}
+        own, hobbies, people = pipe.own(members)
+        level = min((p.places or self.settings.places_level for p in people), key=places.LEVELS.index)
+        sets = self._sets(in_part[root], hobbies, level)
+        if not sets:
+            return {}
+        ids = [a for s in sets for a in s["photos"]]
+        shots, faces, texts = self.db.shots(ids), self.db.face_boxes(ids), self.db.signs(ids)
+        users = self.db.user_names()
+        owners = {o: users[o] for o in sorted({s["owner"] for s in sets}) if users.get(o, "").strip()}
+        shown = {}
+        for _, name, _ in faces:
+            if name:
+                shown.setdefault(context.first(name), name.split()[0])
+        shown |= {context.first(n): n.split()[0] for n in owners.values()}
+        who = context.cast([n for _, n, _ in faces if n] + list(owners.values()))
+        names = {p: shown[n] for n, p in who.items()}
+        birthdays = {(context.first(n), d.month, d.day) for n, d in self.db.birthdays()}
+        on = defaultdict(list)
+        for a, n, x in faces:
+            on[a].append((n, x))
+        # Words of their own album names, except the names of people. Only one that the map confirms is ever used.
+        words = {w.casefold() for p in parts for t in p[4].get("titled", []) for w in re.findall(r"[^\W\d_]{3,}", places.spelled(t))} - set(who)
+        self._measure(sets, shots, level, words)
+        groups = occasions(sets)
+        chapters = [p for p in parts if p[1] == "chapter"] or [p for p in parts if p[0] == root]
+        chapter_of = lambda ms: next((p for p in chapters if in_part[p[0]] & ms), next(p for p in parts if p[0] == root))
+        rows, cards, choices = [], {}, []
+        for n, o in enumerate(groups):
+            ms = {s["id"] for s in o}
+            part = chapter_of(ms)
+            photos, tiles = [a for s in o for a in s["photos"]], self._tiles(o)
+            card = self._card(o, photos, tiles, on, texts, shots, who, owners, level, own, names, birthdays)
+            near = [(label, groups[k]) for label, k in (("before", n - 1), ("after", n + 1)) if 0 <= k < len(groups)]
+            card["measured"].append(self._where_in(parts, part, root, o, groups, facts))
+            card["hints"] += [f"the occasion {label} this one: {g[0]['day']}, {self._gist(g, own)}" for label, g in near]
+            cid = self._id(root, "occasion", sorted(ms))
+            sha = o[0]["sha"] if len(o) == 1 else self._draw(cid, tiles)
+            rows.append({"id": cid, "part": part[0], "kind": "occasion", "position": n, "moments": sorted(ms), "photos": tiles,
+                         "owners": sorted({s["owner"] for s in o}), "on": [], "card": card, "sha": sha, "names": names})
+            cards[cid] = card
+            day = o[0]["start"].date()
+            for s in o:
+                choices += [(a, v, cid, day) for a, v in s["best"].items() if a in kept]
+        by_cid = {r["id"]: r for r in rows}
+        # Key pictures: a few for each chapter, and a few for each big day, which are often the same.
+        picked: dict = {}
+        for tid, kind, *_ in parts:
+            if tid == root and len(chapters) > 0 and chapters[0][0] != root:
+                continue
+            mine = [x for x in choices if set(by_cid[x[2]]["moments"]) & in_part[tid]]
+            most = PER_DAY if kind == "day" else min(MOST, max(FEWEST, len({x[2] for x in mine}) // 3))
+            for a in key_pictures(mine, most):
+                picked.setdefault(a, next(x[2] for x in mine if x[0] == a))
+        for a, cid in picked.items():
+            base = by_cid[cid]
+            pid = self._id(root, "photo", [str(a)])
+            card = self._photo_card(base["card"], a, on, texts, shots, who, level)
+            rows.append({**base, "id": pid, "kind": "photo", "photos": [a], "on": [cid], "card": card, "sha": self._draw(pid, [a], one=True),
+                         "moments": [s["id"] for g in groups for s in g if a in s["photos"]], "owners": [s["owner"] for g in groups for s in g if a in s["photos"]]})
+        occ = [r for r in rows if r["kind"] == "occasion"]
+        for k, (tid, kind, first, last, saved, title, typed) in enumerate(parts):
+            inside = [r for r in occ if set(r["moments"]) & in_part[tid]]
+            if not inside:
+                continue
+            card = self._album_card(kind, first, last, saved, inside, who, title if typed else None, sets, in_part[tid], own, tid == root and len(parts) > 1)
+            rows.append({"id": self._id(root, "album", [tid]), "part": tid, "kind": "album", "position": k, "photos": [], "card": card, "sha": None, "names": names,
+                         "moments": sorted({m for r in inside for m in r["moments"]}), "owners": sorted({o for r in inside for o in r["owners"]}), "on": [r["id"] for r in inside]})
+        self._save(root, rows)
+        return dict(Counter(r["kind"] for r in rows))
+
+    # --- the parts of a card ----------------------------------------------------------------------------------
+
+    def _sets(self, moments, hobbies, level) -> list[dict]:
+        """Sets a person allowed, with labels. One that was not allowed is not described from anything at all."""
+        out = []
+        for mid, owner, start, end, ctx, sha, photos in self.conn.execute(
+                "SELECT m.id, m.owner_id, m.starts_at, m.ends_at, m.context, m.sheet_sha, array_agg(a.asset_id ORDER BY a.position) FROM almanac.moment m "
+                "JOIN almanac.moment_asset a ON a.moment_id = m.id AND a.left_out IS NULL WHERE m.id = ANY(%s) AND m.upload='allowed' AND m.allowed_sha = m.sheet_sha "
+                "GROUP BY m.id ORDER BY m.starts_at", (sorted(moments),)).fetchall():
+            answers = dict(self.conn.execute("SELECT source, answer FROM almanac.answer WHERE moment_id=%s", (mid,)).fetchall())
+            if detect.medical(answers):
+                continue
+            tiles = _even(photos)
+            votes = detect.best(answers)
+            start, end = start.astimezone(timezone.utc), end.astimezone(timezone.utc)  # local time at the place, stored as if it were UTC
+            out.append({"id": mid, "owner": owner, "start": start, "end": end,
+                        "day": f"{start:%A} {_part_of_day(start.hour)}",
+                        "context": ctx, "towns": _towns(ctx, level), "sha": sha, "photos": photos, "tiles": tiles, "best": {tiles[t]: v for t, v in votes.items() if 0 <= t < len(tiles)},
+                        "labels": detect.labels(answers, hobbies), "typed": "person" in answers, "seen": detect.seen(answers)})
+        return out
+
+    def _measure(self, sets, shots, level, words=frozenset()) -> None:
+        """Place, time in UTC and height of each set; a place is borrowed from the set nearest in time, within half a day."""
+        paths = {a: map_path(s["path"], self.settings.path_map) for a, s in shots.items() if s["lat"] is not None}
+        high = context.heights([p for p in paths.values() if p])
+        known = [((shots[a]["lat"], shots[a]["lon"]), high[p]) for a, p in paths.items() if p in high]
+        for s in sets:
+            mine = [shots[a] for a in s["photos"] if a in shots]
+            at = [(x["lat"], x["lon"]) for x in mine if x["lat"] is not None]
+            s["spot"] = tuple(np.median(np.array(at, float), axis=0)) if at else None
+            s["state"] = next((x for x, _ in Counter(x["state"] for x in mine if x["state"]).most_common(1)), None)
+            utc = sorted(x["utc"] for x in mine)
+            s["utc"] = (utc[0], utc[-1]) if utc else None
+        placed = [s for s in sets if s["spot"]]
+        for s in sets:
+            near = min(placed, key=lambda p: abs(p["start"] - s["start"]), default=None)
+            s["area"] = s["spot"] or (near["spot"] if near and abs(near["start"] - s["start"]) < timedelta(hours=12) else None)
+            # Never for a spot somebody is at often, such as a home: those have no spot in their context.
+            s["near"] = self.villages.near(*s["spot"]) if self.villages and s["spot"] and s["context"].get("spot") and level in ("name", "coordinates") else []
+            s["village"] = None
+            if s["state"] in describe.CITIES and s["towns"] and level in ("name", "coordinates"):  # a quarter of a large city
+                s["village"] = f"{s['state']}, {s['towns'][0].split(', ')[-1]}"
+            elif s["near"] and s["towns"]:
+                town, _, land = s["towns"][0].partition(", ")
+                away = self.villages.distance(town, *s["spot"]) or 0
+                if word := self.villages.called(words, *s["spot"]):
+                    s["village"] = f"{word}, {land}"
+                elif away > TOWN_KM:
+                    s["village"] = f"countryside about {away:.0f} km from {town}, {land}"
+            s["height"] = context.height_near(s["area"], known) if s["area"] else None
+        if self.area:
+            self.area.fetch([(*s["utc"], *s["area"]) for s in sets if s["area"] and s["utc"]])
+
+    def _tiles(self, o) -> list:
+        """The pictures on the sheet, all from sheets a person has seen."""
+        if len(o) == 1:
+            return o[0]["tiles"]
+        share, order = TILES // len(o), {a: k for k, a in enumerate(a for s in o for a in s["photos"])}
+        chosen = []
+        for s in o:
+            top = sorted(s["tiles"], key=lambda a: -s["best"].get(a, 0))[:3]
+            chosen += top + _even([a for a in s["tiles"] if a not in top], max(0, share - len(top)))
+        return sorted(dict.fromkeys(chosen), key=order.get)
+
+    def _card(self, o, photos, tiles, on, texts, shots, who, owners, level, own, names, birthdays) -> dict:
+        s, first, last = o[0], min(x["start"] for x in o), max(x["end"] for x in o)
+        measured, confirmed, matched, hints = [_clock(first, last)], [], [], []
+        utc = [t for x in o if x["utc"] for t in x["utc"]]
+        placed = next((x for x in o if x["area"]), None)
+        if placed and utc and level != "off":
+            measured.append(context.daylight(min(utc), max(utc), *placed["area"]))
+        mine = sorted((shots[a] for a in photos if a in shots), key=lambda x: x["utc"])
+        if light := context.light([(x["iso"], x["f"], context.seconds(x["shutter"])) for x in mine]):
+            measured.append(light)
+        when = np.array([x["utc"].timestamp() for x in mine])
+        spots = np.array([(np.nan, np.nan) if x["lat"] is None else (x["lat"], x["lon"]) for x in mine], float).reshape(-1, 2)
+        if level != "off" and (moved := context.movement(when, spots)):
+            measured.append(moved)
+        if placed and placed["height"] is not None and placed["height"] >= 500 and level in ("name", "coordinates"):
+            measured.append(f"about {round(placed['height'], -1):.0f} m above the sea")
+        by = Counter(who[context.first(owners[x["owner"]])] for x in o if x["owner"] in owners for _ in x["photos"])
+        measured.append(f"{len(photos)} photos" + (f", taken by {' and '.join(by)}" if by else ""))
+        towns = list(dict.fromkeys(t for x in o for t in x["towns"]))
+        near = placed["near"] if placed else []
+        if placed and placed["village"]:
+            if towns[0].split(",")[0] not in placed["village"] and "countryside" not in placed["village"]:
+                hints.append(f"the nearest town or quarter on the map: {towns[0].split(',')[0]}")
+            towns = [placed["village"]]
+        if towns:
+            matched.append("place: " + "; ".join(towns))
+        if near:
+            hints.append("nearest quarter or hamlet on the map: " + "; ".join(n for n, _ in near))
+        for x in o[:1]:
+            matched += [t for t in places.text(x["context"], "name" if level == "coordinates" else level).split("\n") if t.strip()]
+        if placed and utc and level != "off" and self.area and (sky := self.area.line(min(utc), max(utc), *placed["area"], placed["height"])):
+            matched.append(f"weather in the wider area, may differ on the spot: {sky}")
+        seen = Counter(context.first(n) for a in photos for n in sorted({n for n, _ in on[a] if n}))
+        if seen:
+            matched.append("people recognised: " + ", ".join(f"{who[n]} in {k}" for n, k in seen.most_common()) + f" of {len(photos)} pictures")
+            said = [f"tile {k + 1}: {where}" for k, a in enumerate(tiles) if (where := context.positions(on[a], who)) and any(n for n, _ in on[a])]
+            matched.append("where they are, " + "; ".join(said)) if said else None
+        elif any(on[a] for a in photos):
+            matched.append("there are people, none of them recognised")
+        for x in o:
+            (confirmed if x["typed"] else matched).extend(self._labels(x["labels"], own, "yes"))
+            hints += self._labels(x["labels"], own, "maybe", ("activity",))
+            matched += [f"a small model saw: {context.coded(t, who)}" for t in x["seen"]]
+        if words := context.signs([t for a in photos for t in texts.get(a, ())], [*names.values(), *owners.values()]):
+            matched.append("readable in the pictures: " + "; ".join(words))
+        hints += [f"it is the birthday of {who[n]}" for n, month, day in sorted(birthdays) if n in seen and (month, day) == (first.month, first.day)]
+        if (first.month, first.day) in HOLIDAYS:
+            hints.append(HOLIDAYS[first.month, first.day])
+        town = towns[0].split(",")[0] if towns else ""
+        thin = [s["context"]["taken"], *([f"place: {'; '.join(towns)}"] if towns else []), *(y for x in o for y in self._labels(x["labels"], own, "yes"))]
+        return {"measured": measured, "confirmed": list(dict.fromkeys(confirmed)), "matched": list(dict.fromkeys(matched)), "hints": list(dict.fromkeys(hints)), "thin": list(dict.fromkeys(thin)),
+                "plain": ", ".join(x for x in (town, f"{first.day} {first:%B}", _part_of_day(first.hour)) if x)}
+
+    def _labels(self, labels, own, grade, facets=("activity", *FACETS)) -> list[str]:
+        out, every = [], taxonomy.facets(own, for_provider=True)
+        for f in facets:
+            keys = [k for k in labels.get(f, {}).get(grade, []) if k not in ("other/other", "other", "none")]
+            text = [describe.short(k, own) if f == "activity" else every.get(f, {"options": {}})["options"].get(k, k).split(" | ")[0] for k in keys]
+            if text:
+                out.append(f"{f}{'' if grade == 'yes' else ', seen by one model only'}: {', '.join(text)}")
+        return out
+
+    def _gist(self, o, own) -> str:
+        towns = [t.split(",")[0] for s in o for t in s["towns"]][:1]
+        acts = [describe.short(k, own) for s in o for k in s["labels"].get("activity", {}).get("yes", []) if k != "other/other"][:2]
+        return ", ".join(dict.fromkeys(acts + towns)) or "nothing known"
+
+    def _where_in(self, parts, part, root, o, groups, facts) -> str:
+        day, first, last = o[0]["start"].date(), part[2], part[3]
+        same = [g for g in groups if g[0]["start"].date() == day]
+        n = (last - first).days + 1
+        said = f"day {(day - first).days + 1} of {n} of " + ("the trip" if part[0] == root else "this part of a longer journey") if n > 1 else "a trip of one day"
+        return said + (f", occasion {same.index(o) + 1} of {len(same)} that day" if len(same) > 1 else "")
+
+    def _photo_card(self, base, a, on, texts, shots, who, level) -> dict:
+        """The facts of the occasion, but only the people and words in this picture."""
+        x = shots.get(a)
+        keep = lambda t: not t.startswith(("people recognised", "where they are", "readable in", "there are people", "a small model saw"))
+        matched, measured = [t for t in base["matched"] if keep(t)], [t for t in base["measured"] if not t.startswith("measured light") and " photos" not in t]
+        here = context.positions(on[a], who)
+        matched.append(f"in this picture: {here}" if here else "no face was found in this picture")
+        if words := context.signs(texts.get(a, ()), list(who)):
+            matched.append("readable in the picture: " + "; ".join(words))
+        if x and (light := context.light([(x["iso"], x["f"], context.seconds(x["shutter"]))])):
+            measured.append(light)
+        return {**base, "measured": measured, "matched": matched, "hints": []}
+
+    def _album_card(self, kind, first, last, saved, inside, who, title, sets, moments, own, whole) -> dict:
+        days = (last - first).days + 1
+        said = {"journey": "a journey in several parts", "chapter": "one part of a longer journey", "day": "one big day of a longer journey"}.get(kind, "a trip")
+        measured = [f"{said}, {days} day{'s' if days > 1 else ''}, in {first:%B}" + (f" and {last:%B}" if last.month != first.month else "")]
+        mine = [s for s in sets if s["id"] in moments]
+        weight = Counter()
+        call = lambda s: s["village"] or (s["towns"][0] if s["towns"] else None)
+        for s in mine:
+            if call(s):
+                weight[call(s)] += len(s["photos"])
+        stay = [t for t, _ in weight.most_common(10)]
+        order = list(dict.fromkeys(call(s) for s in mine if call(s) in stay))
+        matched = ["places in order: " + "; ".join(order)] if order else []
+        lands = Counter(t.split(", ")[-1] for s in mine for t in s["towns"][:1])
+        if lands:
+            matched.insert(0, "country: " + ", ".join(f"{x} ({n} of {len(mine)} occasions)" for x, n in lands.most_common(3)))
+        people = [who[context.first(n)] for n in saved.get("people", []) if context.first(n) in who]
+        users = sorted({p for r in inside for x in r["card"]["measured"] if ", taken by " in x for p in x.split(", taken by ")[1].split(" and ")})
+        if users:
+            measured.append(f"the album belongs to {' and '.join(users)}, who took the photos")
+        if people:
+            matched.append("with them on several days: " + ", ".join(people))
+        acts = Counter(describe.short(k, own) for s in mine for k in s["labels"].get("activity", {}).get("yes", []) if k != "other/other")
+        if acts:
+            matched.append("seen most often: " + ", ".join(f"{a} ({n})" for a, n in acts.most_common(8)))
+        if title:  # names in it stay here, like all others
+            title = context.coded(title, who)
+        confirmed = [f"they call it: {title}"] if title else []
+        return {"measured": measured, "confirmed": confirmed, "matched": matched, "hints": [], "whole": whole, "plain": ""}
+
+    # --- pictures and storage -----------------------------------------------------------------------------------
+
+    def _id(self, *parts) -> str:
+        return hashlib.sha256(repr(parts).encode()).hexdigest()[:16]
+
+    def _draw(self, cid, photos, one=False) -> str | None:
+        """The very picture a writer gets."""
+        if not one:
+            return self.pipe._draw([(f"cap-{cid}", self.db.thumbnails(photos), 4)]).get(f"cap-{cid}")
+        path = map_path(self.db.previews(photos)[0] or "", self.settings.path_map)
+        if not path:
+            return None
+        data = jpeg(path, 512)
+        file = self.pipe.sheets / f"cap-{cid}.jpg"
+        file.touch(mode=0o600)
+        file.write_bytes(data)
+        return hashlib.sha256(data).hexdigest()
+
+    def _save(self, root, rows) -> None:
+        with self.conn.transaction():
+            was = {r[0]: r[1:] for r in self.conn.execute("SELECT id, card, sha FROM almanac.caption WHERE trip_id=%s", (root,))}
+            gone = [i for i in was if i not in {r["id"] for r in rows}]
+            self.conn.execute("DELETE FROM almanac.caption WHERE id = ANY(%s)", (gone,))
+            for r in rows:
+                if r["kind"] != "album" and not r["sha"]:
+                    continue
+                card = r["card"] | {"prompt": captions.VERSION[r["kind"]]}
+                if r["id"] in was and was[r["id"]] != (card, r["sha"]):
+                    self.conn.execute("DELETE FROM almanac.caption_text WHERE caption_id=%s", (r["id"],))
+                self.conn.execute("INSERT INTO almanac.caption (id, trip_id, part_id, kind, position, moments, photos, owners, builds_on, card, people, sha) "
+                                  "VALUES (%s,%s,%s,%s,%s,%s,%s::uuid[],%s::uuid[],%s,%s,%s,%s) ON CONFLICT (id) DO UPDATE SET part_id=excluded.part_id, position=excluded.position, "
+                                  "moments=excluded.moments, photos=excluded.photos, owners=excluded.owners, builds_on=excluded.builds_on, card=excluded.card, people=excluded.people, sha=excluded.sha",
+                                  (r["id"], root, r["part"], r["kind"], r["position"], r["moments"], r["photos"], r["owners"], r["on"], Jsonb(card), Jsonb(r["names"]), r["sha"]))
+
+    def ask(self, root: str, compare: dict[str, int] | None = None) -> int:
+        """Queue the writing. compare: how many of each kind are also written by the second writer, or without the full card."""
+        compare, queue, sent = compare or {}, Queue(self.conn), 0
+        writers = self.settings.writers
+        for kind in ("occasion", "photo", "album"):
+            if not writers.get(kind):
+                continue
+            ids = [r[0] for r in self.conn.execute("SELECT id FROM almanac.caption WHERE trip_id=%s AND kind=%s ORDER BY position, id", (root, kind))]
+            jobs = [(i, writers[kind][0], False) for i in ids]
+            some = _even(ids, compare.get(kind, 0)) if compare.get(kind) else []
+            jobs += [(i, m, False) for i in some for m in writers[kind][1:]] if kind != "occasion" else [(i, writers[kind][0], True) for i in some]
+            for i, model, thin in jobs:
+                variant = model + ("-thin" if thin else "")
+                if not self.conn.execute("SELECT 1 FROM almanac.caption_text WHERE caption_id=%s AND variant=%s", (i, variant)).fetchone():
+                    sent += queue.enqueue("caption", f"{i}:{variant}", {"caption": i, "model": model, "thin": thin}, again=True)
+        return sent
+
+
+HOLIDAYS = {(12, 24): "Christmas Eve", (12, 25): "Christmas Day", (12, 31): "New Year's Eve", (1, 1): "New Year's Day", (10, 31): "Halloween", (7, 4): "4 July"}
+
+
+def _towns(ctx, level) -> list[str]:
+    """Towns, only countries, or nothing: as much as these people let a model know. Every place name on a card comes from here
+    or from places.text."""
+    towns = [places.spelled(t) for t in ctx["towns"]]
+    return [] if level == "off" else towns if level in ("name", "coordinates") else sorted({t.split(", ")[-1] for t in towns})
+
+
+def _even(items, n=TILES):
+    from almanac.moments.segment import even
+    return even(items, n) if n > 1 else list(items[:n])
+
+
+def shown(conn, tid: str) -> dict | None:
+    """{title, description} written for this album, with names: only what passed the check and no person called wrong."""
+    for answer, people in conn.execute("SELECT t.answer, c.people FROM almanac.caption c JOIN almanac.caption_text t ON t.caption_id = c.id WHERE c.part_id=%s AND c.kind='album' "
+                                       "AND t.problems = '{}' AND t.verdict IS DISTINCT FROM 'wrong' ORDER BY t.better DESC NULLS LAST, t.created_at LIMIT 1", (tid,)):
+        return {"title": captions.named(answer["title"], people), "description": captions.named(answer["text"], people)}
+    return None

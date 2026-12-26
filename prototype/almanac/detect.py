@@ -1,12 +1,14 @@
 """One question about one moment, and how several models' answers become labels."""
 from __future__ import annotations
 
+import re
 from collections import Counter
 
 from almanac import places, taxonomy
 from almanac.config import Settings
 from almanac.models import Gateway, InvalidModelOutput, Request, RequestRejected
 
+TILES = 12  # on a contact sheet
 ASK = ("What are the people doing, or what is being visited, in these photos taken on one occasion? "
        "At most three, the most specific first. Only what is clearly shown.")
 
@@ -28,8 +30,31 @@ def request(context: dict, sheet: bytes, own: dict, level: str) -> Request:
     ask("activity", ASK, options, True)
     for f, v in taxonomy.facets(own, for_provider=True).items():
         ask(f, v["ask"], {k: d.split(" | ")[-1] for k, d in v["options"].items()}, v.get("max") != 1)
+    # Last, so that it changes nothing about the labels: what later writers build on, and which pictures stand out.
+    tiles = min(context["photos"], TILES) if "photos" in context else TILES
+    lines.append("seen: In one sentence of at most 25 words, what is literally visible across the tiles? No guesses, names or mood.")
+    lines.append(f"best: Which tiles would you put in an album? At most three, best first. Tile 1 is top left, counting along each row; there are {tiles}.")
+    props["seen"] = {"type": "string"}
+    props["best"] = {"type": "array", "items": {"type": "integer", "enum": list(range(1, tiles + 1))}}
     schema = {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
     return Request("detect", "\n".join(lines), schema, (sheet,), max_tokens=3000)
+
+
+def seen(answers: dict[str, dict]) -> list[str]:
+    return [" ".join(str(a["seen"]).split())[:200] for a in answers.values() if a.get("seen")]
+
+
+MEDICAL = re.compile(r"(?i)\b(blood|hospitals?|nurses?|syringes?|needles?|injections?|surgery|surgical|intravenous|bandag\w+|ultrasound|clinic|patients?|medical)\b")
+
+
+def medical(answers: dict[str, dict]) -> bool:
+    """One model that sees medical care is enough: such photos are held back, and nothing is written about them."""
+    return any(MEDICAL.search(t) for t in seen(answers))
+
+
+def best(answers: dict[str, dict]) -> Counter:
+    """{tile, counted from 0: how many models chose it}"""
+    return Counter(t - 1 for a in answers.values() for t in dict.fromkeys(a.get("best", [])[:3]))
 
 
 def sure(answer: dict) -> bool:
@@ -63,6 +88,8 @@ def labels(answers: dict[str, dict], hobbies: list[str] = ()) -> dict:
     votes: dict[str, Counter] = {}
     for a in answers.values():
         for f, v in a.items():
+            if f in ("seen", "best"):
+                continue
             values = list(dict.fromkeys(v if isinstance(v, list) else [v]))
             votes.setdefault(f, Counter()).update(values[:3] if f == "activity" else values)
     need = min(2, len(answers))

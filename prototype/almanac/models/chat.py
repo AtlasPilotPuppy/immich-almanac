@@ -67,5 +67,6 @@ class Chat:
 
 def connect(settings) -> dict[str, Chat]:
     """A client for every provider the routes need. Fails here, not halfway, when a key is missing."""
-    needed = {settings.models[m].provider for r in settings.routes.values() for m in r.models}
+    used = {m for r in settings.routes.values() for m in r.models} | {m for v in settings.writers.values() for m in v}
+    needed = {settings.models[m].provider for m in used}
     return {name: Chat(settings.providers[name], env_secret(settings.providers[name].key_env)) for name in sorted(needed)}

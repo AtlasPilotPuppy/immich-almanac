@@ -198,6 +198,36 @@ class ImmichDB:
             WHERE "assetId" = ANY(%s::uuid[]) AND type='thumbnail' ORDER BY "assetId", "isEdited" DESC""", (ids,)).fetchall())
         return [found.get(UUID(str(i))) for i in ids]
 
+    def previews(self, ids: list) -> list[str | None]:
+        found = dict(self.conn.execute("""SELECT DISTINCT ON ("assetId") "assetId", path FROM public.asset_file
+            WHERE "assetId" = ANY(%s::uuid[]) AND type='preview' ORDER BY "assetId", "isEdited" DESC""", (ids,)).fetchall())
+        return [found.get(UUID(str(i))) for i in ids]
+
+    def shots(self, ids: list) -> dict[UUID, dict]:
+        """How each photo was taken: exposure, place, time in UTC and file."""
+        return {r[0]: dict(zip(("iso", "f", "shutter", "lat", "lon", "utc", "path", "state"), r[1:])) for r in self.conn.execute(
+            """SELECT a.id, e.iso, e."fNumber", e."exposureTime", e.latitude, e.longitude, a."fileCreatedAt", a."originalPath", e.state
+            FROM public.asset a JOIN public.asset_exif e ON e."assetId" = a.id WHERE a.id = ANY(%s::uuid[])""", (ids,))}
+
+    def face_boxes(self, ids: list) -> list[tuple[UUID, str | None, float]]:
+        """(photo, name its owner gave or None, middle of the face from 0 at the left to 1) for every visible face."""
+        return self.conn.execute("""SELECT f."assetId", CASE WHEN p."isHidden" THEN NULL ELSE NULLIF(p.name, '') END,
+              (f."boundingBoxX1" + f."boundingBoxX2") / 2.0::float8 / GREATEST(f."imageWidth", 1)
+            FROM public.asset_face f JOIN public.asset a ON a.id = f."assetId" AND a."ownerId" = f."ownerId"
+            LEFT JOIN public.person p ON p."personGroupId" = f."personGroupId" AND p."ownerId" = f."ownerId"
+            WHERE f."assetId" = ANY(%s::uuid[]) AND f."deletedAt" IS NULL AND f."isVisible" ORDER BY f."assetId", f."boundingBoxX1", f.id""", (ids,)).fetchall()
+
+    def signs(self, ids: list) -> dict[UUID, list[tuple[str, float]]]:
+        """Text Immich read in these photos, and how sure it was."""
+        out: dict = {}
+        for a, text, sure in self.conn.execute("""SELECT "assetId", text, LEAST("boxScore", "textScore") FROM public.asset_ocr
+                WHERE "assetId" = ANY(%s::uuid[]) AND "isVisible" ORDER BY "assetId", "y1", "x1", id""", (ids,)):
+            out.setdefault(a, []).append((text, float(sure)))
+        return out
+
+    def birthdays(self) -> list[tuple[str, date]]:
+        return self.conn.execute("""SELECT name, "birthDate" FROM public.person WHERE "birthDate" IS NOT NULL AND name <> ''""").fetchall()
+
     def visible_to(self, user: UUID, ids: list[UUID]) -> set[UUID]:
         """Which of these photos this person can already open in Immich: their own, a partner's, or in an album they are in."""
         return {r[0] for r in self.conn.execute("""

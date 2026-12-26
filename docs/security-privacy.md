@@ -46,3 +46,10 @@ several people needs real logins, planned with the Node UI.
 ## Untrusted content
 OCR text, filenames and descriptions are data. Model output is validated against a schema, and
 free text from a model is length-limited and never interpreted as a command.
+
+## Captions
+
+Writing a caption sends the contact sheet a person allowed, or one of its pictures at 512 px, and a card of facts: time, light, weather, place (as much
+as the person's place setting allows), labels, readable signs, and people as P1, P2 with their side of the picture. Names are replaced on this server,
+also in what other models wrote and in album names. A name written on something in a picture is of course visible in it. Weather files are fetched by
+hour for the whole world, so no place is asked for. Taking back a go-ahead stops everything that was not written yet.

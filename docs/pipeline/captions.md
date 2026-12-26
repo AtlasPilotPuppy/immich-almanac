@@ -1,6 +1,6 @@
 # Captions
 
-**Status:** proposed, not built. **In:** moments, labels, trips and chapters, faces, places. **Out:** a caption per occasion and
+**Status:** built (`context.py`, `weather.py`, `compose.py`, `captions.py`, `worker.do_caption`); first journey written, waiting for a person's verdict. **In:** moments, labels, trips and chapters, faces, places. **Out:** a caption per occasion and
 key image, a title and text per album.
 
 A caption is only as good as what its writer knows. So facts are collected first, free and on the server. Small models then say
@@ -39,7 +39,7 @@ matched only where the picture agrees, and may not state what was guessed.
 | Place: town, region, inside a park or range | reverse geocoding, place layer | matched | yes |
 | The area: height, water, summits, airfields, what it is known for | place layer | matched | names only |
 | Movement: speed, straight line between airfields, climb | places and times of the photos | measured | no |
-| Weather: temperature, rain, snow, wind of the day | nearest station, offline | matched | no |
+| Weather: temperature, wind, rain, snow, cloud; hail in the US | hourly weather of the area, see below | matched | no |
 | Who: named faces, how many people, where in which tile | face boxes | matched; confirmed if a person said so | no |
 | Event | a name a person tapped or typed | confirmed | no |
 | Holiday or birthday that day | calendars, Immich birthdays | matched; only a hint | no |
@@ -50,8 +50,14 @@ matched only where the picture agrees, and may not state what was guessed.
 **When facts disagree:** a person wins, then measurements, then what two models saw, then matches, then guesses. Low sun in the
 morning is a sunrise, whatever a label says. A nearby attraction that is not in the picture is not mentioned.
 
-**Weather** uses the yearly world file of daily station records (NOAA GHCN-Daily, one download of about 140 MB). It is read here, so
-no place is ever looked up online. Used only from a station within 50 km and 300 m of height; else the line is left out.
+**Weather** is that of the area, about 25 km wide, so it is a hint: "a windy hike" only when the picture agrees. It comes from ERA5, read as
+one file for each hour of the whole world (Google's public copy, to about a week ago), and from NOAA's national list of hail reports.
+Whoever serves these files learns which hours were of interest, never where. A valley is corrected for its height; in mountains the
+temperature is given in words only. Station records were tried first and had nothing for many countries.
+
+**Place names.** Immich names the nearest larger town, which can be 10 km off. Three corrections, in this order: a quarter of a large city goes
+by the city; a word from the family's own album names that is also a village on the map right there is what they call the place; else it is
+"countryside about 9 km from" the town. Every village of the world is in the local index (GeoNames, 5.2 million).
 
 **People** are sent as P1, P2, with their place in the tile. Names are put in afterwards on this server, so none is sent. Relationships
 stay with the person who set them and are not used in text that others see.
@@ -64,20 +70,25 @@ stay with the person who set them and are not used in text that others see.
 - Album text tells the journey in order: where, with whom, what stood out. It uses occasion captions, never labels alone.
 - Leave a part out when the card does not have it. A short true caption is better than a full one.
 
+- Look for one odd, specific detail somebody will smile at years later. Album texts put milestones first, such as a proposal or a puja.
+- No he or she: the writer is not told, and would guess.
+
 ## Check
 
-Each answer lists the card lines it used. The server then compares: every name, place, date and number must be on the card, and every
-activity must be a label two models agreed on or a confirmed event. One failure: asked once more with the fault named. A second
+The server compares: every name, place, person and number must be on the card, and some words are never allowed. A wrong activity is not found
+this way, only by a person. One failure: asked once more with the fault named. A second
 failure: the plain fact caption ("Town, 18 November, afternoon").
 
-Captions are stored with a hash of the card and the prompt version. When a person corrects a name or event, only captions whose card
+Medical care is never described: one model that sees it is enough. Its photos are then held back, unless a person said they are fine.
+
+Captions are stored with their card and the prompt version. When a person corrects a name or event, only captions whose card
 changed are written again. Words a person typed are never replaced, and serve as examples of their style.
 
 Captions stay in Almanac and in album descriptions a person approved. Writing them into Immich photo descriptions is a separate choice.
 
 ## Which pictures get one
 
-Key images only: the `best` votes, then technical quality, then variety over the chapter's days and people. Three to six per chapter,
+Key images only: the `best` votes, then variety over the chapter's occasions and days. Three to six per chapter,
 one to three per big day. The others keep the caption of their occasion, for search.
 
 ## Cost
@@ -91,6 +102,9 @@ Terra costs half with Flex. Sol's half price needs the Batch API, which stores f
 | Occasion, Terra | 2,400 / 300 | 0.004, Flex 0.002 |
 | Key image, Sol | 2,000 / 250 | 0.0065 |
 | Album, Sol | 4,000 / 600 | 0.014 |
+
+Measured on the first journey (74 sets, 68 occasions, 30 key images, 10 albums): labels 0.0021 a set, occasion 0.0018, key image 0.0023, album 0.0036.
+One clean pass costs about $0.40; the pilot cost $0.85 with 30 texts written twice for comparison and several rounds of corrections.
 
 ## Pilot before the whole library
 

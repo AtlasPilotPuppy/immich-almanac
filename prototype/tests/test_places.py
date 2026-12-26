@@ -36,3 +36,11 @@ def test_accident_and_crime_sites_are_never_offered():
     bad = ["Example Air Flight 867", "1983 Example runway collision", "Example Massacre", "Old Prison"]
     index = places.Index([(44.5, -110.2, n, "ruins", 1.5, "x") for n in [*bad, "Old Fort"]], [])
     assert [p["name"] for p in index.near(44.5, -110.2)] == ["Old Fort"]
+
+
+def test_villages_are_found_nearby_and_only_there(tmp_path):
+    places._villages([("Upper Test", 10.01, 20.0), ("Test", 10.0, 20.001), ("Far", 11.0, 20.0), ("Test", 10.002, 20.0)], tmp_path)
+    v = places.Villages(tmp_path)
+    assert v.near(10.0, 20.0) == [("Test", 0.1), ("Upper Test", 1.1)] and v.near(10.0, 21.0) == []
+    assert v.distance("Test", 10.1, 20.0) == 10.9 and v.distance("Far", 10.0, 20.0) is None and places.spelled("Kyōto, São") == "Kyoto, São"
+    assert v.called({"upper", "days"}, 10.0, 20.0) == "Upper" and v.called({"far"}, 10.0, 20.0) is None and v.called(set(), 10.0, 20.0) is None
