@@ -98,8 +98,8 @@ def do_caption(conn: psycopg.Connection, settings: Settings, providers, queue: Q
             return stop("redrawn")
     if builds_on:
         done = {i: (a, bad, c) for i, a, bad, c in conn.execute(
-            "SELECT DISTINCT ON (c.id) c.id, t.answer, t.problems, c.card FROM almanac.caption c JOIN almanac.caption_text t ON t.caption_id = c.id WHERE c.id = ANY(%s) AND (%s OR t.voice=%s) "
-            "ORDER BY c.id, (t.voice=%s) DESC, t.better DESC NULLS LAST, t.created_at", (builds_on, p["sample"], p["voice"], p["voice"]))}
+            "SELECT DISTINCT ON (c.id) c.id, t.answer, t.problems, c.card FROM almanac.caption c JOIN almanac.caption_text t ON t.caption_id = c.id WHERE c.id = ANY(%s) AND (%s OR t.voice=%s) AND t.names <= %s AND t.signs <= %s "
+            "ORDER BY c.id, (t.voice=%s) DESC, t.better DESC NULLS LAST, t.created_at", (builds_on, p["sample"], p["voice"], names, signs, p["voice"]))}  # none that was told more than this one may be
         if len(done) < len(builds_on) and not p["sample"]:
             raise NotReady("the occasions are written first")
         card = {**card, "written": [(f"{c['measured'][0]}: " if kind == "album" else "") + (captions.plain(c) if "empty" in bad else captions.words(a))
@@ -113,9 +113,9 @@ def do_caption(conn: psycopg.Connection, settings: Settings, providers, queue: Q
     if (wrong := captions.must_fix(bad)) and queue.renew(job, LEASE):
         answer = gateway.run(model, ask("; ".join(wrong)), owners)
         bad = captions.problems(kind, card, answer)
-    conn.execute("INSERT INTO almanac.caption_text (caption_id, variant, voice, prompt, answer, problems) SELECT id, %s, %s, %s, %s, %s FROM almanac.caption WHERE id=%s "
-                 "ON CONFLICT (caption_id, variant) DO UPDATE SET answer=excluded.answer, prompt=excluded.prompt, problems=excluded.problems, verdict=NULL, better=NULL, created_at=now()",
-                 (f"{p['model']}:{p['voice']}", p["voice"], captions.version(kind, p["prompt"]), Jsonb(answer), bad, p["caption"]))
+    conn.execute("INSERT INTO almanac.caption_text (caption_id, variant, voice, prompt, answer, problems, names, signs) SELECT id, %s, %s, %s, %s, %s, %s, %s FROM almanac.caption WHERE id=%s "
+                 "ON CONFLICT (caption_id, variant) DO UPDATE SET answer=excluded.answer, prompt=excluded.prompt, problems=excluded.problems, names=excluded.names, signs=excluded.signs, verdict=NULL, better=NULL, created_at=now()",
+                 (f"{p['model']}:{p['voice']}", p["voice"], captions.version(kind, p["prompt"]), Jsonb(answer), bad, names, signs, p["caption"]))
     conn.execute("UPDATE almanac.caption SET stopped=NULL WHERE id=%s", (p["caption"],))
 
 

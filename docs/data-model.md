@@ -10,6 +10,7 @@ Implemented in `contracts/migrations`:
 | `0009_caption_sheets` | the exact contact sheets that were allowed when a caption was laid out |
 | `0010_caption_basis` | how much about places a caption tells, which providers a go-ahead named, photos held back for good |
 | `0011_voices` | the voice and wording of each text, whether names and signs were told, and why a caption was not written |
+| `0012_text_told` | whether the writer of each text had been told names and signs |
 | `0006_typed_words` | whether a person wrote a trip's words; accepted words are let go when an approval is undone |
 | `0005_answer_photos` | which photos an answer was made from; checked before an answer is used in a shared album |
 | `0004_go_ahead` | who allowed a set, and when that was last checked |

@@ -165,8 +165,9 @@ class Composer:
         return dict(Counter(r["kind"] for r in rows))
 
     def _said(self, text, who) -> str:
-        """What somebody typed or a model read, with names only when they may be told."""
-        return text if self.names else context.coded(text, who, self.known)
+        """What somebody typed or a model read, with names as they stand only when names and signs are both approved.
+        Else the people here are P1, P2, which become first names where those are approved, and any other known name is a dash."""
+        return text if self.names and self.signs else context.coded(text, who, self.known)
 
     # --- the parts of a card ----------------------------------------------------------------------------------
 
@@ -277,7 +278,7 @@ class Composer:
             (confirmed if x["typed"] else matched).extend(self._labels(x["labels"], own, "yes"))
             hints += self._labels(x["labels"], own, "maybe", ("activity",))
             matched += [f"a small model saw: {self._said(t, who)}" for t in x["seen"]]
-        if words := context.signs([t for a in tiles for t in texts.get(a, ())], self.known, self.signs and self.names):
+        if words := context.signs([t for a in tiles for t in context.unsecret(texts.get(a, ()))], self.known, self.signs and self.names):
             matched.append("readable in the pictures: " + "; ".join(words))
         hints += [f"it is the birthday of {who[n]}" for n, month, day in sorted(birthdays) if n in seen and (month, day) == (first.month, first.day)]
         if (first.month, first.day) in HOLIDAYS:
@@ -314,7 +315,7 @@ class Composer:
         matched, measured = [t for t in base["matched"] if keep(t)], [t for t in base["measured"] if not t.startswith("measured light") and " photos" not in t]  # who took it stays out: it is one picture
         here = context.positions(on[a], who)
         matched.append(f"in this picture: {here}" if here else "no face was found in this picture")
-        if words := context.signs(texts.get(a, ()), self.known, self.signs and self.names):
+        if words := context.signs(context.unsecret(texts.get(a, ())), self.known, self.signs and self.names):
             matched.append("readable in the picture: " + "; ".join(words))
         if x and (light := context.light([(x["iso"], x["f"], context.seconds(x["shutter"]))])):
             measured.append(light)
@@ -401,7 +402,8 @@ class Composer:
             ids = [r[0] for r in self.conn.execute("SELECT id FROM almanac.caption WHERE trip_id=%s AND kind=%s ORDER BY position, id", (root, kind))]
             if sample is not None:
                 ids = _even(ids, sample.get(kind, 0)) if sample.get(kind) else []
-            have = {r[0] for r in self.conn.execute("SELECT caption_id FROM almanac.caption_text WHERE caption_id = ANY(%s) AND variant=%s AND prompt=%s",
+            have = {r[0] for r in self.conn.execute("SELECT t.caption_id FROM almanac.caption_text t JOIN almanac.caption c ON c.id = t.caption_id "
+                                                    "WHERE c.id = ANY(%s) AND t.variant=%s AND t.prompt=%s AND t.names <= c.names AND t.signs <= c.signs",
                                                     (ids, f"{model}:{voice}", captions.version(kind, prompt)))}
             out += [(kind, i, model) for i in ids if i not in have]
         return out

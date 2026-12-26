@@ -76,6 +76,12 @@ def test_signs_and_names_are_told_only_when_approved():
     texts = [("Ann, call 5551234", .99), ("12 Oak Street", .99), ("wifi password abcd", .99), ("PASSPORT Lee", .99), ("CAFE", .99)]
     assert context.signs(texts, ["Ann Lee"]) == ["CAFE"]
     assert context.signs(texts, ["Ann Lee"], every=True) == ["Ann, call 5551234", "12 Oak Street", "CAFE"]
+    for secret in ("Password:", "WiFi", "wi fi", "passwords", "PIN 1", "4111 1111 1111 1111", "1234 5678 9012", "ABCDE1234F"):
+        assert context.unsecret([(secret, .4), ("hunter two", .99)]) == [], secret       # and nothing else from that picture
+    assert context.unsecret([("Spinning wheel, call +1 555 123 4567", .99)])
+    made = compose.Composer.__new__(compose.Composer)
+    made.known, made.names, made.signs = context.name_words(["Ann Lee", "Carl Moe"]), True, False
+    assert made._said("Ann Lee and Carl", {"ann": "P1"}) == "P1 and –"                    # P1 then becomes a first name
     card = captions.with_names(CARD, {"P1": "Ann", "P2": "Bo"})
     assert "people recognised: Ann in 3, Bo in 1 of 4 pictures" in card["matched"] and card["plain"] == CARD["plain"]
     assert not captions.problems("occasion", card, {"caption": "Ann and Bo on the ridge."})
@@ -425,3 +431,28 @@ def test_a_caption_with_an_incomplete_record_is_not_shown(world):
     run(world, writer)
     world.conn.execute("UPDATE almanac.caption SET sheets = sheets - moments[1]")
     assert "Tents" not in world.pipe.trip(tid)["title"] and not Site(world.pipe, world.a).captions()["captions"]
+
+
+def test_a_text_written_with_names_goes_to_no_writer_once_names_are_off(world, monkeypatch):
+    from dataclasses import replace
+
+    class Namer(Writer):
+        def complete(self, model, request):
+            reply = super().complete(model, request)
+            return Reply(json.dumps({"caption": "Zelda by the lake."}), 100, 20) if request.tier == "occasion" and "Zelda" in request.prompt else reply
+    tid, writer = written(world), Namer()
+    run(world, writer)
+    monkeypatch.setattr(world.pipe.db, "face_boxes", lambda ids: [(a, "Zelda Moe", .5) for a in ids])
+    careful, open_ = world.settings, replace(world.settings, names_level="names")
+    for settings in (open_, careful):
+        world.settings = world.pipe.settings = settings
+        made = compose.Composer(world.pipe)
+        made.compose(tid)
+        world.conn.execute("DELETE FROM almanac.caption_text t USING almanac.caption c WHERE c.id = t.caption_id AND c.kind <> 'occasion'")
+        n = len(writer.asked)
+        made.ask(tid, *TRAVEL)
+        run(world, writer)
+        sent = [q for _, q in writer.asked[n:]]
+        assert {q.tier for q in sent} == {"occasion", "photo", "album"}               # with names off, the occasions are written again first
+        assert ("Zelda" in " ".join(q.prompt for q in sent if q.tier == "album")) == (settings is open_)
+    assert "Zelda" not in " ".join(q.prompt for q in sent)

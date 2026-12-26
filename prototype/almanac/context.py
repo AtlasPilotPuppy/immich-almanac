@@ -137,10 +137,16 @@ def positions(faces, who: dict[str, str]) -> str:
     return ", ".join(said + ([f"{others} other{'s' if others > 1 else ''}"] if others else []))
 
 
-SECRET = re.compile(r"(?i)\b(passwords?|pass ?code|passport|wi-?fi|account|pin|otp|licen[cs]e)\b")
+SECRET = re.compile(r"(?i)pass ?(word|code|port|phrase)|wi[- ]?fi|(?<![^\W\d_])(account|acct|pin|otp|cvv|iban|ifsc|ssn|aadhaar|aadhar|pan card|credit card|debit card|api key|"
+                    r"secret key|licen[cs]e no|identity card|visa no)(?![^\W\d_])|(?<!\d)\d{4}[ -]\d{4}[ -]\d{4}(?!\d)|(\d[ -]?){13,}|\b[A-Z]{5}\d{4}[A-Z]\b")
 PRIVATE_TEXT = re.compile(r"(?i)@|www|http|\.(com|org|net|in|de)\b|\b(street|st|road|rd|avenue|ave|lane|ln|drive|dr|marg|nagar|colony|sector|block|flat|house no|plot|apt|"
                           r"apartment|floor|phone|tel|mob|mobile|passport|licen[cs]e|account|password|wifi|wi-fi)\b.*\d|\d.*\b(street|st|road|rd|avenue|ave|lane|ln|drive|dr|marg|"
                           r"nagar|colony|sector|block|floor)\b|\b(password|passport|wifi|wi-fi)\b")
+
+
+def unsecret(texts) -> list:
+    """The words in one picture, or none at all when any of them hints at a password, a card or a paper: the secret is often on the next line."""
+    return [] if any(SECRET.search(" ".join(str(x).split())) for x, _ in texts) else list(texts)
 
 
 def signs(texts, names=(), every: bool = False) -> list[str]:
