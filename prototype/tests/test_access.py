@@ -113,6 +113,13 @@ def test_guessing_passwords_is_slow_and_a_silent_immich_lets_nobody_in(world, do
     with pytest.raises(NoAccess, match="Too many"):
         door.sign_in(str(world.a), "right", "one more")
     assert door.sign_in(str(world.a), "right", "elsewhere")  # where they signed in before, they still can
+    for i in range(8):
+        with pytest.raises(NoAccess):
+            door.sign_in("somebody else", "wrong", f"place {i}")
+    n = len(immich.asked)
+    with pytest.raises(NoAccess, match="Too many"):
+        door.sign_in("somebody else", "wrong", "elsewhere")  # but only they: it is no place to guess at others from
+    assert len(immich.asked) == n
     monkeypatch.setattr(access, "WAIT", 0)
     assert door.sign_in(str(world.a), "right")
     immich.down = True

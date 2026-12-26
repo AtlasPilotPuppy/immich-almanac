@@ -14,7 +14,7 @@ server: it starts work, shows what it costs and how far it is. Of other people i
 - Access is looked up at each request, so taking it away, or deleting the account in Immich, ends it at once.
 - Each person looks with their own eyes: photos they cannot open in Immich do not show here either.
 - Five wrong passwords for one login from one place mean five minutes of waiting there. Fifty from everywhere together do the same for that
-  login. Places somebody signed in from before are spared that. Behind a proxy give
+  login. Whoever signed in from a place before is spared that there. Behind a proxy give
   its address with `--behind-proxy`, or everybody counts as one place. What changes anything must come from the page itself (`Origin`).
 
 ## A run

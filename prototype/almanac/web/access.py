@@ -29,7 +29,7 @@ class Access:
         self.url, self.transport, self._wrong = (immich_url or "").rstrip("/"), transport, []
         self._away: dict[str, tuple[float, str, str, str, str]] = {}  # people who are at the provider Immich uses
         self._asking, self._leaving = threading.BoundedSemaphore(ASKING), threading.BoundedSemaphore(ASKING)
-        self._known: dict[str, None] = {}  # places somebody has signed in from: strangers' guesses elsewhere do not count against them
+        self._known: dict[tuple[str, str], None] = {}  # who has signed in from where: strangers' guesses elsewhere do not count against them there
         self._left: list[tuple[float, str]] = []
         self._ways: tuple[float, dict] = (0.0, {})
 
@@ -63,7 +63,7 @@ class Access:
             now = time.monotonic()
             self._wrong = [w for w in self._wrong if now - w[0] < WAIT]
             here = [e for _, e, p in self._wrong if p == place]
-            if len(here) >= ALL_TRIES or here.count(email) >= TRIES or place not in self._known and (sum(w[1] == email for w in self._wrong) >= EVERYWHERE or len(self._wrong) >= CEILING):
+            if len(here) >= ALL_TRIES or here.count(email) >= TRIES or (email, place) not in self._known and (sum(w[1] == email for w in self._wrong) >= EVERYWHERE or len(self._wrong) >= CEILING):
                 raise NoAccess("Too many tries. Please wait five minutes.")
             self._wrong.append((now, email, place))  # counted before Immich answers, so that many at once do not slip through
         with self._turn(self._asking):
@@ -72,7 +72,7 @@ class Access:
             self._wrong = [w for w in self._wrong if w[1:] != (email, place)]
         token = self.open(user)
         with self.lock:
-            self._known = dict.fromkeys([*[p for p in self._known if p != place][-999:], place])
+            self._known = dict.fromkeys([*[k for k in self._known if k != (email, place)][-999:], (email, place)])
         return token
 
     @staticmethod
