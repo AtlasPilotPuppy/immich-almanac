@@ -29,6 +29,7 @@ class Photos:
     home: dict | None = None  # known already, when these are only some of the person's photos
     every_place: np.ndarray | None = None  # as stored in the files, received pictures too: only for deciding what to hide
     sure: np.ndarray | None = None   # from their own camera; None: all are
+    held: set = field(default_factory=set)  # photos of shots held back in any version, see almanac.similarity.raw
     _bases: tuple | None = None
     _shots: list | None = None
     _finished: dict | None = None
@@ -73,7 +74,7 @@ class Photos:
         own = self.own_place[keep]
         return Photos(rows, self.when[keep], own, fill(self.when[keep], own) if keep.any() else own, self.day[keep],
                       None if self.vecs is None else self.vecs[keep], self.left_out,
-                      None if self.guest is None else self.guest[keep], self.bases())
+                      None if self.guest is None else self.guest[keep], self.bases(), held=self.held)
 
     def counts(self, i) -> bool:
         """Whether this photo says anything about where this person was and with whom."""
@@ -286,13 +287,12 @@ def for_album(photos, lib):
     """Photos worth showing: no strays, no private ones, no RAW file beside its finished picture, one of each burst, stack or
     shared copy."""
     kept, checksums = [], {}
-    shows = lambda p, i: not (p.rows["id"][i] in p.left_out or not p.counts(i) or p.rows["spare"][i] or not p.rows["preview"][i])
+    shows = lambda p, i: not (p.rows["id"][i] in p.left_out or p.rows["id"][i] in p.held or not p.counts(i) or p.rows["spare"][i] or not p.rows["preview"][i])
     there = {lib(o).rows["id"][i] for o, i in photos if shows(lib(o), i)}
     for o, i in photos:
         p = lib(o)
         r = p.rows
-        same = p.finished().get(r["id"][i], ())
-        if not shows(p, i) or r["checksum"][i] in checksums or any(x in there or x in p.left_out for x in same):  # held back is held back in both
+        if not shows(p, i) or r["checksum"][i] in checksums or not there.isdisjoint(p.finished().get(r["id"][i], ())):
             continue
         checksums[r["checksum"][i]] = True
         twin = next((k for k in range(len(kept) - 1, max(-1, len(kept) - 6), -1) if kept[k][0] == o

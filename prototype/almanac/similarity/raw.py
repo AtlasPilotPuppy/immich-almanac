@@ -18,6 +18,16 @@ def _name(file: str) -> str:
     return file.split(".")[0].split("~")[0].casefold()
 
 
+def held(shots, private, fine) -> set:
+    """Photos to hold back because another version of the same shot is. A person's word on one version counts for all; private: {photo: why}."""
+    out = set()
+    for s in shots:
+        why = {private[i] for i in s if i in private}
+        if "kept private" in why or why and not any(i in fine for i in s):
+            out.update(s)
+    return out
+
+
 def shots(ids, files, when, liked) -> list[list]:
     """[[best finished picture, other finished ones, the RAW files]] of one person, for every shot that has both kinds."""
     finished, raws = defaultdict(list), defaultdict(list)

@@ -17,6 +17,7 @@ from psycopg.types.json import Jsonb
 from almanac import compose, detect, groups, health, household, places, profile, taxonomy
 from almanac.config import Settings, cloud_allowed
 from almanac.jobs import Queue
+from almanac.similarity import raw
 from almanac.ledger import Ledger
 from almanac.moments import chapters, describe, origin, segment, trips
 from almanac.moments.trips import Photos
@@ -114,7 +115,15 @@ class Pipeline:
             self._libraries[owner].left_out = {str(a): why for a, why in self.conn.execute(
                 "SELECT asset_id, left_out FROM almanac.moment_asset JOIN almanac.moment m ON m.id = moment_id "
                 "WHERE m.owner_id=%s AND left_out IS NOT NULL", (owner,))}
+            self._libraries[owner].held = self.held_shots(owner)
         return self._libraries[owner]
+
+    def held_shots(self, owner: UUID) -> set[str]:
+        """Both versions of every shot saved as RAW and JPEG of which one is held back. Read afresh: a person may just have said so."""
+        private = {str(a): why for a, why in self.conn.execute("SELECT asset_id, left_out FROM almanac.moment_asset JOIN almanac.moment m ON m.id = moment_id "
+                                                               "WHERE m.owner_id=%s AND left_out IN ('maybe private','kept private')", (owner,))}
+        fine = {str(a) for a, in self.conn.execute("SELECT asset_id FROM almanac.reviewed_asset WHERE owner_id=%s AND fine", (owner,))}
+        return raw.held(self.library(owner, vectors=False).shots(), private, fine)
 
     def build_moments(self, owner: UUID) -> int:
         p = self.library(owner)
@@ -134,6 +143,15 @@ class Pipeline:
             private[i], looks[i], score[i] = True, ill[ids[i]], 1.0
         said = dict(self.conn.execute("SELECT asset_id::text, fine FROM almanac.reviewed_asset WHERE owner_id=%s", (owner,)).fetchall())
         private = np.array([not said.get(i, not held) for i, held in zip(ids, private)], bool)
+        # The other version of a shot that is held back is too, unless a person has looked at a set with it and allowed that.
+        looked = {str(a) for a, in self.conn.execute("SELECT a.asset_id FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE m.owner_id=%s "
+                                                     "AND m.upload='allowed' AND m.allowed_sha = m.sheet_sha AND a.left_out IS NULL", (owner,))}
+        at = {a: i for i, a in enumerate(ids)}
+        word = {a: "kept private" if said.get(a) is False else "maybe private" for a, i in at.items() if private[i]}
+        for a in raw.held(p.shots(), word, {a for a, ok in said.items() if ok}) - looked:
+            if said.get(a) is None and not private[at[a]]:
+                other = next(i for s in p.shots() if a in s for i in (at[x] for x in s) if private[i])
+                private[at[a]], looks[at[a]], score[at[a]] = True, looks[other], score[other]
         cell = lambda spot: tuple(np.round(spot / 0.005).astype(int))
         days = defaultdict(set)
         for i in np.flatnonzero(~np.isnan(p.every_place[:, 0])):  # a home counts as one whoever's camera saw it
@@ -211,6 +229,7 @@ class Pipeline:
             # Kept here once, kept here always: in whatever moment the photo is now.
             self.conn.execute("UPDATE almanac.moment SET upload='refused', allowed_sha=NULL WHERE owner_id=%s AND id IN (SELECT moment_id "
                               "FROM almanac.moment_asset JOIN almanac.refused_asset USING (asset_id) WHERE left_out IS NULL)", (owner,))
+        p.held = self.held_shots(owner)
         return len(rows)
 
     # --- trips ----------------------------------------------------------------------------------------------
@@ -616,6 +635,9 @@ class Pipeline:
                                      (sorted(set(fine) - set(keep)), [*fine, *keep], sorted(owners))).fetchall()
             self.conn.execute("UPDATE almanac.moment SET sheet_sha=NULL, allowed_sha=NULL, upload=CASE WHEN upload='refused' THEN upload "
                               "ELSE 'waiting' END WHERE id = ANY(%s)", ([m for m, ok in done if ok],))
+            if keep:  # nor may the other version of a shot stay in a proposal
+                both = {x for o in owners for s in self.library(o, vectors=False).shots() if not set(map(str, keep)).isdisjoint(s) for x in s}
+                self.conn.execute("DELETE FROM almanac.trip_asset USING almanac.trip t WHERE t.id = trip_id AND t.status IN ('proposed','approved') AND asset_id = ANY(%s::uuid[])", (sorted(both),))
         return len(done)
 
     def knows(self, user: UUID) -> set[str]:

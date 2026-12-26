@@ -70,7 +70,7 @@ def prepare(pipe, user: UUID, each: int = EACH, bursts: int = BURSTS, seed: int 
                                                      "WHERE m.owner_id=%s AND a.left_out IS NULL", (owner,))}
         fine = {str(x) for x in pipe.db.visible_to(user, [UUID(x) for x in fine])}
         ids, faces, shutter = p.rows["id"], pipe.db.face_counts(owner), pipe.db.shutters(owner, pipe.settings.date_floor)
-        good = [i for i in range(len(p)) if ids[i] in fine and not p.finished().get(ids[i]) and p.counts(i) and p.rows["preview"][i] and p.vecs[i].any()]
+        good = [i for i in range(len(p)) if ids[i] in fine and ids[i] not in p.held and not p.finished().get(ids[i]) and p.counts(i) and p.rows["preview"][i] and p.vecs[i].any()]
         if not good:
             continue
         kind, sure = quality.kinds(p.vecs[good], pipe.tagger.text, np.array([faces.get(ids[i], 0) for i in good]),
@@ -119,6 +119,7 @@ def tasks(pipe, user: UUID) -> list[dict]:
 def open_photos(pipe, user: UUID, ids: list[UUID]) -> set[UUID]:
     """Those this person can still open in Immich and that have not been held back since."""
     held = {r[0] for r in pipe.conn.execute("SELECT asset_id FROM almanac.moment_asset WHERE left_out IS NOT NULL AND asset_id = ANY(%s)", (ids,))}
+    held |= {UUID(x) for owner in pipe.pool_members(user) for x in pipe.held_shots(owner)} if ids else set()
     return pipe.db.visible_to(user, ids) - held if ids else set()
 
 

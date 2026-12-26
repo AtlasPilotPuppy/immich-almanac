@@ -19,6 +19,37 @@ def test_one_shot_saved_twice_is_found_and_a_number_used_again_is_not():
     assert raw.shots(list("abcdefgh"), files, when, [0, 0, 0, 1, 0, 0, 0, 0])[1] == ["d", "f", "c"]
 
 
+def test_held_back_in_one_version_is_held_back_in_both():
+    shots = [["jpg", "raw"], ["b", "c"]]
+    assert raw.held(shots, {"raw": "maybe private"}, set()) == {"jpg", "raw"} == raw.held(shots, {"jpg": "maybe private"}, set())
+    assert raw.held(shots, {"raw": "maybe private"}, {"jpg"}) == set()             # a person has looked at this shot
+    assert raw.held(shots, {"raw": "kept private"}, {"jpg"}) == {"jpg", "raw"}     # and said no, which wins
+
+
+def test_neither_version_is_shown_when_only_the_raw_was_held(world):  # noqa: F811
+    dng, jpg = pair(world, 31, 90, "PXL_20230601_101112123")
+    group = world.group()
+    in_album = lambda: {a for a, in world.conn.execute("SELECT asset_id FROM almanac.trip_asset")} & {dng, jpg}
+    left = lambda a: world.conn.execute("SELECT left_out FROM almanac.moment_asset WHERE asset_id=%s", (a,)).fetchone()[0]
+    world.pipe.build(group, 0)
+    assert in_album() == {jpg}
+    world.conn.execute("INSERT INTO almanac.quality_task (id, user_id, position, photos, guess) VALUES ('t', %s, 0, %s, '{}')", (world.a, [jpg]))
+    site = Site(world.pipe, world.a)
+    assert site.picture(f"quality/{jpg}.jpg")
+    world.conn.execute("INSERT INTO almanac.held_asset VALUES (%s,%s,'Wound or medical')", (dng, world.a))
+    world.pipe._libraries.clear()
+    world.pipe.build(group, 0)
+    assert not in_album() and left(jpg) == left(dng) == "maybe private"            # nor on a contact sheet
+    assert site.picture(f"quality/{jpg}.jpg") is None and not site.quality()["tasks"]
+    world.pipe.review({world.a}, [str(jpg), str(dng)], [])                          # a person says it is fine
+    world.pipe._libraries.clear()
+    world.pipe.build(group, 0)
+    assert in_album() == {jpg} and site.picture(f"quality/{jpg}.jpg")
+    world.conn.execute("UPDATE almanac.moment_asset SET left_out='maybe private' WHERE asset_id=%s", (dng,))
+    world.pipe.review({world.a}, [], [str(dng)])                                    # and then that it is not
+    assert not in_album() and site.picture(f"quality/{jpg}.jpg") is None
+
+
 class Immich:
     """As much of Immich as stacking needs."""
 
