@@ -10,7 +10,7 @@ from uuid import UUID
 import numpy as np
 from psycopg.types.json import Jsonb
 
-from almanac import quality
+from almanac import places, profile, quality, region
 from almanac.quality import critic, facts
 from almanac.context import seconds
 from almanac.models import InvalidModelOutput, RequestRejected
@@ -21,6 +21,8 @@ POOL = 5                             # so many times more are measured, to choos
 NEAR, LIKE = 10, 0.92                # frames of one burst: within so many seconds, and this alike
 WORKERS = 4
 CAREFUL = 4
+TOLD = "+occasion"                     # ends the name of the critics who were also told when and where a photo was taken
+REASONS = {"ski resort", "cross-country ski area", "beach", "zoo", "museum", "castle", "palace", "stadium", "waterfall", "glacier", "national park area"}   # people go there for it
 
 
 def _measure(job):
@@ -126,20 +128,20 @@ def prepare(pipe, user: UUID, each: int = EACH, bursts: int = BURSTS, seed: int 
 def tasks(pipe, user: UUID) -> list[dict]:
     """What there is to judge, with what the camera wrote into the file, what was measured, and a draft to correct: of a photo by a vision
     model, where one was asked, and of a burst the frame that is measurably sharper."""
-    rows = pipe.conn.execute("SELECT id, photos, guess->>'kind', answer, draft, guess->'best', allowed_by IS NOT NULL FROM almanac.quality_task WHERE user_id=%s ORDER BY position, id", (user,)).fetchall()
+    rows = pipe.conn.execute("SELECT id, photos, guess->>'kind', answer, draft, guess->'best', allowed_by IS NOT NULL, " + OPEN + " FROM almanac.quality_task WHERE user_id=%s ORDER BY position, id", (user,)).fetchall()
     seen = open_photos(pipe, user, [a for r in rows for a in r[1]])
     rows = [r for r in rows if set(r[1]) <= seen]
     one = [r[1][0] for r in rows if len(r[1]) == 1]
-    files = pipe.db.details(one) if one else {}
+    files, told = pipe.db.details(one) if one else {}, _about(pipe, one)
     known = {a: s for a, s in pipe.conn.execute("SELECT asset_id, said FROM almanac.quality WHERE measured=%s AND asset_id = ANY(%s)", (quality.VERSION, one))}
     others = defaultdict(list)
     for _, photos, kind, *_ in rows:
         if photos[0] in known and kind in quality.KINDS and (f := quality.focus(kind, known[photos[0]])) is not None:
             others[kind].append(f)
     others, craft = {k: sorted(v) for k, v in others.items()}, technical(pipe, known, {str(r[1][0]): r[2] for r in rows})
-    return [{"id": i, "photos": [str(a) for a in photos], "kind": kind, "answer": answer, "allowed": allowed, "draft": draft or ({"best": [best]} if type(best) is int else None), "file": facts.of_file(files[photos[0]]) if photos[0] in files else [],
+    return [{"id": i, "photos": [str(a) for a in photos], "kind": kind, "answer": answer, "allowed": allowed, "open": undrafted, "draft": draft or ({"best": [best]} if type(best) is int else None), "file": (occasion(told[photos[0]][1]) if photos[0] in told else []) + (facts.of_file(files[photos[0]]) if photos[0] in files else []),
              "measured": facts.of_pixels(kind, known[photos[0]], others.get(kind)) if photos[0] in known and kind in quality.KINDS else {},
-             "technical": craft.get(str(photos[0]))} for i, photos, kind, answer, draft, best, allowed in rows]
+             "technical": craft.get(str(photos[0]))} for i, photos, kind, answer, draft, best, allowed, undrafted in rows]
 
 
 def open_photos(pipe, user: UUID, ids: list[UUID]) -> set[UUID]:
@@ -161,11 +163,35 @@ def shift(conn, user: UUID) -> dict[str, float]:
     return {k: round(sum(v) / (len(v) + CAREFUL), 2) for k, v in off.items()}
 
 
+def _about(pipe, ids: list) -> dict[UUID, tuple[UUID, dict]]:
+    """{photo: (owner, what is known of the occasion it belongs to)}"""
+    return {a: (o, c) for a, o, c in pipe.conn.execute("SELECT a.asset_id, m.owner_id, m.context FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.asset_id = ANY(%s)", (ids,))}
+
+
+def about(context: dict, level: str) -> str:
+    """The occasion in words for a critic, as far as its owner lets models know the place."""
+    if "taken" not in context:
+        return ""
+    towns = context["towns"] if level in ("name", "coordinates") else sorted({t.split(", ")[-1] for t in context["towns"]})
+    return ("One photo of an occasion. " + context["taken"] + ("" if level == "off" or not towns else "\nPlace: " + "; ".join(towns))
+            + "\nLocal image tagger, match strength: " + context["tags"] + places.text(context, level) + (region.day_text(context) if level != "off" else ""))
+
+
+def occasion(context: dict) -> list[str]:
+    """The same for the person, in short."""
+    out = [f"{d['name']}, and the photos look like it" if d["likely"] else f"The day was {d['name']}" for d in context.get("days", [])[:1]]
+    near = [f"{p['name']} ({p['kind']})" for p in sorted(context.get("places", []), key=lambda p: p["kind"] not in REASONS)[:2] if p["name"]]
+    where = [*context.get("towns", [])[:1], *near]
+    return out + (["At or near " + ", ".join(where)] if where else [])
+
+
 def critics(settings) -> list[str]:
     """The providers that get the photos to draft."""
     return sorted({settings.models[m].provider for m in settings.critics})
 
 
+# Not drafted yet, or drafted by critics who did not know the occasion, and not answered since.
+OPEN = f"(draft IS NULL OR answer IS NULL AND drafted_by NOT LIKE '%%{TOLD}')"
 # Whether one photo may go to one provider now: allowed by the person it is laid out for, to this provider, not held back, and in
 # nothing somebody refused to send. The last list: every version of the same shot, RAW and JPEG.
 MAY = """SELECT 1 FROM almanac.quality_task t WHERE t.id=%s AND t.allowed_by = t.user_id AND %s = ANY(t.allowed_to)
@@ -179,7 +205,7 @@ def allow(pipe, user: UUID, tasks: list[str], told: list[str]) -> int:
     to = critics(pipe.settings)
     if not to or not set(to) <= set(told):
         raise ValueError("who gets the pictures has changed: please load the page again")
-    rows = pipe.conn.execute("SELECT id, photos[1] FROM almanac.quality_task WHERE user_id=%s AND id = ANY(%s) AND cardinality(photos)=1 AND draft IS NULL", (user, tasks)).fetchall()
+    rows = pipe.conn.execute("SELECT id, photos[1] FROM almanac.quality_task WHERE user_id=%s AND id = ANY(%s) AND cardinality(photos)=1 AND " + OPEN, (user, tasks)).fetchall()
     seen = open_photos(pipe, user, [a for _, a in rows])
     return pipe.conn.execute("UPDATE almanac.quality_task SET allowed_by=%s, allowed_to=%s, allowed_at=now() WHERE id = ANY(%s)", (user, to, [i for i, a in rows if a in seen])).rowcount
 
@@ -188,7 +214,7 @@ def draft(pipe, user: UUID, gateway, limit: int = 1000, workers: int = 6) -> dic
     """Have the critics draft the photos laid out for this person. Paid, and it sends a small copy of each photo: only those they allowed (`allow`),
     looked up again just before each is sent. The gateway refuses those of owners without consent. gateway: makes one for a thread, with
     a database connection of its own."""
-    rows = pipe.conn.execute("SELECT id, photos[1], guess->>'kind' FROM almanac.quality_task WHERE user_id=%s AND cardinality(photos)=1 AND draft IS NULL AND allowed_by=user_id ORDER BY position LIMIT %s", (user, limit)).fetchall()
+    rows = pipe.conn.execute("SELECT id, photos[1], guess->>'kind' FROM almanac.quality_task WHERE user_id=%s AND cardinality(photos)=1 AND " + OPEN + " AND allowed_by=user_id ORDER BY position LIMIT %s", (user, limit)).fetchall()
     ids, models = [r[1] for r in rows], pipe.settings.critics
     if not ids or not models:
         return {}
@@ -197,6 +223,8 @@ def draft(pipe, user: UUID, gateway, limit: int = 1000, workers: int = 6) -> dic
     craft = technical(pipe, said, {str(a): k for _, a, k in rows})
     paths = {a: p and map_path(p, pipe.settings.path_map) for a, p in zip(ids, pipe.db.previews(ids))}
     ready = [(task, a, kind, sorted(pipe.db.owners_of([a]))) for task, a, kind in rows if a in may and str(a) in said and paths[a]]
+    known = _about(pipe, ids)
+    levels = {o: profile.load(pipe.conn, o).places or pipe.settings.places_level for o, _ in known.values()}
     same = {i: s for o in {o for *_, owners in ready for o in owners} for s in pipe.library(o).shots() for i in s}
     own = threading.local()
 
@@ -206,7 +234,7 @@ def draft(pipe, user: UUID, gateway, limit: int = 1000, workers: int = 6) -> dic
             own.gateway = gateway()
         out = []
         try:
-            req = critic.request(critic.picture(paths[a]), facts.of_pixels(kind, said[str(a)]), craft.get(str(a)))
+            req = critic.request(critic.picture(paths[a]), facts.of_pixels(kind, said[str(a)]), craft.get(str(a)), about(known[a][1], levels[known[a][0]]) if a in known else "")
         except OSError:
             return None
         for m in models:
@@ -222,7 +250,7 @@ def draft(pipe, user: UUID, gateway, limit: int = 1000, workers: int = 6) -> dic
         for (task, *_), said_ in zip(ready, pool.map(one, ready)):
             done["drafted" if said_ else "not sent" if said_ is False else "failed"] += 1
             if said_:
-                pipe.conn.execute("UPDATE almanac.quality_task SET draft=%s, drafted_by=%s WHERE id=%s AND user_id=%s", (Jsonb(said_), "+".join(models), task, user))
+                pipe.conn.execute("UPDATE almanac.quality_task SET draft=%s, drafted_by=%s WHERE id=%s AND user_id=%s", (Jsonb(said_), "+".join(models) + TOLD, task, user))
     return dict(done)
 
 

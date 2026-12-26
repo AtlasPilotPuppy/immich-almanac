@@ -9,7 +9,7 @@ What the code does today, in order. "Leaves" says what leaves the server. Rules 
 | 3 | Hold back | CLIP vector against private, paper and screen descriptions; amount of text; a person's word | why each photo is left out; a RAW and its JPEG are decided together | nothing |
 | 4 | Stack | the same view from one camera within five minutes, at least 95% alike; RAW with its JPEG | one frame stands for each picture: the marked one, else the clearly sharper one where this kind of photo has to be sharp, else the first (`moment_asset.behind`) | nothing |
 | 5 | Moments | pauses of 30 minutes, or 10 with a change of scene | `moment`, `moment_asset` | nothing |
-| 6 | Regional knowledge | the country of a moment | its festivals that day, well-known dishes if something looks like a meal, customs | nothing |
+| 6 | Regional knowledge | the country of a moment | the kept day it was, eves included, and whether the photos look like it; well-known dishes if something looks like a meal, customs | nothing |
 | 7 | Trips | nights away from home, joined for people who were really together; chapters and big days | `trip`, `trip_asset` | nothing |
 | 8 | Knowledge graph | for whoever ticked it on the setup page: towns, named people, festivals, agreed labels | `node`, `edge`; only new and changed occasions are written | nothing |
 | 9 | Contact sheets | up to 12 tiles of 250 px, one frame of each picture, for each moment of four different pictures or more | one JPEG and its hash | nothing |
@@ -37,6 +37,8 @@ holidays, birthdays. Hints may never be repeated as facts.
 | ERA5 grid files | temperature, wind, snow and cloud of the wider area; hail reports in the US |
 | Our own two layers of activities, with what each person adds | the options a model may answer with |
 | python-holidays | festivals by country, also those that move, up to two days before and after |
+| `contracts/knowledge/days.toml` | days that are no public holiday (New Year's Eve, Halloween) and how a kept day looks |
+| OpenSkiMap | open ski areas of the world |
 | Wikidata | the best-known dishes of each country, with what they are |
 | `contracts/knowledge/customs.toml` | customs a camera may see, with what they are |
 | Relationships and household dates | who lives together, so who counts as company; never sent |
@@ -44,6 +46,10 @@ holidays, birthdays. Hints may never be repeated as facts.
 Coordinates are looked up locally. Weather files, dishes and festivals are kept for the whole world, so nobody learns which place was
 asked about. Regional words are options, not findings: the model is told that most photos show none of them. On 25 food and ceremony
 sets they made vague words more exact, and no model named a dish that was not there. Tested reasons: [knowledge graphs](research/knowledge-graphs.md).
+
+**Was it an event?** The date alone is no evidence: most people do nothing special on most holidays. The local tagger alone is a weak hint. Together they are a good one: a set is
+"likely" New Year's Eve when it was taken on that day (or before four the next morning) and the tagger, which knows no dates, sees it too. Labellers, critics and caption cards are told,
+and labellers are asked to choose a celebration only if the photos show it.
 
 **A person's own graph** (`almanac/graph.py`) links each occasion to towns, people, dishes, customs, festivals and activities. It is built
 only if they ask for it, kept, and brought up to date with every run by comparing a stamp of each occasion's facts. Homes, held-back photos and

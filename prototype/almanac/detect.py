@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 
-from almanac import places, taxonomy
+from almanac import places, region, taxonomy
 from almanac.config import Settings
 from almanac.models import Gateway, InvalidModelOutput, Request, RequestRejected
 
@@ -18,7 +18,8 @@ def request(context: dict, sheet: bytes, own: dict, level: str, tiles: int | Non
     where = context["towns"] if level in ("name", "coordinates") else sorted({x.split(", ")[-1] for x in context["towns"]})
     lines = ["A contact sheet of photos taken on one occasion.\n" + context["taken"]
              + ("" if level == "off" else "\nPlace: " + ("; ".join(where) or "unknown"))
-             + "\nLocal image tagger, match strength: " + context["tags"] + places.text(context, level)]
+             + "\nLocal image tagger, match strength: " + context["tags"] + places.text(context, level) + (region.day_text(context) if level != "off" else "")
+             + ("\nChoose a celebration or holiday only if the photos show it; a day in the calendar alone is no reason." if context.get("days") and level != "off" else "")]
     options = {f"{g}/{k}": f"{v['name']}: {d}" for g, v in taxonomy.activities(own).items() for k, d in v["activities"].items()}
     props: dict = {}
 

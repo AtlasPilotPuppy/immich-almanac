@@ -1,11 +1,12 @@
 """What is known about countries, and a person's own graph."""
+import json
 from datetime import date, timedelta
 
 import numpy as np
 import pytest
 from test_pipeline import FAR, HOME, START, work, world  # noqa: F401
 
-from almanac import detect, graph, profile, region
+from almanac import detect, graph, places, profile, region
 from almanac.web import Site
 
 R = region.Region({"india": "IN", "united states": "US"}, {"IN": [["dosa", "thin pancakes originating from South India"], ["lassi", "a yogurt drink"]]})
@@ -171,3 +172,29 @@ def test_a_text_that_tells_of_an_earlier_visit_ends_with_the_go_ahead_for_it(wor
     assert alone and all(set(o) == {world.a, world.b} for o in alone)
     pipe.look({world.a}, {}, [min(old)])
     assert not any(captions.standing(conn, [r[1] for r in rows]))
+
+
+def test_a_kept_day_is_likely_only_when_the_photos_look_like_it():
+    names = {"holiday/new_year": "New Year's Eve", "holiday/fireworks": "Fourth of July or fireworks", "holiday/diwali": "Diwali"}
+    kept = lambda *a: R.kept(*a, names)
+    eve = kept("United States", date(2023, 12, 31), 21, "New Year's Eve 0.27, snowshoeing 0.16")
+    assert eve == [{"name": "New Year's Eve", "looks": eve[0]["looks"], "likely": True}] and "torchlight" in eve[0]["looks"]
+    assert not kept("United States", date(2023, 12, 31), 11, "skiing 0.30, New Year's Eve 0.04")[0]["likely"]
+    assert kept("United States", date(2023, 12, 30), 21, "New Year's Eve 0.27") == []  # the look without the day
+    assert [d["name"] for d in kept("United States", date(2024, 1, 1), 1, "New Year's Eve 0.27")] == ["New Year's Eve", "New Year's Day"]  # after midnight
+    assert kept("India", date(2026, 11, 8), 20, "Diwali 0.50")[0]["likely"] and kept(None, date(2023, 12, 31), 21, "") == []
+    assert "Halloween" not in R.festivals("India", date(2023, 10, 31)) and "Halloween" in R.festivals("United States", date(2023, 10, 31))
+    assert "New Year's Eve" in R.festivals("India", date(2025, 12, 31))[0]
+    text = region.day_text({"days": eve})
+    assert "this day was New Year's Eve" in text and region.day_text({}) == ""
+
+
+def test_open_ski_areas_are_places(tmp_path):
+    area = lambda name, status="operating", activities=("downhill",), shape=None: {"properties": {"name": name, "status": status, "activities": list(activities)},
+                                                                                "geometry": shape or {"type": "Point", "coordinates": [10.0, 50.0]}}
+    big = {"type": "Polygon", "coordinates": [[[10.0, 50.0], [10.02, 50.0], [10.02, 50.02], [10.0, 50.02]]]}
+    (tmp_path / "s.json").write_text(json.dumps({"features": [area("Small Hill"), area("Closed", "abandoned"), area(None), area("Tracks", activities=["nordic"]), area("Big", shape=big), area("Summer", activities=[])]}))
+    found = {p[2]: p for p in places.ski_areas(tmp_path / "s.json")}
+    assert set(found) == {"Small Hill", "Tracks", "Big"} and found["Tracks"][3] == "cross-country ski area"
+    assert found["Small Hill"][4] == 1.0 < found["Big"][4] < 5 and found["Big"][:2] == pytest.approx((50.01, 10.01))
+    assert places.ski_areas(tmp_path / "none.json") == []

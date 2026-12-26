@@ -337,7 +337,9 @@ class Composer:
             matched += [f"what {name} is, in general: {what}" for _, name, what in self.pipe.region.named(country, said)]
             hints += [f"in the calendar of {country}: {t}; whether it was celebrated is not known" for t in self.pipe.region.festivals(country, first.date())]
         hints += [f"it is the birthday of {who[n]}" for n, month, day in sorted(birthdays) if n in seen and (month, day) == (first.month, first.day)]
-        if (first.month, first.day) in HOLIDAYS:
+        if level != "off":
+            matched += [f"the day is {n}, and the local tagger, which knows no dates, sees it in the photos" for n in dict.fromkeys(d["name"] for x in o for d in x["context"].get("days", []) if d["likely"])]
+        if not country and (first.month, first.day) in HOLIDAYS:
             hints.append(HOLIDAYS[first.month, first.day])
         town = towns[0].split(",")[0] if towns else ""
         return {"measured": measured, "confirmed": list(dict.fromkeys(confirmed)), "matched": list(dict.fromkeys(matched)), "hints": list(dict.fromkeys(hints)),
@@ -486,7 +488,7 @@ class Composer:
         return out
 
 
-HOLIDAYS = {(12, 24): "Christmas Eve", (12, 25): "Christmas Day", (12, 31): "New Year's Eve", (1, 1): "New Year's Day", (10, 31): "Halloween", (7, 4): "4 July"}
+HOLIDAYS = {(12, 24): "Christmas Eve", (12, 25): "Christmas Day", (12, 31): "New Year's Eve", (1, 1): "New Year's Day"}  # for photos of which the country is not known
 
 
 def _towns(ctx, level) -> list[str]:

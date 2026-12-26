@@ -40,7 +40,8 @@ Ten photos of each kind, spread evenly from blurred to sharp, and thirty bursts.
 dimensions, faults and strengths. The person corrects what they see differently, or agrees with one key. In a burst the sharper frame is chosen beforehand.
 
 - `python -m almanac quality --user NAME` lays the photos out, free and local. With `--draft` it sends them: a 768 px copy with nothing of the camera's in it, the measurements in words, and the
-  scale. No name, place, date or file name. Only photos the person allowed on the page, for the providers the page named (`quality_task.allowed_*`; the go-ahead for contact
+  scale, and the occasion: month, weekday and hour, the holiday if it was one, and the place as far as its owner lets models know. No names of people and no file name.
+  The occasion may help with moment, story and subject, never with the craft. Only photos the person allowed on the page, for the providers the page named (`quality_task.allowed_*`; the go-ahead for contact
   sheets is another one). Never a photo held back or in a set somebody refused, nor one whose owner did not consent. All of it is looked up again just before each photo is sent.
 - The two are averaged. Marks count when both name them. If they see different kinds, the server's own guess stays.
 - **What a correction does:** the average difference between a person and the drafts is added to every later draft, for the score and for each dimension by itself. After four corrections half of it counts, after

@@ -253,7 +253,10 @@ class Pipeline:
                     "spot": None if spot is None or hidden else [round(float(x), 2) for x in spot]}
                 lands = Counter(r["country"][i] for i in good if r["country"][i])
                 if lands and self.region:
-                    context["region"] = self.region.words(lands.most_common(1)[0][0], self.tagger.meal(p.vecs[good]))
+                    land = lands.most_common(1)[0][0]
+                    context["region"] = self.region.words(land, self.tagger.meal(p.vecs[good]))
+                    if days := self.region.kept(land, start.date(), start.hour, context["tags"], names):
+                        context["days"] = days
             stamp = lambda t: datetime.fromtimestamp(t, timezone.utc)
             rows.append((mid, owner, stamp(t0), stamp(t1), Jsonb(context)))
             assets += [(mid, ids[i], n, left.get(ids[i]), *((None, float(sure[i])) if i in never or i in paper else (looks[i], float(score[i])) if private[i] else (None, None))) for n, i in enumerate(sorted([*photos, *odd]))]

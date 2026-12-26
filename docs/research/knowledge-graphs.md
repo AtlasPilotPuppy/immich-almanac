@@ -64,6 +64,7 @@ The samples are small; treat the numbers as direction, not accuracy.
 | Source | Licence | Note |
 |---|---|---|
 | OurAirports | public domain | includes small, closed and seaplane fields |
+| [OpenSkiMap](https://openskimap.org) | ODbL, from OpenStreetMap; part from skimap.org | 5,900 named ski areas in operation; downloaded by each installation, not in this repository |
 | Wikidata | CC0 | |
 | GeoNames | CC BY 4.0 | credit required |
 | Overture places | mainly CDLA Permissive 2.0 | other Overture themes built on OpenStreetMap are ODbL |

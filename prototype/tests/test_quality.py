@@ -138,7 +138,7 @@ def test_a_person_judges_photos_that_stay_theirs_to_see(world):  # noqa: F811
     site, other = Site(world.pipe, world.a), Site(world.pipe, world.stranger)
     said = site.quality()
     assert n == len(said["tasks"]) > 0 and not other.quality()["tasks"]
-    assert all(set(t) == {"id", "photos", "kind", "answer", "allowed", "draft", "file", "measured", "technical"} for t in said["tasks"])  # not how the server ranked them
+    assert all(set(t) == {"id", "photos", "kind", "answer", "allowed", "open", "draft", "file", "measured", "technical"} for t in said["tasks"])  # not how the server ranked them
     task = said["tasks"][0]
     photo = task["photos"][0]
     assert site.picture(f"quality/{photo}.jpg") and not other.picture(f"quality/{photo}.jpg")
@@ -214,6 +214,25 @@ def test_critics_draft_and_a_person_corrects(world):  # noqa: F811
     assert shift["score"] == 0.3 and shift["light"] == -0.7  # one correction moves the drafts a little
     ask.draft(world.pipe, world.a, Two, workers=1)
     assert len(sent) == n  # nothing is paid for twice
+    # A draft made without knowing the occasion may be made again, after a new go-ahead, unless the person has answered.
+    world.conn.execute("UPDATE almanac.quality_task SET drafted_by='one+two', allowed_by=NULL WHERE draft IS NOT NULL")
+    again = [t["id"] for t in site.quality()["tasks"] if t["open"] and t["draft"]]
+    assert first["id"] not in again and again
+    assert "drafted" not in ask.draft(world.pipe, world.a, Two, workers=1) and len(sent) == n
+    assert site.post("drafts", {"tasks": [*again, first["id"]], "to": ["x"]}) == {"allowed": len(again)}
+
+
+def test_critics_are_told_the_occasion_as_far_as_the_owner_allows():
+    c = {"taken": "Taken: Sunday, December, from 21:00, over 9 minutes; 8 photos.", "towns": ["Hilltown, United States"], "tags": "New Year's Eve 0.27", "spot": [1.23, 4.56],
+         "places": [{"name": "Hill Field", "kind": "small airfield", "km": 1.0}, {"name": "Hill Resort", "kind": "ski resort", "km": 1.4}],
+         "days": [{"name": "New Year's Eve", "looks": "fireworks", "likely": True}]}
+    full, kind, off = (ask.about(c, x) for x in ("coordinates", "kind", "off"))
+    assert "New Year's Eve." in full and "Hill Resort" in full and "Hilltown" in full and "1.23" in full
+    assert "ski resort" in kind and not any(x in kind for x in ("Hill", "1.23"))
+    assert not any(x in off for x in ("ski", "Hill", "United", "calendar", "1.23")) and "December" in off
+    assert ask.occasion(c) == ["New Year's Eve, and the photos look like it", "At or near Hilltown, United States, Hill Resort (ski resort), Hill Field (small airfield)"]
+    assert "Hill Resort" in critic.request(b"x", {}, None, full).prompt and "ABOUT THE PHOTO" not in critic.request(b"x", {}, None).prompt
+    assert ask.about({"photos": 2}, "coordinates") == "" and ask.occasion({"photos": 2}) == []
 
 
 def test_critics_who_disagree_leave_the_kind_to_the_server():

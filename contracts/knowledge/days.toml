@@ -1,0 +1,85 @@
+# Days people keep. Public holidays come from python-holidays; here are the ones that are no holiday, such as the eves, and how a kept day looks.
+# on: "month-day" for days that are missing there. where: country codes; without it, everywhere. says: words in the name of the holiday.
+# tag: the activity that goes with it. looks: what is often seen. The date alone never means that it was celebrated.
+
+[new_years_eve]
+name = "New Year's Eve"
+on = "12-31"
+says = ["new year's eve"]
+tag = "holiday/new_year"
+looks = "a countdown, fireworks, parties, and at ski resorts a torchlight or flare parade down the slope"
+[new_year]
+says = ["new year's day"]
+tag = "holiday/new_year"
+looks = "fireworks and parties after midnight, a slow day after that"
+[christmas_eve]
+name = "Christmas Eve"
+on = "12-24"
+says = ["christmas eve"]
+tag = "holiday/christmas"
+looks = "a decorated tree, presents, a family dinner, church"
+[christmas]
+says = ["christmas day", "christmas"]
+tag = "holiday/christmas"
+looks = "a decorated tree, presents, a family meal"
+[halloween]
+name = "Halloween"
+on = "10-31"
+where = ["US", "CA", "GB", "IE", "AU", "NZ"]
+says = ["halloween"]
+tag = "holiday/halloween"
+looks = "costumes, carved pumpkins, trick or treating"
+[valentine]
+name = "Valentine's Day"
+on = "02-14"
+says = ["valentine's day"]
+looks = "a dinner for two, flowers"
+[st_patrick]
+name = "Saint Patrick's Day"
+on = "03-17"
+where = ["US", "CA", "GB", "IE", "AU"]
+says = ["saint patrick's day", "st. patrick's day"]
+tag = "show/parade"
+looks = "green clothes, parades, pubs"
+[bonfire_night]
+name = "Guy Fawkes Night"
+on = "11-05"
+where = ["GB"]
+says = ["guy fawkes night"]
+tag = "holiday/fireworks"
+looks = "bonfires and fireworks"
+[lohri]
+name = "Lohri"
+on = "01-13"
+where = ["IN"]
+says = ["lohri"]
+looks = "a bonfire in the evening, with songs, peanuts and sweets"
+[independence]
+where = ["US"]
+says = ["independence day"]
+tag = "holiday/fireworks"
+looks = "fireworks, parades, barbecues"
+[thanksgiving]
+says = ["thanksgiving"]
+tag = "holiday/thanksgiving"
+looks = "a big family dinner, turkey"
+[easter]
+says = ["easter"]
+tag = "holiday/easter"
+looks = "coloured eggs, church, a family meal"
+[diwali]
+says = ["diwali", "deepavali"]
+tag = "holiday/diwali"
+looks = "oil lamps, lights, patterns of coloured powder, sweets, fireworks"
+[holi]
+says = ["holi"]
+tag = "holiday/holi"
+looks = "coloured powder on faces and clothes"
+[raksha_bandhan]
+says = ["raksha bandhan", "rakhi"]
+tag = "holiday/raksha_bandhan"
+looks = "a thread tied round a brother's wrist, sweets"
+[eid]
+says = ["eid"]
+tag = "holiday/eid"
+looks = "prayers, new clothes, a feast"

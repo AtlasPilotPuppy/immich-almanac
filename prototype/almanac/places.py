@@ -25,6 +25,7 @@ NE = ("https://raw.githubusercontent.com/nvkelso/natural-earth-vector/"
 SOURCES = {
     "airports.csv": "https://davidmegginson.github.io/ourairports-data/airports.csv",
     "geonames.zip": "https://download.geonames.org/export/dump/allCountries.zip",
+    "ski_areas.json": "https://tiles.openskimap.org/geojson/ski_areas.geojson",
     "sights.csv": "https://huggingface.co/datasets/Flightmussy/detourmap-places/resolve/"
                   "ea765f2a0d1e29b79e2b59b6e550f2ac2e351952/places.csv",
     **{f"{n}.geojson": NE.format(n) for n in ("parks_and_protected_lands_area", "lakes", "lakes_north_america",
@@ -39,6 +40,8 @@ GEONAMES = {"H.FLLS": ("waterfall", 1), "H.GYSR": ("geyser", 1), "H.SPNT": ("hot
             "S.MNMT": ("monument", 0.3), "S.HSTS": ("historic site", 0.3), "S.TMPL": ("temple", 0.2),
             "S.AMTH": ("amphitheatre", 0.3), "S.STDM": ("stadium", 0.4), "S.CMP": ("campground", 0.7),
             "S.RSRT": ("resort", 1), "S.OBPT": ("viewpoint", 0.7), "T.CNYN": ("canyon", 2)}
+SKI = {"downhill": "ski resort", "nordic": "cross-country ski area"}
+SKI_REACH = (1.0, 5.0)     # km from its middle: at least, and at most for a large one
 OUTLINES = {"National Park Service": ("national park area", 0), "Lake": ("lake", 1), "Reservoir": ("reservoir", 1),
             "Alkaline Lake": ("lake", 1), "Glaciated areas": ("glacier", 2), "Range/mtn": ("mountain range", 0),
             "Desert": ("desert", 0), "Island": ("island", 0)}
@@ -161,6 +164,23 @@ def clean(name):
     return " ".join("".join(c for c in str(name or "") if c.isprintable()).split())[:60]
 
 
+def ski_areas(path):
+    """Open ski areas (OpenSkiMap, from OpenStreetMap, ODbL): a point in the middle, and how far around it the area goes."""
+    out = []
+    for f in json.loads(path.read_text())["features"] if path.is_file() else ():
+        p, g = f["properties"], f["geometry"]
+        kind = next((v for k, v in SKI.items() if k in (p.get("activities") or [])), None)
+        if not kind or not clean(p.get("name")) or p.get("status") not in ("operating", None):
+            continue
+        rings = {"Point": lambda c: [c], "Polygon": lambda c: c[0], "MultiPolygon": lambda c: [x for part in c for x in part[0]]}.get(g["type"], lambda c: [])(g["coordinates"])
+        if not rings:
+            continue
+        at = np.array([x[:2] for x in rings], float)
+        lon, lat = (at.min(0) + at.max(0)) / 2
+        out.append((float(lat), float(lon), clean(p["name"]), kind, float(np.clip(km(lat, lon, at[:, 1], at[:, 0]).max() + 0.5, *SKI_REACH)), "OpenSkiMap"))
+    return out
+
+
 def load(folder):
     points, outlines = [], []
     for r in csv.DictReader((folder / "airports.csv").open()):
@@ -168,6 +188,7 @@ def load(folder):
             points.append((float(r["latitude_deg"]), float(r["longitude_deg"]), clean(r["name"]), *AIRPORTS[r["type"]], "OurAirports"))
     for r in csv.DictReader((folder / "sights.csv").open()):
         points.append((float(r["latitude"]), float(r["longitude"]), clean(r["name"]), clean(r["kind"]).lower(), 1.5, "Wikidata"))
+    points += ski_areas(folder / "ski_areas.json")
     for line in (folder / "geonames.tsv").open():
         name, lat, lon, code = line.rstrip("\n").split("\t")
         points.append((float(lat), float(lon), clean(name), *GEONAMES[code], "GeoNames"))

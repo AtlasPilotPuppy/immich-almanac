@@ -12,7 +12,7 @@ SIDE = 768       # pixels on the long side of what is sent
 RULES = """You judge photographs the way a jury of experienced photographers does. Judge this one photo against all photographs ever taken, not against snapshots only.
 Be strict. Most family photos are a 4, 5 or 6 overall. 7 is rare, 8 is one in a hundred, 9 and 10 you will hardly ever give. One serious flaw holds a photo at 4 or 5.
 Use the whole scale for each dimension, and judge each by itself: a sharp photo can have dull light, a badly lit one a wonderful moment.
-Do not praise. What the people mean to the family you cannot know; judge what the picture shows.
+Do not praise. What the people mean to the family you cannot know; judge what the picture shows. A rare event well caught is worth more than an ordinary evening.
 You see a small copy. Trust the MEASURED lines about sharpness, grain and exposure more than your eyes."""
 
 
@@ -26,11 +26,13 @@ def picture(path) -> bytes:
     return out.getvalue()
 
 
-def request(image: bytes, measured: dict[str, list[str]], technical: float | None) -> Request:
+def request(image: bytes, measured: dict[str, list[str]], technical: float | None, about: str = "") -> Request:
+    """about: when and where it was taken, as far as its owner lets models know."""
     known = [f"{quality.DIMENSIONS[d]['name']}: {'. '.join(v)}" for d, v in measured.items()]
     if technical is not None:
         known.append(f"Craft alone, learned from what people think of sharpness, grain and exposure: {technical} of 10")
     lines = [RULES, "\nThe scale:", *(f"{n} = {x}" for n, x in quality.SCALE.items()),
+             *(["\nABOUT THE PHOTO. It may tell what is going on: let it help with moment, story and subject, and never with the craft. A hint, not a fact, unless you see it:\n" + about] if about else []),
              "\nkind: what kind of photo it is. Options: " + "; ".join(f"{k} = {v['name']} (good means: {v['good']})" for k, v in quality.KINDS.items()),
              "\nThe dimensions. For each a score, and the marks that plainly apply, mostly none or one:"]
     props = {"why": {"type": "string"}, "kind": {"type": "string", "enum": list(quality.KINDS)}}

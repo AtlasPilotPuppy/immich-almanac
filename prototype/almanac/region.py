@@ -13,6 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 
 CUSTOMS = tomllib.loads((Path(__file__).resolve().parents[2] / "contracts/knowledge/customs.toml").read_text())
+DAYS = tomllib.loads((Path(__file__).resolve().parents[2] / "contracts/knowledge/days.toml").read_text())
 COUNTRIES = "https://download.geonames.org/export/dump/countryInfo.txt"
 WIKIDATA = "https://query.wikidata.org/sparql"
 DISHES = """SELECT ?label ?code ?links ?is WHERE {
@@ -21,6 +22,7 @@ DISHES = """SELECT ?label ?code ?links ?is WHERE {
   ?item rdfs:label ?label . FILTER(LANG(?label)="en") OPTIONAL { ?item schema:description ?is . FILTER(LANG(?is)="en") } }"""
 SPELLED = {"united states of america": "US", "czech republic": "CZ", "türkiye": "TR", "holland": "NL", "burma": "MM", "swaziland": "SZ"}
 MOST, SAID = 60, 25   # dishes kept of a country, and told to a model
+LIKELY = 0.1          # the local tagger's strength for a kept day. Alone it means little, on the very day hardly anything else has it
 NEAR = 2              # days: a festival is worth a mention so long before and after it
 
 
@@ -53,12 +55,38 @@ class Region:
         code = self.code(country)
         if not code:
             return []
-        known, out = _calendar(code, day.year) | _calendar(code, (day + timedelta(NEAR)).year) | _calendar(code, (day - timedelta(NEAR)).year), []
+        out = []
         for n in sorted(range(-NEAR, NEAR + 1), key=abs):
-            for name in known.get(day + timedelta(n), []):
+            for name in _on(code, day + timedelta(n)):
                 ago = f"{abs(n)} day{'s' if abs(n) > 1 else ''}"
                 out.append(name if n == 0 else f"{name} was {ago} before" if n < 0 else f"{name} is {ago} later")
         return out[:4]
+
+
+    def kept(self, country: str | None, day: date, hour: int, tags: str, names: dict[str, str]) -> list[dict]:
+        """What this very day is, and whether these photos look like it. [{name, looks, likely}]. tags: the local tagger's line; names: {activity: how it is
+        called there}. After midnight the evening before still counts."""
+        code, out = self.code(country), []
+        if not code:
+            return out
+        said = {m[1]: float(m[2]) for m in re.finditer(r"(?:^|, )(.+?) (\d\.\d+)(?=, |$)", tags or "")}
+        for name in dict.fromkeys([*(_on(code, day - timedelta(1)) if hour < 4 else ()), *_on(code, day)]):
+            known = next((v for v in DAYS.values() if code in v.get("where", [code]) and any(re.search(rf"\b{re.escape(w)}\b", name.casefold()) for w in v["says"])), {})
+            out.append({"name": name, "looks": known.get("looks"), "likely": said.get(names.get(known.get("tag"), ""), 0) >= LIKELY})
+        return sorted(out, key=lambda x: (not x["likely"], not x["looks"]))[:2]
+
+
+def _on(code: str, day: date) -> list[str]:
+    """The kept days that fall on this date, eves included."""
+    said = _calendar(code, day.year).get(day, [])
+    more = [v["name"] for v in DAYS.values() if v.get("on") == f"{day:%m-%d}" and code in v.get("where", [code]) and not any(w in s.casefold() for w in v["says"] for s in said)]
+    return [*more, *said]
+
+
+def day_text(context: dict) -> str:
+    """The line a model sees about the day."""
+    return "".join(f"\nThe calendar: this day was {d['name']}." + (f" Often seen then: {d['looks']}." if d["looks"] else "")
+                   + (" The local tagger thinks the photos show it." if d["likely"] else " Many people do nothing special on it.") for d in context.get("days", []))
 
 
 @lru_cache(maxsize=256)
