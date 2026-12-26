@@ -185,7 +185,7 @@ function captions(){const out=[el('h1',{},'Captions')];if(!C){fetch('captions').
   const L=C.captions;if(!L.length)return[...out,p('Nothing has been written yet.')];
   const mark=async(c,which,x)=>again(await post('caption',{id:c.id,which,...x}));
   const one=c=>{const many=c.texts.length>1,said=c.texts.map((t,i)=>el('div',{className:'say'+(t.better?' on':'')},p(t.voice,'muted'),t.title?el('b',{},t.title):null,...t.text.split(/\n+/).map(x=>p(x)),flags(t),
-      el('div',{className:'chips'},many?press('Use this one',t.better,()=>mark(c,i,{better:true})):null,...[['right','Right'],['wrong','Something is wrong'],['dull','Dull']].map(([k,n])=>press(n,t.verdict===k,()=>mark(c,i,{verdict:t.verdict===k?null:k}))))));
+      c.mine&&el('div',{className:'chips'},many?press('Use this one',t.better,()=>mark(c,i,{better:true})):null,...[['right','Right'],['wrong','Something is wrong'],['dull','Dull']].map(([k,n])=>press(n,t.verdict===k,()=>mark(c,i,{verdict:t.verdict===k?null:k}))))));
     return el('div',{className:'pair'},c.picture?el('img',{src:`caps/${c.id}.jpg`,loading:'lazy',alt:c.kind==='photo'?'The picture this caption is for':'Contact sheet of the occasion'}):el('div',{},p((S.trips.find(t=>t.id===c.part)||{}).dates||'','muted')),el('div',{},...said))};
   const several=L.filter(c=>c.texts.length>1),albums=L.filter(c=>c.kind==='album'&&c.texts.length===1),keys=L.filter(c=>c.kind==='photo'&&c.texts.length===1),rest=L.filter(c=>c.kind==='occasion'&&c.texts.length===1);
   if(several.length){const sum=Object.entries(C.picked).filter(x=>x[1]).map(([v,n])=>`${v} ${n}`).join(', ');out.push(el('h2',{},'The same moment, by different writers'),p('Pick the one you like best for each. '+(sum?`Picked so far: ${sum}.`:'')),...several.map(one))}

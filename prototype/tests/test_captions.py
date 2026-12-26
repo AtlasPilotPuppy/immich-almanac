@@ -545,3 +545,27 @@ def test_the_days_that_mattered_are_the_big_ones():
     assert days() == [3]  # by number of photos, while nothing was weighed
     weights = {str(i): {2: 2.9, 5: 1.9, 3: 1.0}.get(d, 0.5) for i, d in enumerate(day)}
     assert days(weights=weights) == [2, 5] and days(weights=weights, fewest=13) == []
+
+
+def test_captions_of_a_partners_own_trip_can_be_read_and_not_changed(world):
+    from almanac.web import Site
+    trip = written(world)
+    prompt, composer = captions.VOICES["plain"]["prompt"], compose.Composer(world.pipe)
+    run(world, Writer())
+    composer.compose(trip)
+    composer.ask(trip, "plain", prompt)
+    run(world, Writer())
+    world.conn.execute("UPDATE almanac.trip SET members=%s, source='own' WHERE id=%s OR parent=%s", ([world.b], trip, trip))
+    a, b = Site(world.pipe, world.a), Site(world.pipe, world.b)
+    seen = a.captions()
+    assert seen["captions"] and not any(c["mine"] for c in seen["captions"]) and not seen["trips"]
+    assert all(c["mine"] for c in b.captions()["captions"])
+    cid = seen["captions"][0]["id"]
+    for path, body in (("caption", {"id": cid, "which": 0, "verdict": "wrong"}), ("write", {"trip": trip, "voice": "plain"})):
+        with pytest.raises(ValueError):
+            a.post(path, body)
+    b.post("caption", {"id": cid, "which": 0, "verdict": "right"})
+    # What its owner typed stays out of the texts.
+    world.conn.execute("UPDATE almanac.trip SET title='Dear diary', typed=true, typed_by=%s WHERE id=%s", (world.b, trip))
+    composer.compose(trip)
+    assert "diary" not in json.dumps([r[0] for r in world.conn.execute("SELECT card FROM almanac.caption")])

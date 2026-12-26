@@ -631,8 +631,9 @@ class Pipeline:
         answers = defaultdict(dict)
         for m, model, answer, photos in self.conn.execute("SELECT a.moment_id, a.source, a.answer, a.photos FROM almanac.answer a "
                                                   "JOIN almanac.trip_moment x USING (moment_id) WHERE x.trip_id=%s", (tid,)):
-            # In an album, an answer counts only while every member can open every photo it was made from.
-            if source != "album" or photos and all(set(photos) <= self.db.visible_to(who, photos) for who in members):
+            # In an album, and for a guest, an answer counts only while its readers can open every photo it was made from.
+            readers = members if source == "album" else [viewer] if guest else []
+            if not readers or photos and all(set(photos) <= self.db.visible_to(who, photos) for who in readers):
                 answers[m][model] = answer
         live_here = self.db.names_of({x for p in profiles for x in profile.lived_with(p, f"{first:%Y-%m}")})  # as marked now, which may be after the trip was built
         saved = {**saved, **{k: [x for x in saved.get(k, []) if x.casefold() not in live_here] for k in ("people", "maybe")}}
@@ -660,7 +661,7 @@ class Pipeline:
             if action == "reopen" and self.conn.execute("SELECT 1 FROM almanac.job WHERE kind='publish' AND state='running' "
                                                         "AND payload->>'trip'=%s", (tid,)).fetchone():
                 return False  # the album is being made right now
-            if title is not None:
+            if title is not None and action in ("save", "approve"):
                 title = "".join(c for c in " ".join(title.split()) if c.isprintable())[:200]
                 text = "".join(c for c in (text or "") if c.isprintable() or c == "\n").strip()[:2000]
                 if not title:
@@ -695,12 +696,21 @@ class Pipeline:
         groups = {g.members for g in self.groups_of(user)} if due else set()
         for tid, members, by in due:
             with self.conn.transaction():
-                hidden = self.unseen(tid, {*members, *([by] if by else [])})
+                guest_out = by is not None and by not in members and not self.open_to(by, tid)  # their yes ends; the owner's photos stay
+                hidden = self.unseen(tid, members)
                 self.conn.execute("DELETE FROM almanac.trip_asset WHERE trip_id=%s AND asset_id = ANY(%s)", (tid, hidden))
                 left = self.conn.execute("SELECT count(*) FROM almanac.trip_asset WHERE trip_id=%s", (tid,)).fetchone()[0]
-                still = tuple(sorted(members)) in groups and left > 0
-                self.conn.execute("UPDATE almanac.trip SET checked_at=now(), status=CASE WHEN %s THEN status ELSE 'proposed' END "
-                                  "WHERE id=%s AND status='approved'", (still, tid))
+                still = tuple(sorted(members)) in groups and left > 0 and not guest_out
+                self.conn.execute("UPDATE almanac.trip SET checked_at=now(), status=CASE WHEN %s THEN status ELSE 'proposed' END, "
+                                  "approved_by=CASE WHEN %s THEN approved_by END WHERE id=%s AND status='approved'", (still, still, tid))
+
+    def open_to(self, user: UUID, tid: str) -> bool:
+        """Whether somebody who was not on this trip may see it: they can open every photo of it, those of its moments that the
+        album leaves out too. Without any photo there is nothing to go by, so no."""
+        moments = [r[0] for r in self.conn.execute("SELECT x.moment_id FROM almanac.trip_moment x WHERE x.trip_id=%s AND EXISTS "
+                                                   "(SELECT 1 FROM almanac.moment_asset a WHERE a.moment_id = x.moment_id AND a.left_out IS NULL)", (tid,))]
+        photos = self.conn.execute("SELECT count(*) FROM almanac.trip_asset WHERE trip_id=%s", (tid,)).fetchone()[0]
+        return photos > 0 and not self.unseen(tid, [user]) and set(moments) <= self.viewable(user, moments)
 
     def unseen(self, tid: str, members) -> list[UUID]:
         """Photos of a proposal that some member cannot see in Immich now."""

@@ -85,7 +85,8 @@ class Composer:
         row = c.execute("SELECT members, source, facts FROM almanac.trip WHERE id=%s AND parent IS NULL", (root,)).fetchone()
         if not row or row[1] == "album":
             raise ValueError("captions are written for whole trips of a person or of partners")
-        members, _, facts = row
+        members, source, facts = row
+        private = source == "own" and len(pipe.pool_members(members[0])) > 1
         parts = c.execute("SELECT id, kind, first_day, last_day, facts, title, typed FROM almanac.trip WHERE id=%s OR parent=%s ORDER BY first_day, last_day DESC", (root, root)).fetchall()
         in_part = defaultdict(set)
         for tid, m in c.execute("SELECT trip_id, moment_id FROM almanac.trip_moment WHERE trip_id = ANY(%s)", ([p[0] for p in parts],)):
@@ -158,7 +159,8 @@ class Composer:
             inside = [r for r in occ if set(r["moments"]) & in_part[tid]]
             if not inside:
                 continue
-            card = self._album_card(kind, first, last, saved, inside, who, title if typed else None, sets, in_part[tid], own, tid == root and len(parts) > 1)
+            tell = typed and not private  # what somebody typed about a trip of their own stays out of texts a partner can read
+            card = self._album_card(kind, first, last, saved, inside, who, title if tell else None, sets, in_part[tid], own, tid == root and len(parts) > 1)
             rows.append({"basis": {m for r in inside for m in r["basis"]}, "id": self._id(root, "album", [tid]), "part": tid, "kind": "album", "position": k, "photos": [], "card": card, "sha": None, "names": names,
                          "moments": sorted({m for r in inside for m in r["moments"]}), "owners": sorted({o for r in inside for o in r["owners"]}), "on": [r["id"] for r in inside]})
         self._save(root, rows, {s["id"]: s["sha"] for s in sets}, level)

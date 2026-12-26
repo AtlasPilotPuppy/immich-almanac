@@ -77,7 +77,7 @@ class Site:
 
     def _open(self, group, trip: str) -> bool:
         """A trip only a partner took is open to this person while they can see every photo of it."""
-        return self.user in group.members or not self.pipe.unseen(trip, [self.user])
+        return self.user in group.members or self.pipe.open_to(self.user, trip)
 
     def _may(self, group, trip: str, action: str) -> bool:
         """On a trip only a partner took, this person can ask for an album and take that back. Its owner's proposal, words and
@@ -88,7 +88,7 @@ class Site:
         if not row or not self._open(group, trip):
             return False
         status, typed_by, approved_by, typed = row
-        return action == "approve" and status == "proposed" and (not typed or typed_by == self.user) or action == "reopen" and approved_by == self.user
+        return action == "approve" and status == "proposed" and (not typed or typed_by == self.user) or action == "reopen" and status == "approved" and approved_by == self.user
 
     def _written(self):
         """Captions of this person's trips, while every photo behind them can still be opened."""
@@ -109,18 +109,18 @@ class Site:
         for cid, voice, answer, bad, verdict, better in self.pipe.conn.execute(
                 "SELECT caption_id, voice, answer, problems, verdict, better FROM almanac.caption_text WHERE caption_id = ANY(%s) ORDER BY caption_id, voice <> %s, variant", ([r[0] for r in rows], chosen)):
             texts.setdefault(cid, []).append((voice, answer, bad, verdict, better))
-        out, picked = [], {}
+        out, picked, ours = [], {}, {r[0] for r in rows if self.user in r[10]}
         for cid, trip, part, kind, _, _, people, plain, sha, *_ in rows:
             mine = texts.get(cid, [])
             for v, *_, better in mine:
                 picked[v] = picked.get(v, 0) + bool(better)
             if mine:
-                out.append({"id": cid, "trip": trip, "part": part, "kind": kind, "picture": sha is not None, "texts": [
+                out.append({"mine": cid in ours, "id": cid, "trip": trip, "part": part, "kind": kind, "picture": sha is not None, "texts": [
                     {"voice": known.get(v, {"name": v})["name"], "title": captions.named(a.get("title", ""), people), "text": captions.named(a.get("text") or a.get("caption") or "", people) or plain,
                      "flags": [captions.named(x, people) for x in bad], "verdict": verdict, "better": better} for v, a, bad, verdict, better in mine]})
         stopped = dict(self.pipe.conn.execute("SELECT stopped, count(*) FROM almanac.caption c JOIN almanac.trip t ON t.id = c.trip_id WHERE stopped IS NOT NULL AND " + self.pipe.THEIRS + " GROUP BY 1", (self.user, list(self.pipe.pool_members(self.user)))).fetchall())
         return {"captions": out, "stopped": stopped, "voice": chosen, "picked": {known.get(v, {"name": v})["name"]: n for v, n in picked.items()},
-                "voices": {k: {**v, "own": k in me.voices} for k, v in known.items()}, "trips": self._to_write(rows, known[chosen]["prompt"] if chosen in known else "", chosen)}
+                "voices": {k: {**v, "own": k in me.voices} for k, v in known.items()}, "trips": self._to_write([r for r in rows if self.user in r[10]], known[chosen]["prompt"] if chosen in known else "", chosen)}
 
     def _to_write(self, rows, prompt: str, voice: str) -> list[dict]:
         """Trips whose facts are laid out, with what is missing in this voice and about what it costs."""
@@ -135,14 +135,14 @@ class Site:
     def write(self, trip: str, voice: str) -> dict:
         """Ask for a whole trip in one voice. The worker does it, within the budget."""
         known = profile.voices(profile.load(self.pipe.conn, self.user))
-        if trip not in {r[1] for r in self._written()} or voice not in known:
+        if trip not in {r[1] for r in self._written() if self.user in r[10]} or voice not in known:
             raise ValueError("not a trip or a writer of yours")
         return {"queued": compose.Composer(self.pipe).ask(trip, voice, known[voice]["prompt"]), **self.captions()}
 
     def judge(self, cid: str, which: int, verdict=None, better=None) -> dict:
         """which: the place of the text as shown. better: use this one."""
         now = next((c for c in self.captions()["captions"] if c["id"] == cid), None)
-        if not now or not 0 <= which < len(now["texts"]):
+        if not now or not now["mine"] or not 0 <= which < len(now["texts"]):
             raise ValueError("not a caption of yours")
         c, me = self.pipe.conn, profile.load(self.pipe.conn, self.user)
         shown = [r[0] for r in c.execute("SELECT variant FROM almanac.caption_text WHERE caption_id=%s ORDER BY voice <> %s, variant", (cid, me.voice or self.pipe.settings.voice))]

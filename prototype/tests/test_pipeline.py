@@ -690,6 +690,24 @@ def test_a_partners_own_trip_shows_nothing_only_its_owner_has_and_is_closed_when
     with pytest.raises(worker.NotReady, match="whoever asked"):  # the owner's key is not used for somebody else's album
         worker.do_publish(world.conn, world.settings, {"trip": mine["id"]})
     assert ask("reopen")["status"] == "proposed"
+    # A yes that ended leaves nothing behind that opens the trip again, and hiding one photo closes it without taking it from its owner.
+    with pytest.raises(ValueError):
+        ask("reopen")
+    ask("approve")
+    n = world.conn.execute("SELECT count(*) FROM almanac.trip_asset WHERE trip_id=%s", (mine["id"],)).fetchone()[0]
+    world.conn.execute("UPDATE public.asset SET visibility='archive' WHERE id=%s", (alone[1],))
+    world.conn.execute("UPDATE almanac.trip SET checked_at=NULL WHERE id=%s", (mine["id"],))
+    world.pipe.recheck(world.a)
+    assert world.conn.execute("SELECT status, approved_by, (SELECT count(*) FROM almanac.trip_asset WHERE trip_id=id) FROM almanac.trip WHERE id=%s",
+                              (mine["id"],)).fetchone() == ("proposed", None, n)
+    assert mine["id"] not in [t["id"] for t in a.trips()]
+    world.conn.execute("DELETE FROM almanac.trip_asset WHERE trip_id=%s AND asset_id=%s", (mine["id"], alone[1]))
+    assert not world.pipe.open_to(world.a, mine["id"])  # left out of the album since, but its moment still tells of it
+    world.conn.execute("UPDATE public.asset SET visibility='timeline' WHERE id=%s", (alone[1],))
+    assert world.pipe.open_to(world.a, mine["id"])
+    world.conn.execute("DELETE FROM almanac.trip_asset WHERE trip_id=%s", (mine["id"],))
+    assert not world.pipe.open_to(world.a, mine["id"])
+    world.conn.execute("INSERT INTO almanac.trip_asset SELECT %s, a, n FROM unnest(%s::uuid[]) WITH ORDINALITY x(a, n)", (mine["id"], alone))
     world.conn.execute("UPDATE public.asset SET visibility='locked' WHERE id=%s", (alone[0],))
     for action in ("approve", "refuse", "save"):
         with pytest.raises(ValueError):

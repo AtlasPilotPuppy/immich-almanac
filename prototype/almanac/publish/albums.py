@@ -109,5 +109,5 @@ def take_back(conn: psycopg.Connection, api: ImmichAPI, trip: str) -> bool:
         api.delete_album(target["album_id"])
     with conn.transaction():
         conn.execute("UPDATE almanac.change SET status='undone' WHERE id=%s", (change,))
-        conn.execute("UPDATE almanac.trip SET status='proposed', updated_at=now() WHERE id=%s", (trip,))
+        conn.execute("UPDATE almanac.trip SET status='proposed', approved_by=NULL, updated_at=now() WHERE id=%s", (trip,))
     return True
