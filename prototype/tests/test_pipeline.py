@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 import pytest
 from PIL import Image
+from psycopg.types.json import Jsonb
 
 from almanac import places, profile, worker
 from almanac.config import ModelSpec, ProviderSpec, Route, Settings
@@ -611,3 +612,15 @@ def test_two_partners_who_do_not_share_with_each_other_stay_apart(world):
     a, b, c = map(str, (world.a, world.b, world.c))
     assert seen[world.b] == {("Faraway", frozenset((a, b)))} and seen[world.c] == {("Lonely", frozenset((a, c)))}
     assert seen[world.a] == seen[world.b] | seen[world.c]
+    # Nor do one partner's own tags reach the other, through a request or an answer given before.
+    own = {"own_x": {"name": "Secret club", "activities": {"meet": "secret meeting"}}}
+    profile.save(world.conn, world.b, profile.Profile(consent=True, own=own))
+    assert world.pipe.word_givers(world.a) == {world.a}
+    assert "own_x" not in worker.own_names(world.conn, world.settings, world.a)
+    for m, in world.conn.execute("SELECT DISTINCT moment_id FROM almanac.trip_moment").fetchall():
+        for model in "xy":
+            world.conn.execute("INSERT INTO almanac.answer (moment_id, source, answer) VALUES (%s,%s,%s)",
+                               (m, model, Jsonb({"activity": ["own_x/meet", "trail/camping"], "scene": [], "subject": [], "light": []})))
+    shown = {who: Site(world.pipe, who).trips()[0] for who in (world.b, world.c)}
+    assert "secret meeting" in str(shown[world.b]) and "camping" in str(shown[world.c]).lower()
+    assert "secret" not in str(shown[world.c]) and "own_x" not in str(shown[world.c])

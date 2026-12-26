@@ -28,10 +28,10 @@ CHECKED = "10 minutes"  # how fresh the last look at Immich's sharing must be be
 
 
 def own_names(conn, settings, owner) -> dict:
-    """The person's added names and their partners': a trip's answers are read together. What somebody without
-    cloud consent typed is left out."""
-    members = {m for r in conn.execute("SELECT members FROM almanac.trip WHERE %s = ANY(members) AND source <> 'album'", (owner,)) for m in r[0]}
-    people = [profile.load(conn, m) for m in sorted(members | {owner})]
+    """The person's added names, and those of whoever is in every partner group of theirs: each such group reads the
+    answers. What somebody without cloud consent typed is left out."""
+    shared = [set(r[0]) for r in conn.execute("SELECT DISTINCT members FROM almanac.trip WHERE %s = ANY(members) AND source = 'partners'", (owner,))]
+    people = [profile.load(conn, m) for m in sorted({owner} | (set.intersection(*shared) if shared else set()))]
     return taxonomy.merge([p.own for p in people if cloud_allowed(settings.consent_mode, p.consent)])
 
 

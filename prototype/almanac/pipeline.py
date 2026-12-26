@@ -87,6 +87,12 @@ class Pipeline:
         only tells which trips the person took alone. What a group sees comes from its own members."""
         return tuple(sorted({owner}.union(*(g.members for g in self.groups() if g.source == "partners" and owner in g.members))))
 
+    def word_givers(self, owner: UUID) -> set[UUID]:
+        """Whose added tags may describe this person's photos: only those in every partner group of theirs, because each
+        of these groups reads the answers."""
+        shared = [set(g.members) for g in self.groups() if g.source == "partners" and owner in g.members]
+        return {owner} | (set.intersection(*shared) if shared else set())
+
     def deciders(self, group: groups.Group) -> tuple[UUID, ...]:
         """Whose photos decide which trips this group had."""
         return self.pool_members(group.members[0]) if group.source == "own" else group.contributors
@@ -123,7 +129,7 @@ class Pipeline:
             years = [d.year for d in seen]
             if max(years.count(y) for y in set(years)) >= OFTEN:
                 often.add(c)
-        agreed = [m for m in self.pool_members(owner) if m == owner or self.cloud_allowed(m)]  # these words may be sent
+        agreed = [m for m in self.word_givers(owner) if m == owner or self.cloud_allowed(m)]  # these words may be sent
         # Screenshots and documents are never memories, unless a person said this one is.
         text = self.db.text_lengths(owner, self.settings.date_floor)
         named = np.array([segment.stray(f, True, True) == "screenshot" for f in r["file"]], bool)
@@ -582,7 +588,8 @@ class Pipeline:
                 answers[m][model] = answer
         live_here = self.db.names_of({x for p in profiles for x in profile.lived_with(p, f"{first:%Y-%m}")})  # as marked now, which may be after the trip was built
         saved = {**saved, **{k: [x for x in saved.get(k, []) if x.casefold() not in live_here] for k in ("people", "maybe")}}
-        seen = [{a for a in detect.labels(v, hobbies).get("activity", {"yes": []})["yes"] if a != "other/other" and not a.endswith("/")}
+        known = taxonomy.names(own)  # a tag that no member here added is not shown, not even its key
+        seen = [{a for a in detect.labels(v, hobbies).get("activity", {"yes": []})["yes"] if a != "other/other" and a in known}
                 for v in answers.values()]
         f = describe.facts(saved["stops"], seen, saved["people"], saved["home"], kind, saved.get("land"))
         dates = describe.when((first - EPOCH).days, (last - EPOCH).days)
