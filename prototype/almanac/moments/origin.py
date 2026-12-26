@@ -33,7 +33,7 @@ def kinds(files, cameras, day) -> np.ndarray:
 
 def sort_out(p) -> None:
     """Take the place away from pictures that cannot say where this person was, and note in p.guest why they are in no trip."""
-    r, n = p.rows, len(p)
+    r, n, p.every_place = p.rows, len(p), p.own_place
     p.guest = np.full(n, None, object)
     has = ~np.isnan(p.own_place[:, 0])
     if not n or np.mean([bool(c) for c, h in zip(r["camera"], has) if h] or [0]) < 0.5:

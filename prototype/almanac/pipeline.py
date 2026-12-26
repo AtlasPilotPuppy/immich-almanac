@@ -110,9 +110,9 @@ class Pipeline:
         private = np.array([not said.get(i, not held) for i, held in zip(ids, private)], bool)
         cell = lambda spot: tuple(np.round(spot / 0.005).astype(int))
         days = defaultdict(set)
-        for i in np.flatnonzero(~np.isnan(p.own_place[:, 0])):
+        for i in np.flatnonzero(~np.isnan(p.every_place[:, 0])):  # a home counts as one whoever's camera saw it
             d = day(p.day[i])
-            days[cell(p.own_place[i])].add(d)
+            days[cell(p.every_place[i])].add(d)
         often = set()
         for c, seen in days.items():
             years = [d.year for d in seen]

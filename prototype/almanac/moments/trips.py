@@ -25,6 +25,7 @@ class Photos:
     left_out: dict[str, str] = field(default_factory=dict)  # photo id -> why
     guest: np.ndarray | None = None  # why a received picture is in no trip, or None; see almanac.moments.origin
     home: dict | None = None  # known already, when these are only some of the person's photos
+    every_place: np.ndarray | None = None  # as stored in the files, received pictures too: only for deciding what to hide
 
     @classmethod
     def of(cls, rows, vectors=()):

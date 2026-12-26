@@ -11,7 +11,8 @@ from almanac import places, profile, worker
 from almanac.config import ModelSpec, ProviderSpec, Route, Settings
 from almanac.jobs import Queue
 from almanac.models import Reply
-from almanac.pipeline import Pipeline
+from almanac.moments import origin
+from almanac.pipeline import OFTEN, Pipeline
 from almanac.source.db import ImmichDB
 from almanac.web import Site
 
@@ -517,3 +518,19 @@ def test_undoing_an_approval_keeps_words_a_person_wrote(world):
     tid = site.trips()[0]["id"]
     site.post("trip", {"id": tid, "action": "approve", "title": "Our lake", "description": ""})
     assert site.post("trip", {"id": tid, "action": "reopen"})["trip"]["title"] == "Our lake"
+
+
+def test_a_home_is_hidden_from_models_also_when_received_pictures_show_it_is_one(world):
+    cabin = (47.0, -100.0)
+    for d in range(40, 40 + OFTEN - 1):
+        world.photo(world.a, d, cabin, "Woods", "Beyond")
+    for n in range(5):
+        world.photo(world.a, 41, cabin, "Woods", "Beyond", minutes=n + 1)
+    sent = world.photo(world.a, 80, cabin, "Woods", "Beyond")  # by itself it says nothing about where this person was
+    world.photo(world.a, 80, HOME, "Hometown", "Home", minutes=300)
+    world.conn.execute("""UPDATE public.asset_exif SET model='Phone' """)
+    world.conn.execute("""UPDATE public.asset SET "originalFileName"='IMG-1-WA0001.jpg' WHERE id=%s""", (sent,))
+    fresh = rebuilt(world)
+    assert (fresh.library(world.a).guest == origin.ELSEWHERE).sum() == 1
+    spots = [c for c, in world.conn.execute("SELECT context FROM almanac.moment WHERE owner_id=%s AND context->'towns' ? 'Woods, X'", (world.a,))]
+    assert spots and all(c["spot"] is None and c["places"] == [] for c in spots)
