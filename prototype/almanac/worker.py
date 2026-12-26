@@ -108,16 +108,21 @@ def do_weigh(conn: psycopg.Connection, settings: Settings, providers, queue: Que
             cur.executemany("UPDATE almanac.caption SET weight=%s WHERE id=%s", [(said[f"o{n}"], cid) for n, (cid, *_) in enumerate(asked, 1)])
 
 
+# All that a caption is written from. A text is stored only if this is still what it was when the writing began.
+BASIS = "md5(ROW(kind, moments, photos, owners, builds_on, card, people, sha, sheets, level, names, signs)::text)"
+
+
 def do_caption(conn: psycopg.Connection, settings: Settings, providers, queue: Queue, job: Job) -> None:
     """Write one caption in one voice, or with "check" look again at one that is there. What the check here or the judge is sure is
     wrong is asked for once more; what is left is a flag for a person, not a reason to hide the text. Whatever stops the writing is noted,
     and the page shows it."""
     p = job.payload
     row = conn.execute("SELECT kind, moments, owners, builds_on, card, sha, sheets, photos, level, people, names, signs, "
-                       "(SELECT members FROM almanac.trip WHERE id = trip_id) FROM almanac.caption WHERE id=%s", (p["caption"],)).fetchone()
+                       f"(SELECT members FROM almanac.trip WHERE id = trip_id), {BASIS} FROM almanac.caption WHERE id=%s", (p["caption"],)).fetchone()
     if not row or not re.fullmatch(r"[0-9a-f]{16}", p["caption"]) or "voice" not in p:
         return
-    kind, moments, owners, builds_on, card, sha, sheets, photos, level, people, names, signs, members = row
+    kind, moments, owners, builds_on, card, sha, sheets, photos, level, people, names, signs, members, basis = row
+    sources = []
     model = settings.models[p["model"]]
 
     def stop(why: str) -> None:
@@ -132,9 +137,10 @@ def do_caption(conn: psycopg.Connection, settings: Settings, providers, queue: Q
         if hashlib.sha256(image).hexdigest() != sha:
             return stop("redrawn")
     if builds_on:
-        done = {i: (a, bad, c) for i, a, bad, c in conn.execute(
-            "SELECT DISTINCT ON (c.id) c.id, t.answer, t.problems, c.card FROM almanac.caption c JOIN almanac.caption_text t ON t.caption_id = c.id WHERE c.id = ANY(%s) AND (%s OR t.voice=%s) AND t.names <= %s AND t.signs <= %s AND (%s OR t.judged IS NOT NULL) "
-            "ORDER BY c.id, (t.voice=%s) DESC, t.better DESC NULLS LAST, t.created_at", (builds_on, p["sample"], p["voice"], names, signs, not p.get("check"), p["voice"]))}  # none that was told more than this one may be
+        found = conn.execute(
+            "SELECT DISTINCT ON (c.id) c.id, t.answer, t.problems, c.card, t.variant FROM almanac.caption c JOIN almanac.caption_text t ON t.caption_id = c.id WHERE c.id = ANY(%s) AND (%s OR t.voice=%s) AND t.names <= %s AND t.signs <= %s AND (%s OR t.judged IS NOT NULL) "
+            "ORDER BY c.id, (t.voice=%s) DESC, t.better DESC NULLS LAST, t.created_at", (builds_on, p["sample"], p["voice"], names, signs, not p.get("check"), p["voice"])).fetchall()  # none that was told more than this one may be
+        done, sources = {i: (a, bad, c) for i, a, bad, c, _ in found}, [(i, variant, a) for i, a, _, _, variant in found]
         if len(done) < len(builds_on) and not p["sample"]:
             raise NotReady("the occasions are written first")
         card = {**card, "written": [(f"{c['measured'][0]}: " if kind == "album" else "") + (captions.plain(c) if "empty" in bad else captions.words(a))
@@ -162,6 +168,15 @@ def do_caption(conn: psycopg.Connection, settings: Settings, providers, queue: Q
             if not captions.must_fix(found) and (again := look(second)) and judge.better((second, again), (answer, said)):
                 answer, said, bad = second, again, found
         bad = [*bad, *judge.faults(answer, said)]
+    with conn.transaction():
+        same = conn.execute(f"SELECT {BASIS} FROM almanac.caption WHERE id=%s FOR UPDATE", (p["caption"],)).fetchone()
+        if same != (basis,) or not all(conn.execute("SELECT 1 FROM almanac.caption_text WHERE caption_id=%s AND variant=%s AND answer=%s", (i, v, Jsonb(a))).fetchone()
+                                       for i, v, a in sources):
+            raise NotReady("the photos or facts changed while this was written")  # not stored; it starts again from what is there now
+        store(conn, p, kind, variant, old, answer, bad, said, names, signs)
+
+
+def store(conn, p, kind, variant, old, answer, bad, said, names, signs) -> None:
     if old and answer == old[0]:
         conn.execute("UPDATE almanac.caption_text SET problems=%s, judged=%s WHERE caption_id=%s AND variant=%s", (bad, Jsonb(said) if said else None, p["caption"], variant))
     else:

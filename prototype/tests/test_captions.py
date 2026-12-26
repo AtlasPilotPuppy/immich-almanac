@@ -336,6 +336,82 @@ def test_a_text_goes_with_the_set_it_was_written_from_even_if_its_card_stays_the
     assert cards() == before and texts() == had - resting
 
 
+def test_the_same_labels_in_another_order_are_no_new_facts():
+    card = {"measured": ["a, b"], "matched": ["scene: lake, trail", "places in order: B; A"], "hints": ["x, y"], "whole": True}
+    assert compose._facts(card) == compose._facts({**card, "matched": ["scene: lake, trail", "places in order: B; A"], "hints": ("y, x",)})
+    assert compose._facts(card) != compose._facts({**card, "matched": ["scene: lake, trail", "places in order: A; B"]})
+    assert compose._facts(card) != compose._facts({**card, "matched": ["scene: lake", "places in order: B; A"]})
+    assert compose._facts(card) != compose._facts({**card, "measured": ["b, a"]})
+
+
+def test_labels_come_in_the_order_they_were_given(world):
+    from almanac import detect
+    tid = written(world)
+    run(world, Writer())
+    mid = world.conn.execute("SELECT moment_id FROM almanac.answer LIMIT 1").fetchone()[0]
+    world.conn.execute("DELETE FROM almanac.answer WHERE moment_id=%s", (mid,))
+    for n, who in ((3, "a"), (1, "z"), (2, "m")):
+        world.conn.execute("INSERT INTO almanac.answer (moment_id, source, answer, photos, created_at) SELECT %s, %s, '{}', array_agg(asset_id), now() + %s * interval '1 second' "
+                           "FROM almanac.moment_asset WHERE moment_id=%s AND left_out IS NULL", (mid, who, n, mid))
+    assert tid and list(detect.current(world.conn, mid)) == ["z", "m", "a"]
+
+
+def test_a_caption_whose_picture_cannot_be_made_loses_its_text(world):
+    tid, writer = written(world), Writer()
+    run(world, writer)
+    made = compose.Composer(world.pipe)
+    made.compose(tid)
+    made.ask(tid, "plain", "")
+    run(world, writer)
+    one = lambda q, *x: world.conn.execute(q, x).fetchone()
+    cid, album = one("SELECT c.id, a.id FROM almanac.caption c JOIN almanac.caption a ON a.kind='album' AND c.id = ANY(a.builds_on) WHERE c.kind='occasion' ORDER BY c.position LIMIT 1")
+    has = lambda i: one("SELECT count(*) FROM almanac.caption_text WHERE caption_id=%s", i)[0]
+    assert has(cid) and has(album)
+    made._save(tid, *remade(world, made, tid, without=cid))
+    assert not one("SELECT 1 FROM almanac.caption WHERE id=%s", cid) and not has(cid)
+    assert not has(album) and cid not in one("SELECT builds_on FROM almanac.caption WHERE id=%s", album)[0]    # nor what was written from it
+    made.compose(tid)
+    assert one("SELECT 1 FROM almanac.caption WHERE id=%s", cid) and not has(cid) and not has(album)            # it does not come back
+
+
+def remade(world, made, tid, without):
+    """The rows compose() would save, one of them without a picture."""
+    rows = [{"id": i, "part": part, "kind": kind, "position": n, "moments": moments, "photos": photos, "owners": owners, "on": on, "card": card, "names": people,
+             "sha": None if i == without else sha, "basis": set(sheets)} for i, part, kind, n, moments, photos, owners, on, card, people, sha, sheets in world.conn.execute(
+        "SELECT id, part_id, kind, position, moments, photos, owners, builds_on, card, people, sha, sheets FROM almanac.caption WHERE trip_id=%s", (tid,))]
+    return rows, dict(world.conn.execute("SELECT id, sheet_sha FROM almanac.moment WHERE sheet_sha IS NOT NULL")), "name"
+
+
+def test_a_text_is_not_stored_if_a_photo_was_taken_out_while_it_was_written(world):
+    from almanac import worker
+    tid, writer = written(world), Writer()
+    run(world, writer)
+    made = compose.Composer(world.pipe)
+    made.compose(tid)
+    made.ask(tid, "plain", "")
+    cid, mid = world.conn.execute("SELECT id, moments[1] FROM almanac.caption WHERE kind='occasion' ORDER BY position LIMIT 1").fetchone()
+
+    class Slow(Writer):
+        def complete(self, model, request):
+            if not self.asked:  # meanwhile a person says no, and the trip is laid out anew
+                photo = world.conn.execute("SELECT asset_id FROM almanac.moment_asset WHERE moment_id=%s AND left_out IS NULL ORDER BY position DESC LIMIT 1", (mid,)).fetchone()[0]
+                world.pipe.review({world.a, world.b}, [], [str(photo)])
+            return super().complete(model, request)
+
+    slow, queue = Slow(), Queue(world.conn)
+    world.conn.execute("UPDATE almanac.job SET priority=0 WHERE kind='caption'")
+    world.conn.execute("UPDATE almanac.job SET priority=9 WHERE kind='caption' AND payload->>'caption'=%s", (cid,))
+    job = queue.claim("caption")
+    assert job.payload["caption"] == cid
+    worker.handle(world.conn, world.settings, {"p": slow}, queue, job)
+    assert slow.asked and not world.conn.execute("SELECT 1 FROM almanac.caption_text WHERE caption_id=%s", (cid,)).fetchone()
+    assert "changed while" in world.conn.execute("SELECT last_error FROM almanac.job WHERE id=%s", (job.id,)).fetchone()[0]
+    n = len(slow.asked)
+    world.conn.execute("UPDATE almanac.job SET run_after=now() WHERE id=%s", (job.id,))
+    worker.handle(world.conn, world.settings, {"p": slow}, queue, queue.claim("caption"))
+    assert len(slow.asked) == n                                                       # and without a new go-ahead nothing is sent again
+
+
 def test_medical_care_is_held_back_and_never_written_about(world):
     tid, writer = written(world), Writer()
     run(world, writer)

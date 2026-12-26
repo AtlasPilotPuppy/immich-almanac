@@ -82,11 +82,13 @@ def ask(gateway: Gateway, settings: Settings, route: str, req: Request, owner, k
 
 def current(conn, moment: str) -> dict[str, dict]:
     """{who: answer} for a set as it is now. What a model said of other photos than the set still shows does not count: its words
-    could tell of one that was taken out. What a person said of it stays."""
+    could tell of one that was taken out. What a person said of it stays. Always in the same order: a card that only reads
+    differently would have all its texts written, and paid for, again."""
     return dict(conn.execute("""
         SELECT a.source, a.answer FROM almanac.answer a, LATERAL (SELECT ARRAY(SELECT asset_id FROM almanac.moment_asset
             WHERE moment_id = a.moment_id AND left_out IS NULL) AS now) s
-        WHERE a.moment_id=%s AND (a.source='person' OR cardinality(a.photos) > 0 AND a.photos <@ s.now AND s.now <@ a.photos)""", (moment,)).fetchall())
+        WHERE a.moment_id=%s AND (a.source='person' OR cardinality(a.photos) > 0 AND a.photos <@ s.now AND s.now <@ a.photos)
+        ORDER BY a.created_at, a.source""", (moment,)).fetchall())
 
 
 def labels(answers: dict[str, dict], hobbies: list[str] = ()) -> dict:

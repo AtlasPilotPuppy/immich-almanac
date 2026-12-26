@@ -4,6 +4,7 @@ facts. Everything here is local and free. See docs/pipeline/captions.md; almanac
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections import Counter, defaultdict
 from datetime import timedelta, timezone
@@ -70,6 +71,11 @@ def _clock(a, b) -> str:
 
 def _part_of_day(h: int) -> str:
     return "night" if h < 5 else "morning" if h < 12 else "afternoon" if h < 17 else "evening" if h < 22 else "night"
+
+
+def _facts(card: dict) -> dict:
+    """A card without the order of its labels: the same ones in another order are no new facts, and no reason to write again."""
+    return {k: sorted(sorted(re.split(r", |: ", x)) for x in v) if k in ("matched", "hints") else v for k, v in json.loads(json.dumps(card)).items()}
 
 
 class Composer:
@@ -379,22 +385,23 @@ class Composer:
 
     def _save(self, root, rows, sheets, level) -> None:
         with self.conn.transaction():
-            was = {r[0]: r[1:] for r in self.conn.execute("SELECT id, card, sha, sheets FROM almanac.caption WHERE trip_id=%s", (root,))}
-            gone = [i for i in was if i not in {r["id"] for r in rows}]
+            was = {r[0]: r[1:] for r in self.conn.execute("SELECT id, card, sha, sheets FROM almanac.caption WHERE trip_id=%s ORDER BY id FOR UPDATE", (root,))}  # no text is added meanwhile
+            rows = [r for r in rows if r["kind"] == "album" or r["sha"]]  # without a picture there is no caption, nor an old text of it
+            kept, dropped = {r["id"] for r in rows}, set()
+            gone = [i for i in was if i not in kept]
             self.conn.execute("DELETE FROM almanac.caption WHERE id = ANY(%s)", (gone,))
-            for r in rows:
-                if r["kind"] != "album" and not r["sha"]:
-                    continue
+            for r in sorted(rows, key=lambda r: bool(r["on"])):  # what others build on comes first
+                on = [i for i in r["on"] if i in kept]
                 card, basis = r["card"], {m: sheets[m] for m in sorted(r["basis"])}
-                # A text stays only while its card, its picture and every set it was written from are the same. The sheets of an album
-                # are those of all it builds on, so what was written from a text that goes is gone too.
+                # A text stays only while its card, its picture, every set it was written from and the texts it builds on are the same.
                 old_card, old_sha, old_sheets = was.get(r["id"], (card, r["sha"], {}))
-                if (old_card, old_sha) != (card, r["sha"]) or any(basis.get(m) != sha for m, sha in old_sheets.items()):
-                    self.conn.execute("DELETE FROM almanac.caption_text WHERE caption_id=%s", (r["id"],))
+                if _facts(old_card) != _facts(card) or old_sha != r["sha"] or any(basis.get(m) != sha for m, sha in old_sheets.items()) or not dropped.isdisjoint(r["on"]) or len(on) < len(r["on"]):
+                    if self.conn.execute("DELETE FROM almanac.caption_text WHERE caption_id=%s", (r["id"],)).rowcount:
+                        dropped.add(r["id"])
                 self.conn.execute("INSERT INTO almanac.caption (id, trip_id, part_id, kind, position, moments, photos, owners, builds_on, card, people, sha, sheets, level, names, signs) "
                                   "VALUES (%s,%s,%s,%s,%s,%s,%s::uuid[],%s::uuid[],%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (id) DO UPDATE SET part_id=excluded.part_id, position=excluded.position, "
                                   "moments=excluded.moments, photos=excluded.photos, owners=excluded.owners, builds_on=excluded.builds_on, card=excluded.card, people=excluded.people, sha=excluded.sha, sheets=excluded.sheets, level=excluded.level, names=excluded.names, signs=excluded.signs, stopped=NULL",
-                                  (r["id"], root, r["part"], r["kind"], r["position"], r["moments"], r["photos"], r["owners"], r["on"], Jsonb(card), Jsonb(r["names"]), r["sha"], Jsonb(basis), level, self.names, self.signs))
+                                  (r["id"], root, r["part"], r["kind"], r["position"], r["moments"], r["photos"], r["owners"], on, Jsonb(card), Jsonb(r["names"]), r["sha"], Jsonb(basis), level, self.names, self.signs))
 
     def ask(self, root: str, voice: str, prompt: str, sample: dict[str, int] | None = None) -> int:
         """Queue the writing in one voice. sample: how many of each kind, spread over the trip; then albums are built on what is written already."""
