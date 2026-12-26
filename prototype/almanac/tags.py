@@ -123,6 +123,8 @@ def correct(pipe, moment: str, labels: dict | None) -> None:
         raise ValueError("unknown tag")
     before = conn.execute("SELECT answer FROM almanac.answer WHERE moment_id=%s AND source='person'", (moment,)).fetchone()
     said = {**{f: [k for k in v if k in may[f]] for f, v in (before[0] if before else {}).items() if f in may and isinstance(v, list)}, **{f: list(dict.fromkeys(v)) for f, v in labels.items()}}
+    if not any(said.values()) and not detect.current(conn, moment).keys() - {"person"}:
+        return correct(pipe, moment, None)  # no tag, and no model to say no to: kept, it would only stop the models from ever being asked
     conn.execute("INSERT INTO almanac.answer (moment_id, source, answer, photos) VALUES (%s,'person',%s, ARRAY(SELECT asset_id FROM almanac.moment_asset WHERE moment_id=%s AND left_out IS NULL)) "
                  "ON CONFLICT (moment_id, source) DO UPDATE SET answer=excluded.answer, photos=excluded.photos, created_at=now()", (moment, Jsonb(said), moment))
 

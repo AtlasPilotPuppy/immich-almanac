@@ -32,7 +32,6 @@ from almanac.source.paths import map_path
 from almanac.web.access import DAYS, Access, NoAccess
 from almanac.web.admin import Admin
 
-PAGE = Path(__file__).with_name("page.html")
 VERSION = 1
 LISTED = 30  # seconds
 
@@ -47,6 +46,7 @@ class Site:
         self._groups, self._read, self._recalled = [], 0.0, 0.0
         self._chose = 0.0
         self._listed: dict[UUID, float] = {}  # photos the tags page has just shown, and when
+        self._covers: dict[str, tuple[float, set[UUID]]] = {}  # the same for the pictures of a trip
         self.health_file = pipe.settings.data_dir / f"health-{user}.json"
 
     @property
@@ -72,20 +72,38 @@ class Site:
 
     def sets(self) -> list[dict]:
         rows = self.pipe.conn.execute("""
-            SELECT m.id, m.sheet_sha, m.owner_id, m.context, m.upload = 'allowed' AND m.allowed_sha = m.sheet_sha
+            SELECT m.id, m.sheet_sha, m.owner_id, m.context, to_char(m.starts_at AT TIME ZONE 'UTC', 'FMDay, FMDD FMMonth YYYY, HH24:MI'), m.upload = 'allowed' AND m.allowed_sha = m.sheet_sha
                      AND m.id IN (SELECT payload->>'moment' FROM almanac.job WHERE kind='detect' AND state IN ('queued','running')), (array_agg(x.trip_id ORDER BY t.kind))[1]
             FROM almanac.moment m JOIN almanac.trip_moment x ON x.moment_id = m.id JOIN almanac.trip t ON t.id = x.trip_id AND """ + self.pipe.THEIRS + """
             WHERE m.sheet_sha IS NOT NULL AND m.upload <> 'refused' AND m.owner_id = ANY(%s)
               AND (m.upload = 'waiting' OR NOT EXISTS (SELECT 1 FROM almanac.answer a WHERE a.moment_id = m.id))
             GROUP BY m.id ORDER BY m.starts_at DESC""", (self.user, list(self.pipe.pool_members(self.user)), sorted(self.may_send()))).fetchall()
         ok_to_see = self.pipe.viewable(self.user, [r[0] for r in rows])
-        return [{"id": i, "sha": sha, "owner": str(o), "about": c.get("taken", ""), "towns": c.get("towns", []),
-                 "allowed": ok, "trip": t} for i, sha, o, c, ok, t in rows if i in ok_to_see]
+        return [{"id": i, "sha": sha, "owner": str(o), "at": at, "towns": c.get("towns", []),
+                 "allowed": ok, "trip": t} for i, sha, o, c, at, ok, t in rows if i in ok_to_see]
 
     def trips(self) -> list[dict]:
-        found = [t for g in self.groups for t in self.pipe.trips(g.members, g.source, self.user) if self._open(g, t["id"])]
+        known = self.pipe.knows(self.user)
+        found = [t for g in self.groups for t in self.pipe.trips(g.members, g.source, self.user, known) if self._open(g, t["id"])]
         wider = self.pipe.repeats(found)  # shown inside the larger one: what everybody there can already see
-        return sorted(({**t, "beside": wider.get(t["id"])} for t in found if t["parent"] not in wider), key=lambda t: t["first"], reverse=True)
+        found = [t for t in found if t["parent"] not in wider]
+        covers = {t: c or [] for t, c in self.pipe.conn.execute("SELECT id, cover FROM almanac.trip WHERE id = ANY(%s)", ([t["id"] for t in found],))}
+        open_, now = ask.open_photos(self.pipe, self.user, [a for c in covers.values() for a in c]), time.monotonic()
+        self._covers = {t: (now, open_ & set(c)) for t, c in covers.items()}
+        return sorted(({**t, "beside": wider.get(t["id"]), "cover": [str(a) for a in covers[t["id"]] if a in open_]} for t in found), key=lambda t: t["first"], reverse=True)
+
+    def _cover(self, trip: str, asset: UUID) -> bool:
+        """Whether this photo may stand for a trip here. The trip and whether the shot is held back are looked up every half minute; whether
+        the photo itself is still shared and not held back, each time."""
+        at, open_ = self._covers.get(trip, (-LISTED, set()))
+        if asset not in open_ or time.monotonic() - at >= LISTED:
+            row = self.pipe.conn.execute("SELECT cover FROM almanac.trip WHERE id=%s", (trip,)).fetchone()
+            open_ = ask.open_photos(self.pipe, self.user, row[0]) if row and row[0] and self._tagged(trip)[0] else set()
+            self._covers[trip] = (time.monotonic(), open_)
+        return asset in open_ and self._still_open(asset)
+
+    def _still_open(self, asset: UUID) -> bool:
+        return bool(self.pipe.db.visible_to(self.user, [asset])) and not self.pipe.conn.execute("SELECT 1 FROM almanac.moment_asset WHERE asset_id=%s AND left_out IS NOT NULL", (asset,)).fetchone()
 
     def _open(self, group, trip: str) -> bool:
         """A trip only a partner took is open to this person while they can see every photo of it."""
@@ -102,8 +120,9 @@ class Site:
         status, typed_by, approved_by, typed = row
         return action == "approve" and status == "proposed" and (not typed or typed_by == self.user) or action == "reopen" and status == "approved" and approved_by == self.user
 
-    def _written(self):
-        """Captions of this person's trips, while every photo behind them can still be opened."""
+    def _written(self, old: bool = False):
+        """Captions of this person's trips, while every photo behind them can still be opened. old: instead those whose contact sheets
+        were drawn anew since, or are no longer allowed. These are put aside until a run writes them again."""
         ours = {g.members for g in self.groups if g.source != "album"}
         rows = self.pipe.conn.execute("SELECT c.id, c.trip_id, c.part_id, c.kind, c.position, c.photos, c.people, c.card->>'plain', c.sha, c.moments, r.members, "
                                       "r.status <> 'refused', c.sheets FROM almanac.caption c JOIN almanac.trip r ON r.id = c.trip_id WHERE " + self.pipe.THEIRS.replace("t.", "r.") + " "
@@ -112,7 +131,7 @@ class Site:
         holds = captions.standing(self.pipe.conn, [r[12] for r in rows])
         known = self.pipe.knows(self.user) if any(self.user not in r[10] for r in rows) else set()
         told = lambda r: self.user in r[10] or all(n.split()[0].casefold() in known for n in r[6].values() if n.strip())
-        return [r for r, ok in zip(rows, holds) if ok and told(r) and set(r[9]) <= set(r[12]) and tuple(sorted(r[10])) in ours and r[11] and set(r[12]) <= can]
+        return [r for r, ok in zip(rows, holds) if ok != old and told(r) and set(r[9]) <= set(r[12]) and tuple(sorted(r[10])) in ours and r[11] and set(r[12]) <= can]
 
     def captions(self) -> dict:
         """What was written, in every voice, with what the check would like a person to look at; and why anything was not written."""
@@ -131,7 +150,7 @@ class Site:
                     {"voice": known.get(v, {"name": v})["name"], "title": captions.named(a.get("title", ""), people), "text": captions.named(a.get("text") or a.get("caption") or "", people) or plain,
                      "flags": [captions.named(x, people) for x in bad], "verdict": verdict, "better": better} for v, a, bad, verdict, better in mine]})
         stopped = dict(self.pipe.conn.execute("SELECT stopped, count(*) FROM almanac.caption c JOIN almanac.trip t ON t.id = c.trip_id WHERE stopped IS NOT NULL AND " + self.pipe.THEIRS + " GROUP BY 1", (self.user, list(self.pipe.pool_members(self.user)))).fetchall())
-        return {"captions": out, "stopped": stopped, "voice": chosen, "picked": {known.get(v, {"name": v})["name"]: n for v, n in picked.items()},
+        return {"captions": out, "aside": sum(self.user in r[10] for r in self._written(old=True)), "stopped": stopped, "voice": chosen, "picked": {known.get(v, {"name": v})["name"]: n for v, n in picked.items()},
                 "voices": {k: {**v, "own": k in me.voices} for k, v in known.items()}, "trips": self._to_write([r for r in rows if self.user in r[10]], known[chosen]["prompt"] if chosen in known else "", chosen)}
 
     def _to_write(self, rows, prompt: str, voice: str) -> list[dict]:
@@ -193,8 +212,7 @@ class Site:
                 "activities": taxonomy.activities(own), "facets": taxonomy.facets(own, for_provider=True),
                 "routes": {k: {"about": r.about, "models": r.models, "how": r.how, "usd": s.usd_per_set(k)} for k, r in s.routes.items()},
                 "providers": self.pipe.recipients(self.may_send()),
-                "route": route, "places": p.places or s.places_level, "names_level": p.names or s.names_level, "signs_level": p.signs or s.signs_level, "judge_names": p.judge_names or s.judge_names_level, "health": self.health(), "sets": self.sets(),
-                "trips": self.trips(), "progress": self.progress()}
+                "route": route, "places": p.places or s.places_level, "names_level": p.names or s.names_level, "signs_level": p.signs or s.signs_level, "judge_names": p.judge_names or s.judge_names_level, "health": self.health(), "progress": self.progress()}
 
     def quality(self) -> dict:
         """Photos to judge, with the questions. Free, and stays on this server."""
@@ -206,8 +224,15 @@ class Site:
         return self.pipe.stacks(self.user)
 
     def picture(self, name: str) -> bytes | None:
-        """A contact sheet of this person's groups, or the face of someone in their own library."""
+        """A contact sheet of this person's groups, one of its photos, or the face of someone in their own library."""
         kind, _, key = name.removesuffix(".jpg").partition("/")
+        if kind in ("cover", "hero") and (of := re.fullmatch(r"([0-9a-f]{16})-([0-9a-f-]{36})", key)):  # small, and large
+            asset = UUID(of[2])
+            if not self._cover(of[1], asset):
+                return None
+            path = (self.pipe.db.previews if kind == "hero" else self.pipe.db.thumbnails)([asset])[0]
+            path = path and map_path(path, self.pipe.settings.path_map)
+            return Path(path).read_bytes() if path and Path(path).is_file() else None
         if kind == "people":
             h = self.health() or {"people": {"name_next": []}}
             path = next((x["picture"] for x in h["people"]["name_next"] if x["person"] == key), None)
@@ -241,18 +266,12 @@ class Site:
                 if file.is_file() and hashlib.sha256(data := file.read_bytes()).hexdigest() == row[8]:
                     return data
             return None
-        if kind != "sheets" or not re.fullmatch(r"(trip-)?[0-9a-f]{16}", key):
+        if kind != "sheets" or not re.fullmatch(r"[0-9a-f]{16}", key):
             return None
         c = self.pipe.conn
-        if key.startswith("trip-"):
-            row = c.execute("SELECT members, cover_sha, cover FROM almanac.trip WHERE id=%s", (key[5:],)).fetchone()
-            ok = bool(row) and any(g.members == tuple(sorted(row[0])) for g in self.groups)
-            shown = row[2] if row else None
-            ok = ok and shown is not None and set(shown) <= ask.open_photos(self.pipe, self.user, shown)  # none held back since
-        else:
-            row = c.execute("SELECT owner_id, sheet_sha FROM almanac.moment WHERE id=%s", (key,)).fetchone()
-            shown = [r[0] for r in c.execute("SELECT asset_id FROM almanac.moment_asset WHERE moment_id=%s AND left_out IS NULL", (key,))]
-            ok = bool(row) and row[0] in self.may_send()
+        row = c.execute("SELECT owner_id, sheet_sha FROM almanac.moment WHERE id=%s", (key,)).fetchone()
+        shown = [r[0] for r in c.execute("SELECT asset_id FROM almanac.moment_asset WHERE moment_id=%s AND left_out IS NULL", (key,))]
+        ok = bool(row) and row[0] in self.may_send()
         path = self.pipe.sheets / f"{key}.jpg"
         if not ok or not shown or not path.is_file() or not set(shown) <= self.pipe.db.visible_to(self.user, shown):
             return None
@@ -451,7 +470,7 @@ class People:
             return self._made.setdefault(("office", user), Admin(self.office, user, self.recent, self.access, self.office_lock))
 
 
-SHOWN = ("state", "progress", "trips", "captions", "quality", "stacks")
+SHOWN = ("state", "progress", "trips", "sets", "captions", "quality", "stacks")
 SAID = ("profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "score",
         "everyone", "costs", "keys")
 COOKIE, MARK = "almanac", "almanac_away"
@@ -484,7 +503,7 @@ def place(peer: str, told: list[str], proxy: str | None) -> str:
 def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str | None = None, web: Path | None = None, proxy: str | None = None) -> ThreadingHTTPServer:
     """token: a secret address that signs the first person in. Only for a page that listens on this machine alone.
 
-    /api/... answers in JSON, /classic/ is the older page with the parts that have not moved yet, everything else are the built pages."""
+    /api/... answers in JSON, everything else are the built pages."""
     access, root = people.access, (web or WEB).resolve()
 
     class Handler(BaseHTTPRequestHandler):
@@ -494,7 +513,8 @@ def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str
                          ("Referrer-Policy", "no-referrer"), ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY"), *((k.replace("_", "-"), v) for k, v in more.items())):
                 self.send_header(k, v)
             self.end_headers()
-            self.wfile.write(data)
+            if self.command != "HEAD":
+                self.wfile.write(data)
 
         def cookie(self, name: str = COOKIE) -> str | None:
             try:
@@ -523,6 +543,7 @@ def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str
 
         def built(self, path: str):
             """A file of the built pages. They hold no data of anybody, so scripts and pictures of the page need no login."""
+            path = path.rstrip("/")
             for name in (path, f"{path}.html", f"{path}/index.html") if path else ("index.html",):
                 file = (root / name).resolve()
                 if file.is_relative_to(root) and file.is_file() and file.suffix in TYPES:
@@ -564,15 +585,13 @@ def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str
                 return self.reply(403, data=str(e).encode())
             except psycopg.Error:
                 return self.reply(503, data=b"The database did not answer. Please try again.")
-            if first not in ("api", "classic"):
+            if first != "api":
                 if user is None and "." not in path:
                     path = "signin"
                 return self.built(path)
             if user is None:
                 return self.reply(401, data=b"Please sign in.")
-            if first == "classic" and rest in ("", "admin.js"):
-                self.reply(200, *((TYPES[".html"], PAGE.read_bytes()) if not rest else (TYPES[".js"], PAGE.with_name("admin.js").read_bytes())))
-            elif rest in SHOWN:
+            if rest in SHOWN:
                 self.answer(lambda: getattr(people.site(user), rest)(), people.lock)
             elif rest in ("home", "people", "usage"):
                 self.answer(lambda: getattr(people.admin(user), rest)(), people.office_lock)
@@ -583,6 +602,11 @@ def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str
             else:
                 self.reply(404)
 
+        def do_HEAD(self):
+            """The pages ask this way whether a next page is there, before somebody goes to it. Only for the pages themselves: it opens no session."""
+            path = self.path.partition("?")[0].strip("/")
+            self.reply(404) if path == "signin/back" or path.partition("/")[0] == "api" else self.built(path)
+
         def do_POST(self):
             size = self.headers.get("Content-Length") or ""
             if not size.isdecimal() or not 0 < int(size) < 400_000 or not self.ours():
@@ -590,7 +614,7 @@ def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str
                 return self.reply(403 if size.isdecimal() else 400, data=b"This did not come from the page itself.")
             body = self.rfile.read(int(size))
             first, _, path = self.path.removeprefix("/").partition("/")
-            if first not in ("api", "classic"):
+            if first != "api":
                 return self.reply(404)
             try:
                 if path == "signin":
@@ -611,7 +635,7 @@ def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str
                 return self.reply(400, data=b"This could not be read.")
             except psycopg.Error:
                 return self.reply(503, data=b"The database did not answer. Please try again.")
-            if path in ("run", "price", "spending", "access"):
+            if path in ("run", "price", "spending", "start", "access"):
                 self.answer(lambda: people.admin(user).post(path, json.loads(body)), people.office_lock)
             elif path in SAID:
                 self.answer(lambda: people.site(user).post(path, json.loads(body)), people.lock)

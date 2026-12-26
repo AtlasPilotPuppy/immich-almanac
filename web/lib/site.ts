@@ -1,0 +1,44 @@
+import { useApi } from "@/lib/api";
+
+export type Keys = { n: number; auto: number; wish: number | null; top: boolean; days: number; big: number; feasts: number; standout: number };
+export type Trip = {
+  id: string; kind: "trip" | "journey" | "chapter" | "day"; parent: string | null; beside: string | null; members: string[]; source: "own" | "partners" | "album";
+  status: "proposed" | "approved" | "published" | "refused"; dates: string; first: string; last: string; title: string; typed: boolean; description: string; flags: string[];
+  people: string[]; maybe: string[]; titled: string[]; ideas: [string, string][]; by: Record<string, number>; photos: number; left_out: number; held: number; looked_at: number; activities: string[];
+  chosen: number; prints: number; album: { name: string; share: number } | null; keys: Keys | null; weight: number | null; written: boolean; cover: string[];
+};
+export type Sheet = { id: string; sha: string; owner: string; at: string; towns: string[]; allowed: boolean; trip: string | null };
+export type Group = { name: string | null; activities: Record<string, string> };
+export type Scoring = { to: string[]; what: string };
+export type Profile = {
+  hobbies: string[]; own: Record<string, Group>; household: string[]; apart: string[]; relations: Record<string, string>; periods: Record<string, [string | null, string | null]>;
+  route: string | null; places: string | null; names: string | null; signs: string | null; judge_names: string | null; graph: boolean; score: Scoring | false | null; done: boolean; consent: boolean | null;
+};
+export type Everyone = { cloud: boolean; every_hours: number; everybody: boolean; score: Scoring | null; least: number | null; longest: number; keys: number; choices: { hours: number[]; least: (number | null)[]; longest: number[]; keys: number[] } };
+type Jobs = { queued?: number; running?: number; done?: number; dead?: number };
+export type Progress = { build: "" | "running" | "failed"; score: Jobs; detect: Jobs; publish: Jobs; caption: Jobs; budget: number; spent: number; problem: string | null };
+export type Life = { ids: string[]; name: string; partner: boolean; weeks: number; of: number };
+export type Health = {
+  photos: number; years: { period: string; photos: number; place: number; place_after_filling: number; camera: number; received: number; screenshots: number }[]; advice: { what: string; do: string }[];
+  people: { named: number; photos_with_a_name: number; photos_with_faces: number; name_next: { person: string; photos: number }[] }; known: { person: string; name: string; photos: number }[];
+  lives: Life[]; together: Record<string, { guess: string | null; shared: string }>;
+};
+export type Me = {
+  user: string; names: Record<string, string>; groups: { source: string; members: string[] }[]; profile: Profile; everyone: Everyone; alerts: string[];
+  consent_default: "opt_in" | "opt_out";
+  scoring: { to: string[]; what: string; usd: number; on: boolean; least: number }; graph: { on: boolean; occasions: number; changed: string | null; nodes: Record<string, number> };
+  activities: Record<string, { name: string; activities: Record<string, string> }>; facets: Record<string, { name: string; ask: string; min: number; max?: number; options: Record<string, string> }>;
+  routes: Record<string, { about: string; models: string[]; how: "vote" | "cascade" | "first"; usd: number }>; providers: string[]; route: string; places: string; names_level: string; signs_level: string; judge_names: string;
+  health: Health | null; progress: Progress;
+};
+
+/** What the server knows of the person who is signed in, and how far their work is. */
+export const useMe = () => useApi<Me>("state");
+export const useTrips = () => useApi<Trip[]>("trips");
+export const useSheets = () => useApi<Sheet[]>("sets");
+export const useProgress = () => useApi<Progress>("progress", { refreshInterval: (p) => (p?.build === "running" ? 3000 : 0) });
+
+/** Trips that stand for themselves: neither a part of another one here nor a smaller copy of it. */
+export const tops = (all: Trip[]) => { const ids = new Set(all.map((t) => t.id)); return all.filter((t) => !ids.has(t.parent ?? "") && !ids.has(t.beside ?? "")); };
+export const root = (all: Trip[], id: string | null): string => { const t = all.find((x) => x.id === id); return t?.parent && all.some((x) => x.id === t.parent) ? root(all, t.parent) : (t?.id ?? ""); };
+export const waiting = (s?: Sheet[]) => s?.filter((x) => !x.allowed) ?? [];

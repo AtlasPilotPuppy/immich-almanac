@@ -1,6 +1,6 @@
 # Roadmap
 
-Each phase is implemented from the specs named. Scope is 2022 onward until Phase 7.
+Each phase is implemented from the specs named. How far back it goes is a setting: "Start with photos from" on the Settings page.
 
 | Phase | Build | Specs | Exit criteria |
 |---|---|---|---|

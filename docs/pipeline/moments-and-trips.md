@@ -66,6 +66,10 @@ The date in the name or folder is the starting point for the later history corre
 **The same camera model** in somebody else's hand looks like an own camera. A short stretch of places that nobody could have reached
 and left in the time between the longer stretches around it is taken as received.
 
+**A photo of a screen, a monitor or a strip of film** keeps a picture of something else, taken to pass it on or to copy it. Such photos count as documents:
+they are on no contact sheet and in no trip, wherever they were taken. The local model compares each photo with sentences for these and for what is
+easily taken for them (somebody looking at a phone, a television, a drone controller). They are listed under Held back with this reason, and a person can put one back.
+
 Exclude from moments: screenshots and documents, always; forwarded media and suspected scans of old photos.
 Received or saved pictures are found by file name (`-WA1234`, `Screenshot...`) or by having no camera
 make in a moment where most photos have one. Say why a photo was left out and let the user put it

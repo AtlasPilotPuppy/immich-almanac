@@ -31,6 +31,7 @@ from benchkit.local import _predict, _save, _unit
 from benchkit.tasks import FAMILY, SAMPLE, best_photos, facets, fingerprint, jpeg, own_names, screened, sheet, taxonomy, tiles
 
 LOCAL = DATA.parents[1] / "local"  # ids and paths stay here, outside the folder the key container sees
+SINCE = os.environ.get("BENCH_SINCE", "1900-01-01")  # only photos from this day on
 
 def vectors():
     import psycopg
@@ -45,8 +46,8 @@ def vectors():
             join lateral (select path from asset_file where "assetId" = a.id and type = 'preview'
                           order by "isEdited" desc limit 1) f on true
             where a.type = 'IMAGE' and a."deletedAt" is null and a.visibility = 'timeline'
-              and a."localDateTime" >= '2022-01-01'
-            order by a."ownerId", a."localDateTime", a.id""", binary=True)
+              and a."localDateTime" >= %s
+            order by a."ownerId", a."localDateTime", a.id""", (SINCE,), binary=True)
         meta, vecs = [], []
         for *row, vec in cur:
             meta.append(row)

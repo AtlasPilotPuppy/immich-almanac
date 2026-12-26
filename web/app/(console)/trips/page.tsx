@@ -1,0 +1,117 @@
+"use client";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useState } from "react";
+import { ArrowLeft, ArrowRight, BookImage, Check, CheckCircle2, Loader2, Search, Star, Undo2 } from "lucide-react";
+import { toast } from "sonner";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Slider } from "@/components/ui/slider";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
+import { Intro, Large, Loading, Nothing, Photo, Suggest } from "@/components/bits";
+import { Picks } from "@/components/picks";
+import { Warn } from "@/components/run";
+import { tell } from "@/lib/api";
+import { count, list, num } from "@/lib/format";
+import { tops, useMe, useSheets, useTrips, waiting, type Me, type Trip } from "@/lib/site";
+import { cn } from "@/lib/utils";
+
+const KIND = { trip: "", journey: "Journey", chapter: "Part of the journey", day: "Big day" };
+const STATUS = { proposed: "", approved: "Album is being made", published: "Album made", refused: "Not an album" };
+const pic = (t: Trip, a: string, size: "cover" | "hero" = "cover") => `/api/${size}/${t.id}-${a}.jpg`;
+/** Four that lie apart, so that one sees more than the first morning. */
+const some = (l: string[], n: number) => (l.length <= n ? l : Array.from({ length: n }, (_, i) => l[Math.floor(((i + 0.5) * l.length) / n)]));
+
+function Mosaic({ t }: { t: Trip }) {
+  const l = some(t.cover, 4);
+  if (!l.length) return <div className="grid aspect-3/2 place-items-center bg-muted text-sm text-muted-foreground">No photo to show</div>;
+  if (l.length < 4) return <Photo src={pic(t, l[0], "hero")} alt="" className="block aspect-3/2 w-full object-cover" />;
+  return <div className="grid aspect-3/2 grid-cols-3 grid-rows-3 gap-0.5">{l.map((a, i) => <Photo key={a} src={pic(t, a, i ? "cover" : "hero")} alt="" className={cn("size-full min-h-0 object-cover", i === 0 && "col-span-2 row-span-3")} />)}</div>;
+}
+
+function Tile({ t, me, all }: { t: Trip; me: Me; all: Trip[] }) {
+  const parts = all.filter((x) => x.parent === t.id && x.kind === "chapter").length, others = t.members.filter((m) => m !== me.user).map((m) => me.names[m]);
+  return (
+    <Link href={`/trips?id=${t.id}`} className="group overflow-hidden rounded-xl border bg-card outline-none transition-shadow hover:shadow-md focus-visible:ring-3 focus-visible:ring-ring">
+      <Mosaic t={t} />
+      <div className="grid gap-1 p-4"><h3 className="leading-snug font-medium">{t.title}</h3><p className="text-sm text-muted-foreground">{num(t.chosen)} of {count(t.photos, "photo")}{parts ? `, ${count(parts, "part")}` : ""}</p>
+        <div className="mt-1 flex flex-wrap gap-1.5">{t.status !== "proposed" && <Badge variant="secondary">{STATUS[t.status]}</Badge>}{KIND[t.kind] && <Badge variant="outline">{KIND[t.kind]}</Badge>}{others.length > 0 && <Badge variant="outline">{t.members.includes(me.user) ? "With" : "Only"} {list(others)}</Badge>}{t.written && <Badge variant="outline">Written</Badge>}{t.flags.length > 0 && <Badge variant="outline" className="text-warn">Please check</Badge>}</div></div>
+    </Link>
+  );
+}
+
+function KeyPictures({ t, done }: { t: Trip; done: (t: Partial<Trip>) => void }) {
+  const k = t.keys!, [n, setN] = useState(k.n), [busy, setBusy] = useState(false), max = Math.max(20, Math.min(60, k.auto * 2));
+  const why = ([[k.big, "big day"], [k.feasts, "celebration"], [k.standout, "standout moment"]] as const).filter(([x]) => x).map(([x, w]) => count(x, w));
+  const set = async (to: number | null) => { setBusy(true); const r = await tell<{ trip: Trip }>("keys", { trip: t.id, n: to }); setBusy(false); if (r) { done(r.trip); setN(r.trip.keys!.n); } };
+  return (
+    <Card><CardHeader><CardTitle>Key pictures</CardTitle><CardDescription>The few photos that stand for the trip. Each gets a caption of its own, which costs the most per photo.{k.top ? " This trip is special enough for the best writer." : ""}</CardDescription></CardHeader>
+      <CardContent className="grid gap-3"><div className="flex items-center gap-4"><Slider aria-label="Number of key pictures" min={0} max={max} step={1} value={[n]} onValueChange={([x]) => setN(x)} /><b className="w-8 text-right text-2xl font-semibold tabular-nums">{n}</b></div>
+        <p className="text-xs text-muted-foreground">{k.wish === null ? `Worked out from ${list([count(k.days, "day"), ...why])}.` : `Your number. Without it, it would be ${k.auto}.`}</p>
+        <div className="flex gap-2">{n !== k.n && <Button size="sm" disabled={busy} onClick={() => set(n)}>{busy && <Loader2 className="animate-spin" />}Use {n}</Button>}{k.wish !== null && <Button size="sm" variant="outline" disabled={busy} onClick={() => set(null)}><Undo2 />Back to {k.auto}</Button>}</div></CardContent></Card>
+  );
+}
+
+function Detail({ t, me, all, put }: { t: Trip; me: Me; all: Trip[]; put: (t: Partial<Trip>) => void }) {
+  const [name, setName] = useState(t.title), [text, setText] = useState(t.description), [used, setUsed] = useState<string[]>([]), [busy, setBusy] = useState(""), [big, setBig] = useState<string | null>(null);
+  const open = t.status === "proposed", mine = t.members.includes(me.user), up = all.find((x) => x.id === t.parent), partner = me.groups.some((g) => g.source === "partners");
+  const parts = all.filter((x) => x.parent === t.id && x.kind !== "trip").sort((a, b) => a.first.localeCompare(b.first)), chapters = parts.filter((x) => x.kind === "chapter"), days = parts.filter((x) => x.kind === "day"), wider = all.filter((x) => x.beside === t.id);
+  const act = async (action: string, say: string) => { setBusy(action); const r = await tell<{ trip: Trip }>("trip", { id: t.id, action, ...(open ? { title: name, description: text } : {}) }); setBusy(""); if (r) { put(r.trip); setName(r.trip.title); setText(r.trip.description); toast.success(say); } };
+  const also = (key: string, x: string) => { setText(`${text.trim()} ${x}`.trim()); setUsed([...used, key]); }, left = <T,>(l: T[], key: (x: T) => string) => l.filter((x) => !used.includes(key(x)));
+  const owns = left(t.titled, (x) => `t${x}`), maybe = left(t.maybe, (x) => `m${x}`), ideas = left(t.ideas, ([x]) => `i${x}`), changed = name !== t.title || text !== t.description;
+  const by = Object.entries(t.by).map(([o, n]) => `${num(n)} by ${me.names[o] ?? "others, from a shared album"}`), wait = (a: string) => busy === a && <Loader2 className="animate-spin" />;
+  const alone = t.source === "own" && partner && !(t.kind in { chapter: 1, day: 1 }) ? (mine ? "Only you were on this one, so the album is yours alone." : `Only ${me.names[t.members[0]]} was on this one. You see it because you share your libraries. The album is made in your Immich and shared with ${me.names[t.members[0]]}.`) : null;
+  return (
+    <div className="grid gap-4 md:gap-6">
+      <div className="flex flex-wrap items-center gap-2"><Button asChild variant="ghost" size="sm"><Link href={up ? `/trips?id=${up.id}` : "/trips"}><ArrowLeft />{up ? up.title : "All trips"}</Link></Button>{KIND[t.kind] && <Badge variant="outline">{t.kind === "day" && (t.weight ?? 0) >= 2.5 ? "One of the days that mattered most" : KIND[t.kind]}</Badge>}{!open && <Badge variant="secondary">{t.status === "published" && <CheckCircle2 />}{STATUS[t.status]}</Badge>}</div>
+      <div className="grid items-start gap-4 md:gap-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+        <div className="grid gap-2">{t.cover[0] ? <button type="button" onClick={() => setBig(t.cover[0])} aria-label="Open large" className="overflow-hidden rounded-xl outline-none focus-visible:ring-3 focus-visible:ring-ring"><Photo eager src={pic(t, t.cover[0], "hero")} alt="Photo from this trip" className="block aspect-3/2 w-full object-cover" /></button> : <Mosaic t={t} />}
+          <div className="grid grid-cols-6 gap-2">{t.cover.slice(1, 13).map((a) => <button key={a} type="button" onClick={() => setBig(a)} aria-label="Open large" className="overflow-hidden rounded-lg outline-none focus-visible:ring-3 focus-visible:ring-ring"><Photo src={pic(t, a)} alt="" className="block aspect-square w-full object-cover" /></button>)}</div></div>
+        <Card><CardHeader><CardTitle>Album</CardTitle><CardDescription>{t.dates}{t.people.length ? `, with ${list(t.people)}` : ""}</CardDescription></CardHeader><CardContent className="grid gap-4">
+          {alone && <p className="text-sm text-muted-foreground">{alone}</p>}
+          <div className="grid gap-1.5"><Label htmlFor="name">Name</Label><Input id="name" value={name} maxLength={200} disabled={!open} onChange={(e) => setName(e.target.value)} />{open && owns.length > 0 && <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">Your own albums from these days: {owns.map((x) => <Suggest key={x} title="Use as the name" onClick={() => { setName(x); setUsed([...used, `t${x}`]); }}>{x}</Suggest>)}</div>}</div>
+          <div className="grid gap-1.5"><Label htmlFor="text">Description</Label><Textarea id="text" rows={4} value={text} maxLength={2000} disabled={!open} onChange={(e) => setText(e.target.value)} />
+            {open && maybe.length > 0 && <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">In a photo or two. Were they there? {maybe.map((x) => <Suggest key={x} title="Add to the description" onClick={() => also(`m${x}`, `With ${x}.`)}>{x}</Suggest>)}</div>}
+            {open && ideas.length > 0 && <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">Nearby, if you were there: {ideas.map(([x, why]) => <Suggest key={x} title={why} onClick={() => also(`i${x}`, `${x}.`)}>{x}</Suggest>)}</div>}</div>
+          {t.flags.length > 0 && <Warn>Please check: {t.flags.join("; ")}.{t.flags.some((x) => x.startsWith("the name ")) && " This is not in the facts: it is what the writer knows, or a mistake."}</Warn>}
+          {t.album && <Warn>Your album “{t.album.name}” already holds {Math.round(t.album.share * 100)}% of these.</Warn>}
+          {t.status === "published" && <p className="text-sm text-good">Everyone on this trip can see the album in Immich.</p>}
+          <div className="flex flex-wrap gap-2">{open ? <><Button disabled={!!busy || !name.trim() || !t.chosen} onClick={() => act("approve", "The album is being made.")}>{wait("approve") || <BookImage />}{t.members.length > 1 || !mine ? "Make the shared album" : "Make the album"}</Button>{mine && <><Button variant="outline" disabled={!!busy || !changed} onClick={() => act("save", "Saved.")}>{wait("save") || <Check />}Save words</Button><Button variant="ghost" disabled={!!busy} onClick={() => act("refuse", "It will not be proposed again.")}>Not an album</Button></>}</> : t.status !== "published" && <Button variant="outline" disabled={!!busy} onClick={() => act("reopen", "It is open again.")}><Undo2 />Undo</Button>}</div>
+          <p className="border-t pt-3 text-xs text-muted-foreground"><b className="font-medium text-foreground">{num(t.chosen)} of {count(t.photos, "photo")} for the album{t.prints ? `, ${num(t.prints)} worth a print` : ""}.</b> {by.join(", ")}. Left out: {num(t.left_out - t.held)} repeated or received pictures, screenshots and documents{t.held ? <>, and {num(t.held)} that look private (<Link href="/held" className="underline underline-offset-4">Held back</Link>)</> : null}. {t.looked_at ? `The models looked at ${count(t.looked_at, "occasion")}: ${t.activities.join(", ") || "nothing clear"}.` : "No model has looked at it yet: the name comes from dates and places only."}</p>
+          {open && t.kind === "trip" && !t.people.length && t.activities.some((a) => /children|family|meals|birthday/.test(a)) && <Warn>This looks like a visit. Name the people in Immich, or write who it was with.</Warn>}</CardContent></Card>
+      </div>
+      {parts.length > 0 && <Card><CardHeader><CardTitle>{[chapters.length && count(chapters.length, "part"), days.length && count(days.length, "big day")].filter(Boolean).join(" and ")}</CardTitle><CardDescription>Make one album for the whole journey, one for each part, or both.</CardDescription></CardHeader><CardContent className="grid gap-4">
+        {days.some((d) => d.weight) && <ol className="grid gap-1.5 text-sm">{[...days].sort((a, b) => (b.weight ?? 0) - (a.weight ?? 0)).slice(0, 5).map((d) => <li key={d.id}><Link href={`/trips?id=${d.id}`} className="inline-flex items-baseline gap-2 underline-offset-4 hover:underline"><Star className="size-3.5 shrink-0 translate-y-0.5 text-chart-4" />{d.title.replace(`, ${d.dates}`, "")}<span className="text-muted-foreground">{d.dates}</span></Link></li>)}</ol>}
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{parts.map((x) => <Tile key={x.id} t={x} me={me} all={all} />)}</div></CardContent></Card>}
+      {wider.length > 0 && <Card><CardHeader><CardTitle>For everyone who was there</CardTitle><CardDescription>A smaller album, with only the photos all of you can see already. Each of them can add their own photos in Immich.</CardDescription></CardHeader><CardContent className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{wider.map((x) => <Tile key={x.id} t={x} me={me} all={all} />)}</CardContent></Card>}
+      <Card><CardHeader><CardTitle>What goes in</CardTitle><CardDescription>Picked from quality, what a photo expresses, and who and what is in it. Your choice always wins.</CardDescription></CardHeader><CardContent><Picks key={t.id} trip={t} changed={(chosen, prints) => put({ id: t.id, chosen, prints })} /></CardContent></Card>
+      {t.keys && open && <div className="lg:max-w-xl"><KeyPictures key={`${t.id}${t.keys.n}`} t={t} done={put} /></div>}
+      <Large src={big && pic(t, big, "hero")} alt="Photo from this trip" close={() => setBig(null)} />
+    </div>
+  );
+}
+
+function Trips() {
+  const { data: me } = useMe(), { data: all, mutate } = useTrips(), { data: sheets } = useSheets(), id = useSearchParams().get("id"), [view, setView] = useState("open"), [find, setFind] = useState("");
+  if (!me || !all) return <Loading tall />;
+  const t = all.find((x) => x.id === id), put = (n: Partial<Trip>) => mutate(all.map((x) => (x.id === n.id ? { ...x, ...n } : x)), false);
+  if (t) return <Detail key={t.id} t={t} me={me} all={all} put={put} />;
+  const mine = tops(all), open = mine.filter((x) => x.status === "proposed"), views: Record<string, [string, Trip[]]> = { open: ["To decide", open.filter((x) => !x.album)], album: ["In one of your albums already", open.filter((x) => x.album)], done: ["Decided", mine.filter((x) => x.status !== "proposed")] };
+  const pool = me.groups.find((g) => g.source === "partners"), n = waiting(sheets).length, word = find.trim().toLowerCase(), shown = views[view][1].filter((x) => !word || [x.title, x.description, ...x.people, ...x.activities].join(" ").toLowerCase().includes(word));
+  return (
+    <div className="grid gap-4 md:gap-6">
+      {id && <Warn>This trip is not here any more. The last update may have cut it differently.</Warn>}
+      <Intro>Trips found in your photos, each as a proposal for an album. Nothing is made in Immich until you say so.{pool && ` ${list(pool.members.map((m) => me.names[m]))} share everything, so a trip you took together uses the photos of both, and its album is shared.`}</Intro>
+      {n > 0 && <div className="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm"><p className="min-w-52 flex-1">{count(n, "contact sheet")} wait for your look. Until then many titles come from dates and places only.</p><Button asChild size="sm" variant="outline"><Link href="/look">Quick look<ArrowRight /></Link></Button></div>}
+      <div className="flex flex-wrap items-center gap-3"><Tabs value={view} onValueChange={setView}><TabsList className="h-auto flex-wrap">{Object.entries(views).map(([k, [name, l]]) => <TabsTrigger key={k} value={k}>{name} <span className="text-muted-foreground tabular-nums">{l.length}</span></TabsTrigger>)}</TabsList></Tabs>
+        <div className="relative min-w-52 flex-1 sm:max-w-xs"><Search className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" /><Input value={find} onChange={(e) => setFind(e.target.value)} placeholder="Place, person or activity" aria-label="Find a trip" className="pl-8" /></div></div>
+      {shown.length ? <div className="grid gap-4 sm:grid-cols-2 md:gap-6 xl:grid-cols-3">{shown.map((x) => <Tile key={x.id} t={x} me={me} all={all} />)}</div> : <Nothing>{word ? "No trip matches this." : "Nothing here."}</Nothing>}
+    </div>
+  );
+}
+
+export default function Page() { return <Suspense fallback={<Loading tall />}><Trips /></Suspense>; }

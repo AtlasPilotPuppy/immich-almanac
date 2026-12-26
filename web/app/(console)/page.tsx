@@ -8,21 +8,20 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Columns, Daily } from "@/components/charts";
 import { PlanOne, RunCard } from "@/components/run";
 import { openRun, useApi, useHome, type Person, type Usage } from "@/lib/api";
-import { count, list, nice, num, short, usd } from "@/lib/format";
-
-type State = { sets: { allowed: boolean }[]; trips: { id: string; status: string; parent: string | null; beside: string | null; album: unknown }[] };
+import { tops, useSheets, useTrips, waiting } from "@/lib/site";
+import { always, count, from, list, nice, num, short, usd } from "@/lib/format";
 
 const Tile = ({ name, value, more }: { name: string; value?: string; more?: string }) => (
   <Card size="sm"><CardHeader><CardDescription>{name}</CardDescription><div className="text-2xl font-semibold">{value ?? <Skeleton className="h-8 w-24" />}</div>{more && <p className="text-xs text-muted-foreground">{more}</p>}</CardHeader></Card>);
 
 export default function Overview() {
-  const { data: home } = useHome(), { data: crowd } = useApi<Person[]>("people"), { data: usage } = useApi<Usage>("usage"), { data: state } = useApi<State>("state");
+  const { data: home } = useHome(), { data: crowd } = useApi<Person[]>("people"), { data: usage } = useApi<Usage>("usage"), { data: trip } = useTrips(), { data: sets } = useSheets();
   if (!home) return <div className="grid gap-4"><Skeleton className="h-40" /><Skeleton className="h-64" /></div>;
   const run = openRun(home), sum = (k: "images" | "kept" | "trips" | "scored") => crowd?.reduce((a, c) => a + c[k], 0), miss = home.needed.filter((p) => !home.services.worker.providers?.includes(p));
   const years = new Map<string, number>(); crowd?.forEach((c) => Object.entries(c.years).forEach(([y, n]) => years.set(y, (years.get(y) ?? 0) + n)));
   const all = [...years].sort(), first = Number(all.find(([, n]) => n > 500)?.[0] ?? 0), last = Number(all.at(-1)?.[0] ?? 0);
-  const trips = state?.trips.filter((t) => t.status === "proposed" && !t.album && !state.trips.some((x) => x.id === t.parent || x.id === t.beside)).length ?? 0, sheets = state?.sets.filter((s) => !s.allowed).length ?? 0;
-  const todo = [{ n: trips, say: `${count(trips, "trip")} to decide on`, to: "/classic/#trips" }, { n: sheets, say: `${count(sheets, "contact sheet")} nobody has looked at`, to: "/classic/#look" }].filter((t) => t.n);
+  const trips = tops(trip ?? []).filter((t) => t.status === "proposed" && !t.album).length, sheets = waiting(sets).length;
+  const todo = [{ n: trips, say: `${count(trips, "trip")} to decide on`, to: "/trips" }, { n: sheets, say: `${count(sheets, "contact sheet")} nobody has looked at`, to: "/look" }].filter((t) => t.n);
   const process = [{ name: "Runner", ok: home.services.runner.ok, say: home.services.runner.ok ? "Sorts libraries and plans what a run sends." : "Until it is started, a run does not move: almanac watch" },
     { name: "Worker", ok: home.services.worker.ok && !miss.length, say: !home.services.worker.ok ? "Until it is started, nothing is sent: almanac work" : miss.length ? `It has no key for ${list(miss.map(nice))}.` : `Sends to ${list((home.services.worker.providers ?? []).map(nice))}. Only this process holds the keys.` }];
   return (
@@ -36,11 +35,11 @@ export default function Overview() {
         <Card className="lg:col-span-2"><CardHeader><CardTitle>Spending</CardTitle><CardDescription>The last 14 days, by step</CardDescription><CardAction><Button asChild variant="ghost" size="sm"><Link href="/costs">Costs<ArrowRight /></Link></Button></CardAction></CardHeader>
           <CardContent>{usage ? <Daily rows={usage.rows} days={14} /> : <Skeleton className="h-64" />}<Progress value={Math.min(100, (100 * home.spent) / (home.budget || 1))} className="mt-4" aria-label="Spent of the budget" /><p className="mt-2 text-xs text-muted-foreground">{usd(home.spent)} of {usd(home.budget)}. Nothing is sent once the budget is reached.</p></CardContent></Card>
         <div className="grid content-start gap-4 md:gap-6">
-          <Card><CardHeader><CardTitle>Waiting for you</CardTitle></CardHeader><CardContent className="grid gap-1">{!state ? <Skeleton className="h-16" /> : todo.length ? todo.map((t) => <a key={t.to} href={t.to} className="-mx-2 flex items-center gap-2 rounded-md px-2 py-2 text-sm hover:bg-muted">{t.say}<ArrowRight className="ml-auto size-4 text-muted-foreground" /></a>) : <p className="text-sm text-muted-foreground">Nothing.</p>}</CardContent></Card>
+          <Card><CardHeader><CardTitle>Waiting for you</CardTitle></CardHeader><CardContent className="grid gap-1">{!trip || !sets ? <Skeleton className="h-16" /> : todo.length ? todo.map((t) => <Link key={t.to} href={t.to} className="-mx-2 flex items-center gap-2 rounded-md px-2 py-2 text-sm hover:bg-muted">{t.say}<ArrowRight className="ml-auto size-4 text-muted-foreground" /></Link>) : <p className="text-sm text-muted-foreground">Nothing.</p>}</CardContent></Card>
           <Card><CardHeader><CardTitle>Behind this page</CardTitle></CardHeader><CardContent className="grid gap-3">{process.map((x) => <div key={x.name} className="flex gap-3 text-sm">{x.ok ? <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-good" /> : <CircleX className="mt-0.5 size-4 shrink-0 text-destructive" />}<div><b className="font-medium">{x.name}</b> {x.ok ? "is running" : "needs attention"}<p className="text-muted-foreground">{x.say}</p></div></div>)}</CardContent></Card>
         </div>
       </div>
-      <Card><CardHeader><CardTitle>Images by year</CardTitle><CardDescription>Everybody together. The colour marks the years since {home.recent.slice(0, 4)}, which come first.</CardDescription></CardHeader>
+      <Card><CardHeader><CardTitle>Images by year</CardTitle><CardDescription>Everybody together.{!always(home.recent) && ` The colour marks the photos since ${from(home.recent)}, which come first.`}</CardDescription></CardHeader>
         <CardContent>{crowd ? <Columns label="images" strong={(y) => y >= home.recent.slice(0, 4)} data={Array.from({ length: Math.max(0, last - first + 1) }, (_, i) => ({ x: String(first + i), n: years.get(String(first + i)) ?? 0 }))} /> : <Skeleton className="h-52" />}</CardContent></Card>
     </div>
   );

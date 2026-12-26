@@ -1,23 +1,30 @@
 "use client";
 import { useEffect, useState } from "react";
-import { ArrowRight, Loader2 } from "lucide-react";
+import Link from "next/link";
+import { ArrowRight, ChevronDown, CircleHelp, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Pick } from "@/components/bits";
 import { PriceTable, RunCard, StateBadge } from "@/components/run";
 import { openRun, post, tell, useApi, useHome, type Home, type Person, type Price, type Step } from "@/lib/api";
-import { count, inside, num, span, STEP, usd, when } from "@/lib/format";
+import { RUN } from "@/lib/explain";
+import { always, count, from, inside, num, span, STEP, usd, when } from "@/lib/format";
 
 const ABOUT: Record<Step, string> = { score: "Quality and feeling of the best frame of each view. It decides what goes into an album.", label: "What was done and seen, from one contact sheet for each occasion.", write: "Needs labels. The best writer works on special trips only." };
 
-function Pick({ id, children, about, control }: { id: string; children: React.ReactNode; about: string; control: React.ReactNode }) {
-  return <Label htmlFor={id} className="flex cursor-pointer items-start gap-3 rounded-lg border p-3 font-normal transition-colors hover:bg-muted/50 has-data-checked:border-primary/50 has-data-checked:bg-primary/5 has-disabled:cursor-default has-disabled:opacity-60"><span className="mt-0.5">{control}</span><span className="grid gap-1 leading-snug"><span className="font-medium">{children}</span><span className="text-xs text-muted-foreground">{about}</span></span></Label>;
+function How() {
+  return (
+    <Collapsible><Card size="sm"><CardHeader><CollapsibleTrigger className="flex w-full items-center gap-2 text-left outline-none focus-visible:underline [&[data-state=open]>svg:last-child]:rotate-180"><CircleHelp className="size-4 text-muted-foreground" /><CardTitle className="text-sm">What does a run do?</CardTitle><ChevronDown className="ml-auto size-4 transition-transform" /></CollapsibleTrigger></CardHeader>
+      <CollapsibleContent><CardContent><ol className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">{RUN.map(([name, say], i) => <li key={name} className="text-sm"><b className="flex items-center gap-2 font-medium"><span className="grid size-6 place-items-center rounded-full bg-primary/10 text-xs text-primary">{i + 1}</span>{name}</b><p className="mt-1.5 text-muted-foreground">{say}</p></li>)}</ol></CardContent></CollapsibleContent></Card></Collapsible>
+  );
 }
 
 function Planner({ home, crowd }: { home: Home; crowd: Person[] }) {
@@ -34,13 +41,13 @@ function Planner({ home, crowd }: { home: Home; crowd: Person[] }) {
   }, [scope, whole]);
   const choose = (p: string) => { setPeriod(p); const [a, b] = p === "recent" ? [home.recent, null] : p === "old" ? ["1970-01-01", home.recent] : [since, until]; setSince(a); setUntil(b); setPeople(who(a, b)); };
   const flip = <T,>(l: T[], x: T, on: boolean) => (on ? [...l, x] : l.filter((y) => y !== x));
-  const others = people.filter((i) => i !== home.user && !crowd.find((c) => c.id === home.user)?.partners.includes(i)).length, y = home.recent.slice(0, 4), is = price?.of === scope ? price.is : null;
+  const others = people.filter((i) => i !== home.user && !crowd.find((c) => c.id === home.user)?.partners.includes(i)).length, is = price?.of === scope ? price.is : null;
   const some = crowd.filter((c) => c.images > 0);
   return (
     <div className="grid items-start gap-4 md:gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,26rem)]">
       <div className="grid gap-4 md:gap-6">
-        <Card><CardHeader><CardTitle>Which photos?</CardTitle><CardDescription>A trip belongs to the day it began.</CardDescription></CardHeader><CardContent className="grid gap-3">
-          <ToggleGroup type="single" variant="outline" value={period} onValueChange={(v) => v && choose(v)} aria-label="Period" className="flex-wrap"><ToggleGroupItem value="recent">{y} until now</ToggleGroupItem><ToggleGroupItem value="old">Before {y}</ToggleGroupItem><ToggleGroupItem value="own">Other dates</ToggleGroupItem></ToggleGroup>
+        <Card><CardHeader><CardTitle>Which photos?</CardTitle><CardDescription>A trip belongs to the day it began. {always(home.recent) ? "To begin with recent years only, choose a date in the" : "Where the first choice begins is up to you, in the"} <Link href="/settings" className="underline underline-offset-4">settings</Link>.</CardDescription></CardHeader><CardContent className="grid gap-3">
+          <ToggleGroup type="single" variant="outline" value={period} onValueChange={(v) => v && choose(v)} aria-label="Period" className="flex-wrap"><ToggleGroupItem value="recent">{span(home.recent, null)}</ToggleGroupItem>{!always(home.recent) && <ToggleGroupItem value="old">Before {from(home.recent)}</ToggleGroupItem>}<ToggleGroupItem value="own">Other dates</ToggleGroupItem></ToggleGroup>
           {period === "own" && <div className="flex flex-wrap gap-4"><div className="grid gap-1.5"><Label htmlFor="since">From</Label><Input id="since" type="date" value={since} onChange={(e) => setSince(e.target.value)} /></div><div className="grid gap-1.5"><Label htmlFor="until">Up to</Label><Input id="until" type="date" value={until ?? ""} onChange={(e) => setUntil(e.target.value || null)} /></div></div>}</CardContent></Card>
         <Card><CardHeader><CardTitle>Whose?</CardTitle><CardDescription>{people.length} of {count(some.length, "person", "people")}</CardDescription></CardHeader><CardContent className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
           {some.map((c) => { const n = inside(c.years, since, until); return <Pick key={c.id} id={`p-${c.id}`} about={!c.cloud ? "Said no to the cloud" : !n ? "No images in this period" : `${count(n, "image")}${c.sorted && c.since && c.since <= since ? "" : ", not sorted yet"}`} control={<Checkbox id={`p-${c.id}`} checked={people.includes(c.id)} disabled={!c.cloud || !n} onCheckedChange={(v) => setPeople(flip(people, c.id, v === true))} />}>{c.name}</Pick>; })}</CardContent></Card>
@@ -52,7 +59,7 @@ function Planner({ home, crowd }: { home: Home; crowd: Person[] }) {
       </div>
       <Card className="lg:sticky lg:top-20"><CardHeader><CardTitle>What it costs</CardTitle><CardDescription>{span(since || home.recent, until)} · {count(people.length, "person", "people")}</CardDescription></CardHeader>
         <CardContent className="grid gap-3">{!whole ? <p className="text-sm text-warn">{people.length ? "Choose at least one step." : "Choose at least one person."}</p> : is === null ? <><Skeleton className="h-8" /><Skeleton className="h-8" /><Skeleton className="h-8" /></> : typeof is === "string" ? <p className="text-sm text-destructive">{is}</p> : !is.rows.length ? <p className="text-sm">There is nothing left to do for these people and this period.</p> : <><PriceTable price={is} />
-          <p className="text-xs text-muted-foreground">{is.unsorted ? `A first estimate: ${num(is.unsorted)} of these ${num(is.images)} images are in libraries that are not sorted yet.` : `${num(is.images)} images, ${count(is.trips, "trip")}. Sorting looks for photos that are alike first, so the exact price is a little lower.`} {usd(Math.max(0, home.budget - home.spent))} is left in the budget. Sending by tomorrow is not built yet; its price is shown to compare.</p></>}</CardContent>
+          <p className="text-xs text-muted-foreground">{is.unsorted ? `A first estimate: ${num(is.unsorted)} of these ${num(is.images)} images are in libraries that are not sorted yet.` : `${num(is.images)} images, ${count(is.trips, "trip")}. Sorting looks for photos that are alike first, so the exact price is a little lower.`} {usd(Math.max(0, home.budget - home.spent))} is left in the budget. Sending by tomorrow is not built yet; its price is shown to compare. Open a line to see what it does.</p></>}</CardContent>
         <CardFooter className="grid gap-2"><Button size="lg" disabled={!whole || busy} onClick={async () => { setBusy(true); const h = await tell<Home>("run", { do: "new", scope: JSON.parse(scope) }); setBusy(false); if (h) { await mutate(h, false); scrollTo(0, 0); } }}>{busy && <Loader2 className="animate-spin" />}Sort and show the exact price<ArrowRight /></Button><p className="text-center text-xs text-muted-foreground">Free. Nothing is sent yet.</p></CardFooter></Card>
     </div>
   );
@@ -64,6 +71,7 @@ export default function Runs() {
   const old = home.runs.filter((r) => r !== run);
   return (
     <div className="grid gap-4 md:gap-6">
+      <How />
       {run ? <RunCard run={run} home={home} /> : <Planner home={home} crowd={crowd!} />}
       {old.length > 0 && <Card><CardHeader><CardTitle>Earlier runs</CardTitle></CardHeader><CardContent><Table><TableHeader><TableRow><TableHead>Started</TableHead><TableHead>Period</TableHead><TableHead>How it ended</TableHead>{["People", "Done", "Failed", "Spent"].map((h) => <TableHead key={h} className="text-right">{h}</TableHead>)}</TableRow></TableHeader>
         <TableBody>{old.map((r) => <TableRow key={r.id}><TableCell>{when(r.asked_at)}</TableCell><TableCell>{span(r.since, r.until)}</TableCell><TableCell><StateBadge run={r} /> {r.problem}</TableCell>{[num(r.people.length), num(r.steps.reduce((a, s) => a + s.done, 0)), num(r.steps.reduce((a, s) => a + s.failed, 0)), usd(r.spent)].map((v, i) => <TableCell key={i} className="text-right tabular-nums">{v}</TableCell>)}</TableRow>)}</TableBody></Table></CardContent></Card>}

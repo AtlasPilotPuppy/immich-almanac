@@ -69,6 +69,7 @@ def ask(world, door, tmp_path):  # noqa: F811
         c.request("GET" if body is None else "POST", path, None if body is None else json.dumps(body), head)
         r = c.getresponse()
         return r.status, r.read(), r.getheader("Set-Cookie")
+    ask.host = host
     yield ask
     page.shutdown()
     page.server_close()
@@ -95,6 +96,16 @@ def test_only_who_was_let_in_can_sign_in(world, door, immich):  # noqa: F811
     again = door.sign_in(str(world.a), "right")
     world.conn.execute('UPDATE public."user" SET "deletedAt" = now() WHERE id=%s', (world.a,))
     assert door.who(again) is None  # the account in Immich is gone
+
+
+def test_a_page_can_ask_whether_another_is_there(ask):
+    def head(path):
+        c = http.client.HTTPConnection(ask.host, timeout=30)
+        c.request("HEAD", path)
+        r = c.getresponse()
+        return r.status, r.read(), r.getheader("Set-Cookie")
+    assert head("/runs?x=1") == (200, b"", None) and head("/nowhere")[0] == 404
+    assert {head(x)[::2] for x in ("/secret/", "/signin/back?code=1", "/api/home", "/../private.js")} == {(404, None)}  # neither data nor a login
 
 
 def test_guessing_passwords_is_slow_and_a_silent_immich_lets_nobody_in(world, door, immich, monkeypatch):  # noqa: F811
@@ -129,7 +140,7 @@ def test_guessing_passwords_is_slow_and_a_silent_immich_lets_nobody_in(world, do
 
 def test_the_page_over_http(world, door, ask):  # noqa: F811
     assert ask("/")[1] == ask("/runs")[1] == b"sign in here" and ask("/_next/static/a.js")[1] == b"1"
-    for path in ("/api/home", "/api/state", "/api/x.jpg", "/classic/", "/classic/home", "/api/usage"):
+    for path in ("/api/home", "/api/state", "/api/x.jpg", "/api/trips", "/api/usage"):
         assert ask(path)[0] == 401
     assert ask("/../private.js")[0] == ask("/_next/../../private.js")[0] == ask("/wrong/x.js")[0] == 404
     assert ask("/api/run", {"do": "stop", "id": 1})[0] == 401
@@ -148,7 +159,7 @@ def test_the_page_over_http(world, door, ask):  # noqa: F811
     cookie = cookie.split(";")[0]
     theirs = json.loads(ask("/api/home", cookie=cookie)[1])
     assert theirs["user"] == str(world.b)  # their own eyes, not the first person's
-    assert json.loads(ask("/api/state", cookie=cookie)[1])["user"] == str(world.b) and json.loads(ask("/classic/state", cookie=me)[1])["user"] == str(world.a)
+    assert json.loads(ask("/api/state", cookie=cookie)[1])["user"] == str(world.b) and json.loads(ask("/api/state", cookie=me)[1])["user"] == str(world.a)
     assert ask("/api/access", {"user": str(world.c), "yes": True}, cookie)[0] == 403
     assert ask("/api/spending", {"budget": 7, "auto": None}, cookie, origin="http://127.0.0.1:1")[0] == 403
     assert ask("/api/spending", {"budget": 7, "auto": None}, cookie)[0] == 200 and instance.over(world.settings, world.conn).budget_usd == 7

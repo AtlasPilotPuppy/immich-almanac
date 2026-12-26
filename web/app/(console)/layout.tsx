@@ -13,8 +13,8 @@ import { usd } from "@/lib/format";
 
 const PAGES = [
   { group: "Work", items: [{ to: "/", name: "Overview", icon: LayoutDashboard }, { to: "/runs", name: "Runs", icon: Play }, { to: "/costs", name: "Costs", icon: CircleDollarSign }, { to: "/people", name: "People", icon: Users }] },
-  { group: "Photos", items: [{ to: "/rate", name: "Rate photos", icon: SlidersHorizontal }, { to: "/classic/#trips", name: "Trips", icon: MapIcon }, { to: "/classic/#captions", name: "Captions", icon: TextQuote }, { to: "/classic/#look", name: "Quick look", icon: ScanEye }, { to: "/classic/#held", name: "Held back", icon: EyeOff }, { to: "/classic/#tags", name: "Tags", icon: Tags }] },
-  { group: "Setup", items: [{ to: "/classic/#everyone", name: "Settings", icon: Settings }, { to: "/classic/#you", name: "About you", icon: UserRound }, { to: "/classic/#check", name: "Library check", icon: Stethoscope }] },
+  { group: "Photos", items: [{ to: "/rate", name: "Rate photos", icon: SlidersHorizontal }, { to: "/trips", name: "Trips", icon: MapIcon }, { to: "/captions", name: "Captions", icon: TextQuote }, { to: "/look", name: "Quick look", icon: ScanEye }, { to: "/held", name: "Held back", icon: EyeOff }, { to: "/tags", name: "Tags", icon: Tags }] },
+  { group: "Setup", items: [{ to: "/settings", name: "Settings", icon: Settings }, { to: "/you", name: "About you", icon: UserRound }, { to: "/check", name: "Library check", icon: Stethoscope }] },
 ];
 const STATE = { sorting: "Sorting", ready: "Waiting for your yes", sending: "Running", paused: "Paused", done: "", stopped: "" };
 
@@ -27,7 +27,7 @@ function Nav() {
         {g.items.map(({ to, name, icon: Icon }) => (
           <SidebarMenuItem key={to}>
             <SidebarMenuButton asChild isActive={path === to} tooltip={name}>
-              {to.startsWith("/classic") ? <a href={to}><Icon /><span>{name}</span></a> : <Link href={to} aria-current={path === to ? "page" : undefined} onClick={() => setOpenMobile(false)}><Icon /><span>{name}</span></Link>}
+              <Link href={to} aria-current={path === to ? "page" : undefined} onClick={() => setOpenMobile(false)}><Icon /><span>{name}</span></Link>
             </SidebarMenuButton>
           </SidebarMenuItem>
         ))}

@@ -11,6 +11,7 @@ to a piece of work only while that is being sent, and the ledger holds every cal
 from __future__ import annotations
 
 import time
+from collections import Counter
 from datetime import date
 from uuid import UUID
 
@@ -18,7 +19,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from almanac import compose, costs, instance, profile
+from almanac import captions, compose, costs, instance, profile
 
 from almanac.ledger import LIMIT, Ledger
 from almanac.quality import score
@@ -178,7 +179,9 @@ def price(pipe, run: dict, exact: bool = False) -> dict:
                                (trips, ready, score.choose.RULES["send"])).fetchone()[0]
     sets, unseen = (c.execute(f"SELECT count(*) {SETS}{more}", (ready, ENOUGH, trips)).fetchone()[0] for more in ("", UNSEEN))
     n["label"] = unseen
-    wrote = {(t, k): x for t, k, x in c.execute("SELECT c.trip_id, c.kind, count(DISTINCT c.id) FROM almanac.caption c JOIN almanac.caption_text t ON t.caption_id = c.id WHERE c.trip_id = ANY(%s) GROUP BY 1, 2", (trips,))}
+    texts = c.execute("SELECT c.trip_id, c.kind, c.sheets FROM almanac.caption c WHERE c.trip_id = ANY(%s) AND EXISTS (SELECT 1 FROM almanac.caption_text t WHERE t.caption_id = c.id)", (trips,)).fetchall()
+    # Texts from a sheet that was drawn anew since are written again.
+    wrote = Counter((t, k) for (t, k, _), stands in zip(texts, captions.standing(c, [x[2] for x in texts])) if stands)
     n["occasion"] = max(0, sets - sum(x for (_, k), x in wrote.items() if k == "occasion"))
     parts = dict(c.execute("SELECT parent, count(*) FROM almanac.trip WHERE parent = ANY(%s) GROUP BY 1", (trips,)).fetchall())
     for t in trips:
@@ -191,7 +194,7 @@ def price(pipe, run: dict, exact: bool = False) -> dict:
 
     def add(step, what, k, model, each, of):
         if n[k] and model:
-            rows.append({"step": step, "what": what, "by": model if isinstance(model, str) else " and ".join(model), "n": n[k], "of": of, "usd": n[k] * each,
+            rows.append({"key": k, "step": step, "what": what, "by": model if isinstance(model, str) else " and ".join(model), "n": n[k], "of": of, "usd": n[k] * each,
                          "later": n[k] * each * (s.models[model].batch if isinstance(model, str) else 1.0)})
     if "score" in run["steps"] and score.judges(s):
         add("score", "Score photos", "score", score.judges(s), score.usd(s), "photos")

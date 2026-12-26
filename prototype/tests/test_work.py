@@ -279,3 +279,30 @@ def test_a_yes_for_somebody_else_holds_with_the_eyes_that_saw_it_and_for_whom_it
     begun(world, admin, look=True, steps=["label"], people=[str(world.b)])
     turn(world, model)
     assert not model.asked
+
+
+def test_where_to_begin_is_a_choice_and_never_drops_what_is_sorted(world, admin):  # noqa: F811
+    floor = lambda: instance.over(world.settings, world.conn).date_floor.isoformat()
+    assert admin.home()["recent"] == world.settings.date_floor.isoformat() == floor() == "1900-01-01"  # nobody chose: everything
+    assert admin.post("start", {"start": "2024-01-01"})["recent"] == floor() == "2024-01-01"  # nothing is sorted yet
+    assert admin.post("start", {"start": "2023-01-01"})["recent"] == floor() == "2023-01-01"
+    begun(world, admin, limit=None, since="2023-01-01", steps=["label"])
+    trips = world.conn.execute("SELECT count(*) FROM almanac.trip").fetchone()[0]
+    auto = {"usd": 5, "to": ["p"], "unseen": True, "since": "2023-01-01"}
+    admin.post("spending", {"budget": 50, "auto": auto})
+    home = admin.post("start", {"start": "2024-06-01"})
+    assert home["recent"] == home["auto"]["since"] == "2024-06-01" and floor() == "2023-01-01"
+    watch.build(world.pipe)
+    assert trips and world.conn.execute("SELECT count(*) FROM almanac.trip").fetchone()[0] == trips
+    for bad in ("soon", None, "1850-01-01", "2999-01-01"):
+        with pytest.raises(ValueError):
+            admin.post("start", {"start": bad})
+
+
+def test_texts_from_a_sheet_that_was_drawn_anew_are_in_the_price(world, admin):  # noqa: F811
+    begun(world, admin)
+    turn(world, All())
+    again = lambda: {r["key"]: r["n"] for r in admin.post("price", scope(world))["rows"]}
+    assert not again() and world.conn.execute("SELECT count(*) FROM almanac.caption_text").fetchone()[0]
+    world.conn.execute("UPDATE almanac.caption SET sheets = (SELECT jsonb_object_agg(k, '') FROM jsonb_object_keys(sheets) k)")
+    assert again()["occasion"] == world.conn.execute("SELECT count(*) FROM almanac.caption WHERE kind='occasion'").fetchone()[0]

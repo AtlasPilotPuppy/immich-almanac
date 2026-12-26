@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
-import { useState } from "react";
-import { CheckCircle2, CircleDashed, Loader2, Pause, Play, RotateCcw, ScanEye, Square, TriangleAlert } from "lucide-react";
+import { Fragment, useState } from "react";
+import { CheckCircle2, ChevronDown, CircleDashed, Loader2, Pause, Play, RotateCcw, ScanEye, Square, TriangleAlert } from "lucide-react";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,20 +12,24 @@ import { Progress } from "@/components/ui/progress";
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { STEPS } from "@/components/charts";
 import { tell, useHome, type Home, type Price, type Run } from "@/lib/api";
+import { EXPLAIN, LATER } from "@/lib/explain";
+import { cn } from "@/lib/utils";
 import { count, list, model, nice, num, span, STEP, usd } from "@/lib/format";
 
 export const STATES: Record<Run["state"], string> = { sorting: "Sorting", ready: "Waiting for your yes", sending: "Running", paused: "Paused", done: "Finished", stopped: "Stopped" };
 export const Warn = ({ children }: { children: React.ReactNode }) => <p className="flex gap-2 text-sm text-warn"><TriangleAlert className="mt-0.5 size-4 shrink-0" /><span>{children}</span></p>;
 
 export function PriceTable({ price }: { price: Price }) {
-  const later = price.rows.some((r) => r.later < r.usd);
+  const later = price.rows.some((r) => r.later < r.usd), [open, setOpen] = useState(""), wide = later ? 3 : 2;
+  const flip = (k: string) => setOpen(open === k ? "" : k), more = (k: string) => cn("ml-1 inline size-3.5 text-muted-foreground transition-transform", open === k && "rotate-180");
   return (
     <Table>
-      <TableHeader><TableRow><TableHead>What</TableHead><TableHead className="text-right">How many</TableHead><TableHead className="text-right">Now</TableHead>{later && <TableHead className="text-right">By tomorrow</TableHead>}</TableRow></TableHeader>
-      <TableBody>{price.rows.map((r) => (
-        <TableRow key={r.what}><TableCell className="whitespace-normal"><span className="flex items-start gap-2"><i className="mt-1.5 size-2.5 shrink-0 rounded-[2px]" style={{ background: STEPS[r.step].color }} /><span>{r.what}<small className="block text-muted-foreground">{model(r.by)}, {r.of}</small></span></span></TableCell>
-          <TableCell className="text-right tabular-nums">{num(r.n)}</TableCell><TableCell className="text-right tabular-nums">{usd(r.usd)}</TableCell>{later && <TableCell className="text-right text-muted-foreground tabular-nums">{usd(r.later)}</TableCell>}</TableRow>))}</TableBody>
-      <TableFooter><TableRow><TableCell>Together</TableCell><TableCell /><TableCell className="text-right tabular-nums">{usd(price.usd)}</TableCell>{later && <TableCell className="text-right tabular-nums">{usd(price.later)}</TableCell>}</TableRow></TableFooter>
+      <TableHeader><TableRow><TableHead>What</TableHead><TableHead className="text-right">Now</TableHead>{later && <TableHead className="text-right"><button type="button" aria-expanded={open === "later"} onClick={() => flip("later")} className="rounded underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50">By tomorrow<ChevronDown className={more("later")} /></button></TableHead>}</TableRow></TableHeader>
+      <TableBody>{open === "later" && <TableRow className="hover:bg-transparent"><TableCell colSpan={wide} className="bg-muted/40 text-sm whitespace-normal">{LATER}</TableCell></TableRow>}{price.rows.map((r) => (<Fragment key={r.key}>
+        <TableRow className={cn(open === r.key && "border-b-0")}><TableCell className="whitespace-normal"><span className="flex items-start gap-2"><i className="mt-1.5 size-2.5 shrink-0 rounded-[2px]" style={{ background: STEPS[r.step].color }} /><span><button type="button" aria-expanded={open === r.key} onClick={() => flip(r.key)} className="rounded text-left font-medium underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50">{r.what.split(" ").slice(0, -1).join(" ")} <span className="whitespace-nowrap">{r.what.split(" ").at(-1)}<ChevronDown className={more(r.key)} /></span></button><small className="block text-muted-foreground"><span className="tabular-nums">{num(r.n)}</span> {r.of}, by {model(r.by)}</small></span></span></TableCell>
+          <TableCell className="text-right tabular-nums">{usd(r.usd)}</TableCell>{later && <TableCell className="text-right text-muted-foreground tabular-nums">{usd(r.later)}</TableCell>}</TableRow>
+        {open === r.key && <TableRow className="hover:bg-transparent"><TableCell colSpan={wide} className="bg-muted/40 whitespace-normal"><dl className="grid gap-2 text-sm [&_dt]:text-xs [&_dt]:text-muted-foreground"><div><dt>What you get</dt><dd>{EXPLAIN[r.key].gets}</dd></div><div><dt>What is sent</dt><dd>{EXPLAIN[r.key].sends}</dd></div><div><dt>Who does it</dt><dd>{EXPLAIN[r.key].why}</dd></div></dl></TableCell></TableRow>}</Fragment>))}</TableBody>
+      <TableFooter><TableRow><TableCell>Together</TableCell><TableCell className="text-right tabular-nums">{usd(price.usd)}</TableCell>{later && <TableCell className="text-right tabular-nums">{usd(price.later)}</TableCell>}</TableRow></TableFooter>
     </Table>
   );
 }
@@ -69,7 +73,7 @@ export function RunCard({ run: r, home }: { run: Run; home: Home }) {
             <span className="text-muted-foreground">{!s.laid ? "Not started yet" : s.of ? `${num(n)} of ${num(s.of)}${s.minutes ? `, about ${count(Math.max(1, s.minutes), "minute")} left` : ""}` : "Nothing to do"}</span><span className="ml-auto tabular-nums">{s.usd ? usd(s.usd) : ""}</span></div>
             <Progress value={s.laid ? (s.of ? (100 * n) / s.of : 100) : 0} aria-label={STEP[s.step]} />
             {s.failed > 0 && <div className="mt-2 flex items-center gap-2"><Warn>{num(s.failed)} failed.</Warn><Button size="sm" variant="outline" onClick={() => act({ do: "retry" })}><RotateCcw />Try them again</Button></div>}</div>); })}</div>}
-        {r.to_look > 0 && <div className="flex flex-wrap items-center gap-2 rounded-lg border p-3"><Warn>{count(r.to_look, "contact sheet")} wait until somebody has looked.</Warn><Button size="sm" asChild className="ml-auto"><a href="/classic/#look"><ScanEye />Quick look</a></Button><Button size="sm" variant="outline" onClick={() => act({ do: "go on" })}>Go on without them</Button></div>}
+        {r.to_look > 0 && <div className="flex flex-wrap items-center gap-2 rounded-lg border p-3"><Warn>{count(r.to_look, "contact sheet")} wait until somebody has looked.</Warn><Button size="sm" asChild className="ml-auto"><Link href="/look"><ScanEye />Quick look</Link></Button><Button size="sm" variant="outline" onClick={() => act({ do: "go on" })}>Go on without them</Button></div>}
         {r.state === "paused" && (r.problem ? <Warn>Paused because {r.problem}.{r.error && !r.problem.includes("limit") ? ` Last problem: ${r.error}.` : ""}</Warn> : <p className="text-sm text-muted-foreground">Paused by a person. Nothing is sent.</p>)}
         {r.state === "sending" && r.error && <p className="text-sm text-muted-foreground">Waiting: {r.error}.</p>}
         {down && <Warn>The runner or the worker is not running, so nothing moves until they are started. See the overview.</Warn>}

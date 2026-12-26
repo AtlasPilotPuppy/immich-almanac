@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import threading
 import time
+from dataclasses import replace
 from uuid import UUID
 
 from almanac import instance, profile, work
@@ -17,7 +18,7 @@ LATE = {"runner": 1800, "worker": 45}  # seconds without a sign of life; the run
 class Admin:
     def __init__(self, pipe, user: UUID, recent=None, access=None, lock=None):
         """recent: where the older photos end and the new ones begin, as in the settings file; a run may have gone further back since."""
-        self.recent = recent or pipe.settings.date_floor
+        self.file = replace(pipe.settings, date_floor=recent or pipe.settings.date_floor)
         self.pipe, self.user, self.access, self.lock = pipe, user, access, lock or threading.RLock()
         self._people, self._counted = [], 0.0
 
@@ -30,7 +31,7 @@ class Admin:
         seen = {n: (about, age) for n, about, age in c.execute("SELECT name, about, extract(epoch FROM now() - at)::float FROM almanac.alive")}
         services = {n: {"ok": n in seen and seen[n][1] < late, "ago": round(seen[n][1]) if n in seen else None, **(seen[n][0] if n in seen else {})} for n, late in LATE.items()}
         month = float(c.execute("SELECT COALESCE(sum(cost_usd),0) FROM almanac.model_call WHERE created_at > now() - interval '30 days'").fetchone()[0])
-        return {"user": str(self.user), "name": self.pipe.db.user_names().get(self.user, ""), "access": self.access and {"first": str(self.access.first), "allowed": self.access.allowed()}, "recent": self.recent.isoformat(), "runs": work.shown(self.pipe), "services": services, "spent": Ledger(c).spent(), "month": month, "budget": s.budget_usd, "auto": s.auto,
+        return {"user": str(self.user), "name": self.pipe.db.user_names().get(self.user, ""), "access": self.access and {"first": str(self.access.first), "allowed": self.access.allowed()}, "recent": instance.recent(self.file, c).isoformat(), "runs": work.shown(self.pipe), "services": services, "spent": Ledger(c).spent(), "month": month, "budget": s.budget_usd, "auto": s.auto,
                 "look_first": s.look_first, "names": s.names_level == "names", "scoring": bool(s.score_all), "cloud": s.consent_mode.value == "opt_out", "to": self._to(), "needed": sorted({s.models[m].provider for m in self._models()})}
 
     def _models(self) -> set[str]:
@@ -91,6 +92,10 @@ class Admin:
             return self.home()
         if path == "spending":
             instance.spending(c, self.pipe.settings, self.user, body, self._to())
+            return self.home()
+        if path == "start":
+            instance.begin(c, self.pipe.settings, self.user, body.get("start"))
+            self._people = []
             return self.home()
         if path == "access" and self.access:
             self.access.allow(self.user, UUID(body["user"]), body.get("yes"))

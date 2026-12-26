@@ -25,10 +25,27 @@ def over(settings: Settings, conn: psycopg.Connection) -> Settings:
     if not now:
         return settings
     since = date.fromisoformat(now["since"]) if now.get("since") else settings.date_floor
+    floor = since if now.get("start") else min(settings.date_floor, since)
     if "cloud" in now:
         settings = replace(settings, consent_mode=ConsentMode.OPT_OUT if now["cloud"] else ConsentMode.OPT_IN, every_hours=now["every_hours"], everybody=now["everybody"], score_all=now["score"])
-    return replace(settings, date_floor=min(settings.date_floor, since), budget_usd=now.get("budget", settings.budget_usd), auto=now.get("auto"),
+    return replace(settings, date_floor=floor, budget_usd=now.get("budget", settings.budget_usd), auto=now.get("auto"),
                    least=now.get("least"), longest=now.get("longest", settings.longest), keys=now.get("keys", settings.keys))
+
+
+def recent(settings: Settings, conn: psycopg.Connection) -> date:
+    """Where the new photos begin and the older ones end: as somebody said on the page, else as in the settings file."""
+    now = said(conn)
+    return date.fromisoformat(now["start"]) if now.get("start") else settings.date_floor
+
+
+def begin(conn: psycopg.Connection, settings: Settings, by: UUID, start) -> None:
+    """Start with photos from this day on. What is sorted already stays sorted, also if it is older: otherwise its trips would be gone."""
+    day = date.fromisoformat(str(start))
+    if not date(1900, 1, 1) <= day <= date.today():
+        raise ValueError("a day between 1900 and today")
+    done = conn.execute("SELECT min(since) FROM almanac.watched").fetchone()[0]
+    auto = said(conn).get("auto")
+    put(conn, by, start=day.isoformat(), since=min(day, done or day).isoformat(), **({"auto": {**auto, "since": day.isoformat()}} if auto else {}))
 
 
 def shown(settings: Settings) -> dict:

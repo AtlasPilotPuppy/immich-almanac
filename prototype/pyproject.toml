@@ -15,8 +15,6 @@ dev = ["pytest>=8"]
 [tool.setuptools.packages.find]
 include = ["almanac*"]
 
-[tool.setuptools.package-data]
-"almanac.web" = ["page.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

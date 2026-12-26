@@ -1,5 +1,5 @@
 consent_mode = "opt_in"      # or "opt_out"
-date_floor = 2022-01-01
+# date_floor = 2020-01-01  # start with photos from this day on; without it, all. The Settings page can change it at any time
 budget_usd = 50.0            # for all model calls together, ever
 immich_url = "http://immich-server:2283"
 ml_url = "http://immich-machine-learning:3003"  # local; needed to look for private photos

@@ -62,7 +62,7 @@ class Route:
 @dataclass(frozen=True)
 class Settings:
     consent_mode: ConsentMode = ConsentMode.OPT_IN
-    date_floor: date = date(2022, 1, 1)
+    date_floor: date = date(1900, 1, 1)  # work on photos since that day; by default all. The page can say otherwise
     budget_usd: float = 0.0
     # container path prefix -> host path prefix
     path_map: dict[str, str] = field(default_factory=dict)

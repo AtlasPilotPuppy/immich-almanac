@@ -61,10 +61,25 @@ The new pages are in `web/`: Next.js, exported as plain files, with shadcn/ui, R
 `/api/`. So there is no second server that could hold a key, and one address and one login for all. A browser may load and send nothing elsewhere
 (`Content-Security-Policy`); the fonts are part of the files.
 
-| Moved | Still on the older page, `/classic/` |
+| Page | For |
 |---|---|
-| Overview, Runs, Costs, People, Rate photos, signing in | Trips, Captions, Quick look, Held back, Tags, Settings, About you, Library check |
+| Overview, Runs, Costs, People | the work: what is going on, what it costs, who may come in |
+| Rate photos | a slider for the quality, one for what a photo expresses, one for each detail |
+| Trips | proposals for albums: name, text, photos, prints, number of key pictures |
+| Captions | what was written, and who writes |
+| Quick look | contact sheets before they are sent |
+| Held back | what looks private, and what is no memory: screenshots, documents, photos of a screen or of film |
+| Tags | what the models saw, and what a person says instead |
+| Settings | where to begin, money, defaults for everybody |
+| About you | what one person tells about themselves, and what may be sent |
+| Library check | what is missing in the library, people to name, stacks |
 
+- **Each line of a price opens** and says what one gets, what is sent, and why that model does it. "What does a run do?" tells the order of the steps.
+- **Where to begin is a setting** ("Start with photos from"), not a rule: a first day, or everything. Without it, all photos count. Moved to an earlier
+  day, older photos are sorted next, for free; moved to a later one, what was sorted stays. `date_floor` in the settings file is only a floor below it.
+- **A trip shows its photos one by one**, not a drawing of them, so that one held back later takes only itself away.
+- **Texts are put aside** when the contact sheets they were written from are drawn again with other photos. The next run writes them again, and its
+  price says so.
 - **Costs**: spending by day and step, by model, how the photos scored, and what a whole library would cost.
 - **Rate photos**: a slider for the quality, one for what it expresses, and one for each detail. A small mark shows what the server said, so that one
   corrects only where one disagrees. Keys 0 to 9, T for ten, N for next.

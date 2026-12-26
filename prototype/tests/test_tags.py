@@ -40,6 +40,16 @@ def test_the_tags_of_a_trip_are_shown_with_who_said_so(world, dsn):  # noqa: F81
     now = next(s for s in site.post("tags", {"trip": trip})["sets"] if s["id"] == mid)
     assert now["typed"] and [t["key"] for t in now["tags"] if t["on"]] == ["trail/hiking"]
     assert detect.labels(detect.current(world.conn, mid))["activity"]["yes"] == ["trail/hiking"]
+    # No tag at all is an answer where models said something, and none where nobody did: it would keep them from being asked.
+    none = {"activity": [], "light": []}
+    site.post("tag", {"set": mid, "labels": none})
+    assert detect.current(world.conn, mid)["person"] == none
+    other = next(s["id"] for s in said["sets"] if s["id"] != mid)
+    world.conn.execute("DELETE FROM almanac.answer WHERE moment_id=%s", (other,))
+    site.post("tag", {"set": other, "labels": {"activity": ["trail/hiking"]}})
+    assert "person" in detect.current(world.conn, other)
+    site.post("tag", {"set": other, "labels": none})
+    assert not detect.current(world.conn, other)
     site.post("tag", {"set": mid, "labels": None})
     assert not next(s for s in site.post("tags", {"trip": trip})["sets"] if s["id"] == mid)["typed"]
     for bad in ({}, {"activity": ["no/such"]}, {"nothing": []}, {"activity": "trail/hiking"}, {"seen": ["x"]}):

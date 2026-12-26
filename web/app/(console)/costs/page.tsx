@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useState } from "react";
 import { Calculator, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -20,7 +21,7 @@ export default function Costs() {
   const scores = Array.from({ length: 11 }, (_, n) => ({ x: String(n), n: usage.scores[n] ?? 0 })), scored = scores.reduce((a, s) => a + s.n, 0);
   return (
     <div className="grid gap-4 md:gap-6">
-      <Card><CardHeader><CardDescription>Spent so far</CardDescription><CardTitle className="text-4xl font-semibold">{usd(home.spent)}</CardTitle><CardAction><Button asChild variant="outline" size="sm"><a href="/classic/#everyone">Change the budget</a></Button></CardAction></CardHeader>
+      <Card><CardHeader><CardDescription>Spent so far</CardDescription><CardTitle className="text-4xl font-semibold">{usd(home.spent)}</CardTitle><CardAction><Button asChild variant="outline" size="sm"><Link href="/settings">Change the budget</Link></Button></CardAction></CardHeader>
         <CardContent><Progress value={Math.min(100, (100 * home.spent) / (home.budget || 1))} aria-label="Spent of the budget" /><p className="mt-2 text-sm text-muted-foreground">{usd(Math.max(0, home.budget - home.spent))} left of {usd(home.budget)}. {usd(home.month)} in the last 30 days. Nothing is sent once the budget is reached.</p></CardContent></Card>
       <Card><CardHeader><CardTitle>Spending by day</CardTitle></CardHeader><CardContent><Spending usage={usage} /></CardContent></Card>
       <div className="grid gap-4 md:gap-6 lg:grid-cols-2">

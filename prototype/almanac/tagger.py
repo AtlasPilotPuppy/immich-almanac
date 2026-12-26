@@ -48,6 +48,13 @@ PRINTS = ["an open photo album with old printed photographs", "old printed photo
 NOT_PRINTS = ["a framed picture on a wall", "a painting or drawing", "a poster or an advertisement", "a museum exhibit", "a collage of pictures",
               "an open book or magazine with pictures", "an old faded photograph from the 1980s", "a photograph of a photograph"]
 MEALS = ["a plate of food", "people eating at a restaurant table", "a cup of coffee or tea", "street food at a stall"]
+# A photo of a phone, a monitor or a strip of film that shows a picture: a note or a copy of it, not a memory. The second list is what such a photo
+# is easily taken for, from hands with a ring to old machines.
+SHOWING = ["a photo on the screen of a phone lying on a table", "a phone or tablet screen showing a picture", "a phone screen showing a film strip", "a strip of film negatives",
+           "photographic slides in cardboard frames", "a computer monitor or laptop screen filling the picture"]
+NOT_SHOWING = ["a hand holding a phone that shows a picture", "a television screen showing a picture", "a person looking at a phone", "a person taking a photo with a phone", "hands with henna",
+               "a hand with a ring", "a shop counter", "people working at a computer", "a drone controller or a camera", "an old machine", "a pet on a lap", "a glass window with reflections"]
+SHOWS, ALSO, NEAR = 0.6, 0.3, 300  # sure enough by itself; enough within so many seconds of a sure one, since they are taken in a row
 PAPER_LABELS = {"Identity papers", "Bank or tax", "Medical papers", "Private chat"}
 SOME_TEXT, MUCH_TEXT = 20, 100  # characters Immich read in the photo
 
@@ -111,6 +118,16 @@ class Tagger:
         logits = 100 * vecs @ self.text([*PRINTS, *SCENES, *PAPERS, *SCREENS, *NOT_PRINTS]).T
         p = np.exp(logits - logits.max(1, keepdims=True))
         return vecs.any(1) & (p[:, :len(PRINTS)].sum(1) / p.sum(1) > 0.5)
+
+    def showing(self, vecs: np.ndarray, when: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """(photos of a screen or of film, how sure). when: seconds."""
+        logits = 100 * vecs @ self.text([*SHOWING, *NOT_SHOWING, *SCENES, *MEALS, *PRINTS, *NOT_PRINTS, *PAPERS, *SCREENS]).T
+        p = np.exp(logits - logits.max(1, keepdims=True))
+        sure = np.where(vecs.any(1), p[:, :len(SHOWING)].sum(1) / p.sum(1), 0.0)
+        found, times = sure >= SHOWS, np.sort(when[sure >= SHOWS])
+        for i in np.flatnonzero((sure >= ALSO) & ~found):
+            found[i] = np.searchsorted(times, when[i] + NEAR, "right") > np.searchsorted(times, when[i] - NEAR)
+        return found, sure
 
     def tags(self, mean: np.ndarray, names: dict[str, str], top=6) -> str:
         logits = 100 * self.text(list(names.values())) @ mean

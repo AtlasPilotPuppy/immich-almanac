@@ -3,6 +3,7 @@ import json
 import uuid
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from uuid import UUID
 
 import numpy as np
 import pytest
@@ -45,6 +46,7 @@ class World:
         self.pipe = Pipeline(self.settings, ImmichDB(dsn), conn, places.Index([], []))
         self.pipe.tagger.private = lambda vecs: (np.zeros(len(vecs), bool), ["Underwear"] * len(vecs), np.zeros(len(vecs)))
         self.pipe.tagger.not_a_memory = lambda vecs, text, camera: (["document" if n >= 100 else None for n in text], np.minimum(text / 200, 1))
+        self.pipe.tagger.showing = lambda vecs, when: (np.zeros(len(vecs), bool), np.zeros(len(vecs)))
         self.pipe.tagger.tags = lambda mean, names: "camping 0.9"
         self.pipe.tagger.prints = lambda vecs: np.zeros(len(vecs), bool)
 
@@ -55,6 +57,11 @@ class World:
         self.conn.execute('INSERT INTO public.asset_file ("assetId", type, path) VALUES (%s,\'thumbnail\',\'/up/small.jpg\'), '
                           "(%s,'preview','/up/small.jpg')", (i, i))
         return i
+
+    def pictures(self, site, trip):
+        """What shows of a trip: small copies of its photos, one by one."""
+        cover = self.conn.execute("SELECT cover FROM almanac.trip WHERE id=%s", (trip,)).fetchone()[0]
+        return {a for a in cover if site.picture(f"cover/{trip}-{a}.jpg")}
 
     def group(self, source="partners"):
         return next(g for g in self.pipe.groups_of(self.a) if g.source == source)
@@ -159,7 +166,7 @@ def test_answers_change_the_words_and_a_person_has_the_last_one(world, dsn):
     for outsider in (world.c, world.stranger):
         with pytest.raises(ValueError):
             Site(pipe, outsider).post("trip", {"id": trip["id"], "action": "reopen"})
-        assert Site(pipe, outsider).picture(f"sheets/trip-{trip['id']}.jpg") is None
+        assert not world.pictures(Site(pipe, outsider), trip["id"])
 
 
 def test_approval_drops_photos_that_are_no_longer_shared(world):
@@ -246,9 +253,9 @@ def test_the_page_stops_showing_what_is_no_longer_shared(world):
     site = Site(pipe, world.a)
     theirs = [s["id"] for s in site.sets() if s["owner"] == str(world.b)]
     trip, = site.trips()
-    assert theirs and all(site.picture(f"sheets/{m}.jpg") for m in theirs) and site.picture(f"sheets/trip-{trip['id']}.jpg")
+    assert theirs and all(site.picture(f"sheets/{m}.jpg") for m in theirs) and world.pictures(site, trip["id"]) & set(world.theirs)
     world.conn.execute('DELETE FROM public.partner WHERE "sharedById"=%s', (world.b,))
-    assert not any(site.picture(f"sheets/{m}.jpg") for m in theirs) and not site.picture(f"sheets/trip-{trip['id']}.jpg")
+    assert not any(site.picture(f"sheets/{m}.jpg") for m in theirs) and not world.pictures(site, trip["id"]) & set(world.theirs)
     site._read = -1000.0  # half a minute later
     assert not site.trips() and {s["owner"] for s in site.sets()} == {str(world.a)}
 
@@ -337,18 +344,18 @@ def test_a_person_decides_about_photos_the_filter_holds_back(world, dsn):
     assert set(ids[:2]) <= chosen and ids[2] not in chosen
 
 
-def test_a_picture_is_shown_only_as_drawn_and_only_with_every_photo_in_it_visible(world):
+def test_a_picture_is_shown_only_as_drawn_and_only_while_its_photos_are_visible(world):
     world.consent(world.a, world.b)
     pipe, group = world.pipe, world.group()
     pipe.build(group, 10)
     site = Site(pipe, world.a)
     trip, = site.trips()
-    name = f"sheets/trip-{trip['id']}.jpg"
-    assert site.picture(name)
+    shown = world.pictures(site, trip["id"])
+    assert shown == {uuid.UUID(a) for a in trip["cover"]} and len(shown) == 12 and site.picture(f"hero/{trip['id']}-{min(shown)}.jpg")
+    assert site.picture(f"cover/{trip['id']}-{uuid.uuid4()}.jpg") is None and site.picture(f"cover/{'0' * 16}-{min(shown)}.jpg") is None
     hidden = world.conn.execute("SELECT x FROM almanac.trip, unnest(cover) x WHERE x = ANY(%s)", (world.theirs,)).fetchone()[0]
     world.conn.execute("UPDATE public.asset SET visibility='locked' WHERE id=%s", (hidden,))
-    world.conn.execute("DELETE FROM almanac.trip_asset WHERE asset_id=%s", (hidden,))  # no longer part of the trip, still drawn
-    assert site.picture(name) is None
+    assert world.pictures(site, trip["id"]) == shown - {hidden} and str(hidden) not in site.trips()[0]["cover"]  # the others stay
     one = site.sets()[0]
     (pipe.sheets / f"{one['id']}.jpg").write_bytes(b"older")
     assert site.picture(f"sheets/{one['id']}.jpg") is None
@@ -496,6 +503,36 @@ def test_a_camera_photo_is_no_screenshot_and_no_text_means_no_document():
     assert kinds == ["screenshot", None, None, "document", None, None]
 
 
+def test_photos_of_screens_and_film_are_no_memories(world):
+    from almanac.tagger import NOT_SHOWING, SHOWING, Tagger
+    t = Tagger(None, None)
+    t.text = lambda phrases: np.eye(len(phrases), dtype=np.float32)
+    n = len(t.text([*SHOWING, *NOT_SHOWING])) + 100
+    t.text = lambda phrases: np.eye(len(phrases), n, dtype=np.float32)
+    a, b = np.eye(n, dtype=np.float32)[[0, len(SHOWING)]]
+    half = a * 0.5 + b * 0.507  # about one third
+    found, sure = t.showing(np.stack([a, b, half, half, 0 * a]), np.array([0.0, 10, 200, 900, 20]))
+    assert found.tolist() == [True, False, True, False, False] and 0.3 < sure[2] < 0.5 and sure[4] == 0
+
+    world.consent(world.a)
+    pipe, group = world.pipe, world.group()
+    pipe.build(group, 10)
+    before = {r[0] for r in world.conn.execute("SELECT id FROM almanac.moment")}
+    one = UUID(pipe.library(world.a).rows["id"][-1])
+    pipe._libraries.clear()
+    pipe.tagger.showing = lambda vecs, when: (np.arange(len(vecs)) == len(vecs) - 1, np.ones(len(vecs)))
+    pipe.build(group, 10)
+    assert world.conn.execute("SELECT left_out, why FROM almanac.moment_asset WHERE asset_id=%s", (one,)).fetchone() == ("document", "A photo of a screen or of film")
+    assert not world.conn.execute("SELECT 1 FROM almanac.trip_asset WHERE asset_id=%s", (one,)).fetchone()
+    assert before == {r[0] for r in world.conn.execute("SELECT id FROM almanac.moment")}
+    site = Site(pipe, world.a)
+    assert str(one) in str(site.post("held", {"pile": "Screenshots and documents"})["photos"])
+    site.post("review", {"fine": [str(one)], "keep": []})  # whoever wants it, has the last word
+    pipe._libraries.clear()
+    pipe.build(group, 10)
+    assert world.conn.execute("SELECT left_out FROM almanac.moment_asset WHERE asset_id=%s", (one,)).fetchone() == (None,)
+
+
 def test_who_lives_here_is_asked_and_the_answer_is_used_at_once(world):
     world.conn.execute("UPDATE public.\"user\" SET name = CASE id WHEN %s THEN 'Ada' WHEN %s THEN 'Bo' ELSE 'Cy' END", (world.a, world.b))
     pipe = world.pipe
@@ -508,7 +545,7 @@ def test_who_lives_here_is_asked_and_the_answer_is_used_at_once(world):
     pipe.db.names_of = lambda ids: {"bo"} if str(world.b) in ids else set()
     state = site.post("profile", {"household": q["ids"], "apart": [str(world.c)]})
     assert state["profile"]["household"] == q["ids"] and state["profile"]["apart"] == [str(world.c)]
-    assert state["trips"][0]["people"] == ["Dee"]
+    assert state["profile"]["household"] and site.trips()[0]["people"] == ["Dee"]
 
 
 def test_relationships_are_kept_per_person_and_survive_an_older_page(world):
@@ -573,7 +610,7 @@ def test_a_trip_belongs_to_who_was_on_it(world):
     assert mine["title"].startswith("Lonely") and mine["members"] == [str(world.b)] and mine["photos"] == len(alone)
     assert both["source"] == "partners"
     # The partner sees it too, because they share both ways. The album they ask for is made in their own account.
-    assert [t["id"] for t in a.trips()] == [mine["id"], both["id"]] and a.picture(f"sheets/trip-{mine['id']}.jpg")
+    assert [t["id"] for t in a.trips()] == [mine["id"], both["id"]] and world.pictures(a, mine["id"])
     a.post("trip", {"id": mine["id"], "action": "approve", "title": "T", "description": ""})
     assert world.conn.execute("SELECT members, approved_by FROM almanac.trip WHERE id=%s", (mine["id"],)).fetchone() == ([world.b], world.a)
     b.post("trip", {"id": mine["id"], "action": "reopen"})

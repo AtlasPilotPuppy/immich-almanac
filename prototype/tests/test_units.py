@@ -18,7 +18,7 @@ REQ = Request("t1", "hi", {"type": "object"}, images=(b"x",))
 
 def test_example_settings_load():
     s = Settings.load(ROOT / "deploy" / "almanac.example.toml")
-    assert s.consent_mode is ConsentMode.OPT_IN and s.date_floor.year == 2022
+    assert s.consent_mode is ConsentMode.OPT_IN and s.date_floor.year == 1900
 
 
 def test_unknown_setting_is_an_error(tmp_path):

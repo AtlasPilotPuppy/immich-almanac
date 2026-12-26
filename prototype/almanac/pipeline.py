@@ -37,7 +37,7 @@ SHEET = 12
 DRAWERS = 10    # mostly waiting for the disks
 EPOCH = date(1970, 1, 1)
 SHOTS = 50  # stacked in one go
-OUT_FOR_GOOD = "Screenshots and documents"
+OUT_FOR_GOOD, SEEN_ON = "Screenshots and documents", "A photo of a screen or of film"
 
 
 def day(n: int) -> date:
@@ -100,15 +100,19 @@ class Pipeline:
         return (taxonomy.merge([p.own for p in people]), [h for p in people for h in p.hobbies],
                 people)
 
+    def _pools(self) -> list[groups.Group]:
+        """Only those who share whole libraries. Reading all albums for that would take most of the time a picture needs."""
+        return [g for g in groups.find(self.db.owners(), self.db.partners(), [], self.settings.share_partners, False) if g.source == "partners"]
+
     def pool_members(self, owner: UUID) -> tuple[UUID, ...]:
         """The person and everyone they form one library with. Two of these partners need not share with each other, so this
         only tells which trips the person took alone. What a group sees comes from its own members."""
-        return tuple(sorted({owner}.union(*(g.members for g in self.groups() if g.source == "partners" and owner in g.members))))
+        return tuple(sorted({owner}.union(*(g.members for g in self._pools() if owner in g.members))))
 
     def word_givers(self, owner: UUID) -> set[UUID]:
         """Whose added tags may describe this person's photos: only those in every partner group of theirs, because each
         of these groups reads the answers."""
-        shared = [set(g.members) for g in self.groups() if g.source == "partners" and owner in g.members]
+        shared = [set(g.members) for g in self._pools() if owner in g.members]
         return {owner} | (set.intersection(*shared) if shared else set())
 
     def words(self, owner: UUID) -> dict:
@@ -235,6 +239,11 @@ class Pipeline:
             for a in s if first is not None and not any(a in said for a in s) else ():
                 if at[a] not in never and a not in looked:
                     paper[at[a]], sure[at[a]] = never[first], sure[first]
+        # So is a photo of a screen or of film, also in a set somebody allowed: whoever wants one says so under "Held back".
+        showing, how = self.tagger.showing(p.vecs, np.asarray(p.when, float))
+        seen_on = {i: SEEN_ON for i in map(int, np.flatnonzero(showing)) if i not in never and i not in paper and not private[i] and ids[i] not in said}
+        for i in seen_on:
+            paper[i], sure[i] = "document", how[i]
         never |= {int(i): origin.ELSEWHERE for i in np.flatnonzero(p.guest == origin.ELSEWHERE) if i not in never}
         never |= {int(i): p.guest[i] for i in np.flatnonzero(np.isin(p.guest, (origin.SCANNED, origin.MISDATED)))}
         names = {k: v for k, v in taxonomy.names(self.own(agreed)[0]).items() if k != "other/other"}
@@ -270,7 +279,7 @@ class Pipeline:
                         context["days"] = days
             stamp = lambda t: datetime.fromtimestamp(t, timezone.utc)
             rows.append((mid, owner, stamp(t0), stamp(t1), Jsonb(context)))
-            assets += [(mid, ids[i], n, left.get(ids[i]), *((None, float(sure[i])) if i in never or i in paper else (looks[i], float(score[i])) if private[i] else (None, None))) for n, i in enumerate(sorted([*photos, *odd]))]
+            assets += [(mid, ids[i], n, left.get(ids[i]), *((seen_on.get(i), float(sure[i])) if i in never or i in paper else (looks[i], float(score[i])) if private[i] else (None, None))) for n, i in enumerate(sorted([*photos, *odd]))]
         p.left_out = found
         p.prints = {ids[i] for i in np.flatnonzero(self.tagger.prints(p.vecs))}
         assets = [(*row, row[1] in p.prints, p.behind.get(row[1])) for row in assets]
@@ -488,10 +497,8 @@ class Pipeline:
                     cur.execute("INSERT INTO almanac.trip_asset SELECT %s, a, n FROM unnest(%s::uuid[]) WITH ORDINALITY x(a, n)", (tid, assets))
                     choose.said_first(self.conn, tid, group.members, group.source, [UUID(str(a)) for a in assets])
                     cur.execute("INSERT INTO almanac.trip_moment SELECT %s, m FROM unnest(%s::text[]) m", (tid, sorted(moments)))
-        drawn = self._draw([(f"trip-{tid}", self.db.thumbnails(tiles), 6) for tid, _, _, tiles in covers if tid in open_now])
         with self.conn.cursor() as cur:
-            cur.executemany("UPDATE almanac.trip SET cover=%s::uuid[], cover_sha=%s WHERE id=%s",
-                            [(tiles, drawn.get(f"trip-{tid}"), tid) for tid, _, _, tiles in covers if tid in open_now])
+            cur.executemany("UPDATE almanac.trip SET cover=%s::uuid[] WHERE id=%s", [(tiles, tid) for tid, _, _, tiles in covers if tid in open_now])
         choose.run(self, sorted(open_now))
         return sum(r[6] in ("trip", "journey") for r in rows)
 
@@ -767,7 +774,7 @@ class Pipeline:
             self._void(sorted({m for m, ok in done if ok}))
             if keep:
                 self.conn.execute("DELETE FROM almanac.trip_asset USING almanac.trip t WHERE t.id = trip_id AND t.status IN ('proposed','approved') AND asset_id = ANY(%s::uuid[])", (keep,))
-                self.conn.execute("UPDATE almanac.trip SET cover=NULL, cover_sha=NULL WHERE cover && %s::uuid[]", (keep,))
+                self.conn.execute("UPDATE almanac.trip SET cover=ARRAY(SELECT x FROM unnest(cover) x WHERE x <> ALL(%s::uuid[])) WHERE cover && %s::uuid[]", (keep, keep))
         for o in owners & self._libraries.keys():
             self._libraries[o].held = self.held_shots(o)
         return len(done)
@@ -784,11 +791,12 @@ class Pipeline:
             row = (*row[:6], None, None, *row[8:])
         return self._view(row, *self.own(row[1]), viewer) if row else None
 
-    def trips(self, members, source="own", viewer: UUID | None = None) -> list[dict]:
+    def trips(self, members, source="own", viewer: UUID | None = None, known: set[str] | None = None) -> list[dict]:
+        """known: the names the viewer knows, if they were looked up already."""
         ours = self.own(members)
         rows = self.conn.execute("SELECT id, members, source, first_day, last_day, facts, title, description, status, kind, parent, typed_by FROM almanac.trip "
                                  "WHERE members=%s AND source=%s ORDER BY last_day DESC, id", (sorted(members), source)).fetchall()
-        return [self._view(r, *ours, viewer) for r in rows]
+        return [self._view(r, *ours, viewer, known) for r in rows]
 
     def repeats(self, trips: list[dict]) -> dict[str, str]:
         """{proposal: the larger one on the same page that already tells it}: the same days, and at least half of the smaller
@@ -801,12 +809,12 @@ class Pipeline:
                and len(photos.get(a["id"], ())) < len(photos.get(b["id"], ()))
                and 2 * len(photos.get(a["id"], set()) & photos[b["id"]]) >= len(photos.get(a["id"], ())) > 0}
 
-    def _view(self, row, own, hobbies, profiles, viewer: UUID | None = None) -> dict:
+    def _view(self, row, own, hobbies, profiles, viewer: UUID | None = None, may_know: set[str] | None = None) -> dict:
         """viewer: who looks. Somebody who was not on the trip gets no names, album titles or words that only its owner has."""
         tid, members, source, first, last, saved, title, text, status, kind, parent, typed_by = row
         guest = viewer is not None and viewer not in members
         if guest:
-            known = self.knows(viewer)
+            known = may_know = self.knows(viewer) if may_know is None else may_know
             saved = {**saved, "titled": [], "album": None, **{k: [x for x in saved.get(k, []) if x.split()[0].casefold() in known] for k in ("people", "maybe")}}
             own, hobbies = self.own([viewer])[:2]
             if typed_by != viewer:
@@ -826,7 +834,7 @@ class Pipeline:
                 for v in answers.values()]
         f = describe.facts(saved["stops"], seen, saved["people"], saved["home"], kind, saved.get("land"), saved.get("start"))
         dates = describe.when((first - EPOCH).days, (last - EPOCH).days)
-        wrote = compose.shown(self, tid, [*members, viewer] if guest else members, profiles, self.knows(viewer) if guest else None) if source != "album" else None
+        wrote = compose.shown(self, tid, [*members, viewer] if guest else members, profiles, may_know if guest else None) if source != "album" else None
         chosen, prints = self.conn.execute("SELECT count(*) FILTER (WHERE chosen IS NOT NULL OR value IS NULL), count(*) FILTER (WHERE chosen='print') FROM almanac.trip_asset WHERE trip_id=%s", (tid,)).fetchone()
         k = compose.special(self.conn, tid) if parent is None and source != "album" and not guest else None
         n, auto, top = compose.keys(k, self.settings) if k else (0, 0, False)

@@ -19,7 +19,7 @@ MANY_DAYS = 21
 def hints():
     import psycopg
 
-    from benchkit.family import LOCAL, _write
+    from benchkit.family import LOCAL, SINCE, _write
     from benchkit.tasks import FAMILY, SAMPLE
     chosen = json.loads((LOCAL / f"{SAMPLE}-map.json").read_text())
     with psycopg.connect(os.environ["BENCH_DSN"]) as conn:
@@ -27,7 +27,7 @@ def hints():
             select a.id::text, a."ownerId"::text, a."localDateTime"::date, e.latitude, e.longitude
             from asset a join asset_exif e on e."assetId" = a.id
             where a.type = 'IMAGE' and a."deletedAt" is null and e.latitude is not null
-              and a."localDateTime" >= '2022-01-01'""").fetchall()
+              and a."localDateTime" >= %s""", (SINCE,)).fetchall()
     where, days = {}, defaultdict(set)
     cell = lambda lat, lon: (round(lat / 0.005), round(lon / 0.005))
     for i, owner, day, lat, lon in rows:

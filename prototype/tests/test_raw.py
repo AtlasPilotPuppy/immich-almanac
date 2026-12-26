@@ -63,15 +63,15 @@ def test_a_no_to_one_version_ends_what_was_allowed_with_the_other(world):  # noq
     world.conn.execute("UPDATE almanac.moment_asset SET left_out='maybe private' WHERE asset_id=%s", (dng,))
     world.conn.execute("UPDATE almanac.trip SET cover=%s", ([jpg],))
     trip = one("SELECT id FROM almanac.trip")[0]
-    assert site.picture(f"sheets/trip-{trip}.jpg") is None                          # the cover shows it: closed at once
+    assert not world.pictures(site, trip)                                           # the cover shows it: closed at once
     world.conn.execute("UPDATE almanac.moment_asset SET left_out=NULL WHERE asset_id=%s", (dng,))
-    assert site.picture(f"sheets/trip-{trip}.jpg")
+    assert world.pictures(site, trip) == {jpg}
     # ... until they say no to the RAW.
     world.pipe.review({world.a}, [], [str(dng)])
     assert one("SELECT sheet_sha, allowed_sha, upload FROM almanac.moment WHERE id=%s", moment) == (None, None, "waiting")
     assert {r[0] for r in world.conn.execute("SELECT left_out FROM almanac.moment_asset WHERE asset_id = ANY(%s)", ([dng, jpg],))} == {"kept private"}
     assert one("SELECT count(*) FROM almanac.trip_asset WHERE asset_id = ANY(%s)", [dng, jpg])[0] == 0
-    assert one("SELECT cover, cover_sha FROM almanac.trip WHERE id=%s", trip) == (None, None) and site.picture(f"sheets/trip-{trip}.jpg") is None
+    assert one("SELECT cover FROM almanac.trip WHERE id=%s", trip) == ([],) and not world.pictures(site, trip)
     # A later "fine" for the JPEG that comes with it does not win, nor does a set allowed before.
     world.pipe.review({world.a}, [str(jpg)], [])
     world.conn.execute("DELETE FROM almanac.reviewed_asset WHERE asset_id=%s", (jpg,))

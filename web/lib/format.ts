@@ -9,7 +9,9 @@ export const model = (m: string) => m.replaceAll("-", " ").replace(/^./, (c) => 
 export const when = (s: string | null) => (s ? new Date(s).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "–");
 const year = (d: string, back = 0) => (d.endsWith("-01-01") ? String(+d.slice(0, 4) + back) : new Date(`${d}T12:00`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }));
 export const from = (d: string) => year(d);
-export const span = (a: string, b: string | null) => (b ? (a < "1980" ? `Before ${year(b)}` : `${year(a)} to ${year(b, -1)}`) : `${year(a)} until now`);
+/** Everything there is, when nobody chose where to begin. */
+export const always = (d: string) => d < "1980";
+export const span = (a: string, b: string | null) => (b ? (always(a) ? `Before ${year(b)}` : `${year(a)} to ${year(b, -1)}`) : always(a) ? "All photos" : `${year(a)} until now`);
 export const STEP = { score: "Score photos", label: "Label occasions", write: "Write titles and captions" } as const;
 /** A person's pictures between two days, counted by whole years as far as the server tells. */
 export const inside = (years: Record<string, number>, a: string, b: string | null) =>

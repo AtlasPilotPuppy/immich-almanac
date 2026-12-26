@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, Check, ChevronDown, Minus, Plus, SkipForward, Sparkles, ZoomIn } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, ChevronDown, SkipForward, Sparkles, ZoomIn } from "lucide-react";
 import { toast } from "sonner";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
@@ -11,6 +11,7 @@ import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Chip } from "@/components/bits";
 import { ScoreSlider } from "@/components/score-slider";
 import { tell, useApi } from "@/lib/api";
 import { count, list, nice } from "@/lib/format";
@@ -19,11 +20,6 @@ import { album, begun, details, purpose, reasons, whole, type Quality, type Said
 
 const PARTS = { craft: "Craft", light: "Light", picture: "Composition", meaning: "Meaning" };
 const src = (id: string) => `/api/quality/${id}.jpg`;
-
-function Chip({ on, onClick, tone, children, disabled }: { on: boolean; onClick: () => void; tone?: "plus" | "minus"; children: React.ReactNode; disabled?: boolean }) {
-  const Icon = tone === "plus" ? Plus : Minus;
-  return <button type="button" aria-pressed={on} disabled={disabled} onClick={onClick} className={cn("inline-flex items-center gap-1 rounded-full border px-3 py-1 text-sm transition-colors outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50", on && "border-primary bg-primary/10 text-foreground hover:bg-primary/15")}>{tone && <Icon className={cn("size-3", on ? "" : "text-muted-foreground")} />}{children}</button>;
-}
 
 function Photo({ id }: { id: string }) {
   const [big, setBig] = useState(false), box = useRef<HTMLDivElement>(null), to = useRef([0.5, 0.5]);

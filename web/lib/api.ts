@@ -3,7 +3,7 @@ import { toast } from "sonner";
 
 export type Step = "score" | "label" | "write";
 export type Price = {
-  rows: { step: Step; what: string; by: string; n: number; of: string; usd: number; later: number }[];
+  rows: { key: "score" | "label" | "occasion" | "photo_top" | "photo" | "album_top" | "album"; step: Step; what: string; by: string; n: number; of: string; usd: number; later: number }[];
   usd: number; later: number; trips: number; images: number; unsorted: number; to: string[]; exact: boolean;
 };
 export type Run = {
