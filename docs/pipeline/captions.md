@@ -55,6 +55,8 @@ one file for each hour of the whole world (Google's public copy, to about a week
 Whoever serves these files learns which hours were of interest, never where. A valley is corrected for its height; in mountains the
 temperature is given in words only. Station records were tried first and had nothing for many countries.
 
+**Airports.** When a model saw a terminal, the place is the airport, not the village beside it.
+
 **Place names.** Immich names the nearest larger town, which can be 10 km off. Three corrections, in this order: a quarter of a large city goes
 by the city; a word from the family's own album names that is also a village on the map right there is what they call the place; else it is
 "countryside about 9 km from" the town. Every village of the world is in the local index (GeoNames, 5.2 million).
@@ -93,6 +95,9 @@ The server compares every name, person and number with the card, and looks for w
 for once more, with the fault named. What remains is a **flag**, shown as "please check" beside the text, and never hides it: a writer may well
 know a mountain range that is not on the card. A flagged name stays flagged in every text that builds on it. A wrong activity is not found this
 way, only by a person.
+
+Two more checks send a text back: stock jokes, because texts are written apart but read together, and an album that leaves out a milestone its
+occasions tell of, such as a havan or a proposal.
 
 What stops a caption before it is written is noted too, and the page says why and where to change it: a go-ahead taken back, a picture held
 back, a stricter setting, a provider the page had not named, a sheet drawn again.

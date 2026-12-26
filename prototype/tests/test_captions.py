@@ -98,7 +98,7 @@ def test_own_writers_are_about_style_and_come_after_the_rules():
     p = Profile()
     assert choose_voice(p, "", "Grandmother", "Writes letters, always notices the food.\x00") == "own_grandmother" == p.voice
     prompt = captions.request("photo", CARD, voice=p.voices["own_grandmother"]["prompt"]).prompt
-    assert prompt.index("they win over the voice") < prompt.index("always notices the food.") < prompt.index("FACTS") and "\x00" not in prompt
+    assert prompt.index("wins over the voice") < prompt.index("always notices the food.") < prompt.index("FACTS") and "\x00" not in prompt
     for bad in (("nobody",), ("", "X", "short"), ("", "", "a long enough description of it")):
         with pytest.raises(ValueError):
             choose_voice(p, *bad)
@@ -457,3 +457,25 @@ def test_a_text_written_with_names_goes_to_no_writer_once_names_are_off(world, m
         assert {q.tier for q in sent} == {"occasion", "photo", "album"}               # with names off, the occasions are written again first
         assert ("Zelda" in " ".join(q.prompt for q in sent if q.tier == "album")) == (settings is open_)
     assert "Zelda" not in " ".join(q.prompt for q in sent)
+
+
+def test_an_airport_is_the_place_only_when_a_terminal_was_seen(world):
+    made = compose.Composer(world.pipe)
+    near = [{"name": "Big Airport", "kind": "large airport", "km": 3.0}]
+    one = lambda scene: {"photos": [1], "start": START, "towns": ["Smallville, X"], "context": {"places": near}, "labels": {"scene": {"yes": [scene]}}}
+    for level, scene, want in (("name", "transit", "Big Airport, X"), ("name", "home", None), ("kind", "transit", None)):
+        sets = [one(scene)]
+        made._measure(sets, {}, level)
+        assert sets[0]["village"] == want
+
+
+def test_a_stock_joke_is_sent_back():
+    for text in ("Not a bad way to start.", "It gave the hills some competition.", "The dog stole the whole show.", "The sky put on quite a show."):
+        assert "stock joke" in captions.must_fix(captions.problems("occasion", CARD, {"caption": text}))[0]
+
+
+def test_an_album_may_not_leave_out_the_milestone_of_its_occasions():
+    card = {"matched": ["mountain range Himalayas"], "written": ["Monday: They sat by the fire for the havan.", "Tuesday: Tea."]}
+    text = lambda t: captions.must_fix(captions.problems("album", card, {"title": "Hills", "text": t}))
+    assert text("Tea in the hills.") == ["the havan is missing, and it belongs in this album"] and not text("After the puja there was tea.")
+    assert not captions.problems("album", card, {"title": "Hills", "text": "A very Himalayan tea after the havan."})

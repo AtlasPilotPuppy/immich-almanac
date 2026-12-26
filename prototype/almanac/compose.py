@@ -209,7 +209,9 @@ class Composer:
             # Never for a spot somebody is at often, such as a home: those have no spot in their context.
             s["near"] = self.villages.near(*s["spot"]) if self.villages and s["spot"] and s["context"].get("spot") and level in ("name", "coordinates") else []
             s["village"] = None
-            if s["state"] in describe.CITIES and s["towns"] and level in ("name", "coordinates"):  # a quarter of a large city
+            if port := _airport(s, level):
+                s["village"] = ", ".join([port, *(s["towns"][0].split(", ")[1:] if s["towns"] else [])])
+            elif s["state"] in describe.CITIES and s["towns"] and level in ("name", "coordinates"):  # a quarter of a large city
                 s["village"] = f"{s['state']}, {s['towns'][0].split(', ')[-1]}"
             elif s["near"] and s["towns"]:
                 town, _, land = s["towns"][0].partition(", ")
@@ -256,7 +258,7 @@ class Composer:
         towns = list(dict.fromkeys(t for x in o for t in x["towns"]))
         near = placed["near"] if placed else []
         if placed and placed["village"]:
-            if towns[0].split(",")[0] not in placed["village"] and "countryside" not in placed["village"]:
+            if towns and towns[0].split(",")[0] not in placed["village"] and not _airport(placed, level) and "countryside" not in placed["village"]:
                 hints.append(f"the nearest town or quarter on the map: {towns[0].split(',')[0]}")
             towns = [placed["village"]]
         if towns:
@@ -417,6 +419,14 @@ def _towns(ctx, level) -> list[str]:
     or from places.text."""
     towns = [places.spelled(t) for t in ctx["towns"]]
     return [] if level == "off" else towns if level in ("name", "coordinates") else sorted({t.split(", ")[-1] for t in towns})
+
+
+def _airport(s, level) -> str | None:
+    """At an airport the airport is the place, not the village beside it. Only when a model saw a terminal: many towns have one nearby."""
+    seen = {k for f in ("scene", "activity") for grade in ("yes", "maybe") for k in s.get("labels", {}).get(f, {}).get(grade, [])}
+    if level not in ("name", "coordinates") or not any(k == "transit" or k.endswith("/flight") for k in seen):
+        return None
+    return next((p["name"] for p in s["context"].get("places", []) if p["kind"] in ("airport", "large airport") and p["name"]), None)
 
 
 def _even(items, n=TILES):

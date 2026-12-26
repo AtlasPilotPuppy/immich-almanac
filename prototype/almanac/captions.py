@@ -16,6 +16,10 @@ PROMPTS = tomllib.loads((Path(__file__).parents[2] / "contracts/prompts/captions
 GRADES = ("confirmed", "measured", "matched", "hints")
 LONGEST = {"occasion": 90, "photo": 60, "album": 230}   # words; a little more than asked for
 WORN = re.compile(r"(?i)\b(captur(ed|es|ing)|unforgettable|breathtaking|stunning|nestled|vibrant|serene|picturesque|amidst|backdrop|testament|memories)\b")
+STOCK = re.compile(r"(?i)\bnot a bad\b|\bcompet(e|es|ing|ition)\b|\b(steal|steals|stole|stealing) the (\w+ )?show\b|\bput(s|ting)? on (\w+ ){0,3}show\b|\btop billing\b|\bunderdressed\b|"
+                   r"\b(doing|did|do) (its|their) best\b")  # funny once, not on every page
+# What an album may never leave out when one of its occasions tells of it. Each row: words for the same thing.
+MILESTONES = [r"havan|puja|pooja", r"mehndi|mehendi|henna", r"will you marry|proposal|engagement|engaged|big question", r"birthday", r"graduat\w+", r"baptism|christening"]
 PRONOUNS = re.compile(r"(?i)\b(he|she|him|his|her|hers|himself|herself)\b")
 VOICES = PROMPTS["voices"]  # key -> {name, about, prompt}
 # Words that may begin with a capital without naming anything.
@@ -53,6 +57,11 @@ def _flat(text) -> str:
     return "".join(c for c in unicodedata.normalize("NFKD", str(text).casefold()) if not unicodedata.combining(c))
 
 
+def _known(word: str, known: set[str]) -> bool:
+    """On the card, also as another form of the same name: Himalayan for Himalayas."""
+    return word in known or len(word) >= 7 and any(k[:-1] == word[:-1] for k in known if len(k) == len(word))
+
+
 def problems(kind: str, card: dict, answer: dict) -> list[str]:
     """What a person should look at in this text. None of it hides the text: see must_fix."""
     text, out = words(answer), []
@@ -68,6 +77,12 @@ def problems(kind: str, card: dict, answer: dict) -> list[str]:
         out.append(f"people who are not in the facts: {', '.join(sorted(extra))}")
     if bad := WORN.search(text):
         out.append(f"the word '{bad[0]}'")
+    if kind == "album":
+        for m in MILESTONES:
+            if (told := re.search(rf"(?i)\b({m})\b", " ".join(card.get("written", ())))) and not re.search(rf"(?i)\b({m})\b", text):
+                out.append(f"the {told[0].casefold()} is missing, and it belongs in this album")
+    if bad := STOCK.search(text):
+        out.append(f"the stock joke '{bad[0]}': find one that belongs to this moment alone")
     if bad := PRONOUNS.search(text):
         out.append(f"the word '{bad[0]}': write the name, or turn the sentence")
     rest = re.sub(r"\bP\d+\b", " ", text)
@@ -78,7 +93,7 @@ def problems(kind: str, card: dict, answer: dict) -> list[str]:
     for part in re.split(r"(?<=[.!?:;])\s+|\n", re.sub(r"\bP\d+(?:'s|’s)?\b", "x", body)):
         for w in re.findall(r"[^\W\d_][\w’'-]*", part)[1:]:
             stem = re.sub(r"['’]s$", "", w)
-            if stem[0].isupper() and _flat(stem) not in PLAIN and not set(re.findall(r"\w+", _flat(stem))) <= known:
+            if stem[0].isupper() and _flat(stem) not in PLAIN and not all(_known(x, known) for x in re.findall(r"\w+", _flat(stem))):
                 out.append(f"the name '{stem}'")
     return list(dict.fromkeys(out))[:4]
 
