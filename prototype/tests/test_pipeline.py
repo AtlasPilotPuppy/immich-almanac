@@ -665,3 +665,33 @@ def test_two_partners_who_do_not_share_with_each_other_stay_apart(world):
     shown = {who: Site(world.pipe, who).trips()[0] for who in (world.b, world.c)}
     assert "secret meeting" in str(shown[world.b]) and "camping" in str(shown[world.c]).lower()
     assert "secret" not in str(shown[world.c]) and "own_x" not in str(shown[world.c])
+
+
+def test_a_partners_own_trip_shows_nothing_only_its_owner_has_and_is_closed_when_a_photo_is(world, monkeypatch):
+    alone = [world.photo(world.b, d, (50.0, -100.0), "Lonely", "North", minutes=n) for d in (40, 41, 42) for n in range(5)]
+    for g in world.pipe.groups_of(world.b):
+        world.pipe.build(g, 0)
+    a, b = Site(world.pipe, world.a), Site(world.pipe, world.b)
+    mine = b.trips()[0]
+    secret = {"people": ["Zelda Q"], "maybe": ["Yorick"], "titled": ["Private album"], "album": {"name": "Private album", "share": 0.9}}
+    world.conn.execute("UPDATE almanac.trip SET facts = facts || %s WHERE id=%s", (Jsonb(secret), mine["id"]))
+    assert "Zelda" in json.dumps(b.trips()) and "Private album" in json.dumps(b.trips())
+    b.post("trip", {"id": mine["id"], "action": "save", "title": "Dear diary", "description": "x"})
+    text = json.dumps(a.trips())
+    assert mine["id"] in text and not any(x in text for x in ("Zelda", "Yorick", "Private album", "diary"))
+    ask = lambda action: a.post("trip", {"id": mine["id"], "action": action, "title": "Up north", "description": ""})["trip"]
+    for action in ("save", "refuse", "reopen", "approve"):  # the owner has begun: nothing of theirs is written over
+        with pytest.raises(ValueError):
+            ask(action)
+    world.conn.execute("UPDATE almanac.trip SET title=NULL, description=NULL, typed=false, typed_by=NULL WHERE id=%s", (mine["id"],))
+    said = ask("approve")
+    assert said["title"] == "Up north" and said["status"] == "approved" and "Zelda" not in json.dumps(said)
+    monkeypatch.setenv("IMMICH_API_KEYS", json.dumps({str(world.b): "of-b"}))
+    with pytest.raises(worker.NotReady, match="whoever asked"):  # the owner's key is not used for somebody else's album
+        worker.do_publish(world.conn, world.settings, {"trip": mine["id"]})
+    assert ask("reopen")["status"] == "proposed"
+    world.conn.execute("UPDATE public.asset SET visibility='locked' WHERE id=%s", (alone[0],))
+    for action in ("approve", "refuse", "save"):
+        with pytest.raises(ValueError):
+            a.post("trip", {"id": mine["id"], "action": action, "title": "T", "description": ""})
+    assert b.trips()[0]["status"] == "proposed"

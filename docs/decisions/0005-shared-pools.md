@@ -23,6 +23,8 @@ can already see in Immich:
   a person added describe a partner's photos only if that person is in every partner group of theirs, and a trip shows only tags its members added.
 - What a partner did alone is on the page too, because sharing both ways already shows those photos. Its album is made in the account of whoever
   asks for it and shared with the person whose trip it was. It is left out when one photo of it is not theirs to see.
+  The partner sees no face names, album titles or typed words that only the owner has, and cannot reject or reword the owner's proposal. An album is
+  never made with somebody else's key.
 - The same trip found again in a smaller pool, such as a shared album, is not a second proposal. It is offered inside the larger one as the album
   "for everyone who was there": only photos all of them can see already, everybody an editor, asked to add their own.
 - Consent stays personal: a partner's photos go to a model only if that partner agreed.

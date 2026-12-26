@@ -589,19 +589,23 @@ class Pipeline:
                               "ELSE 'waiting' END WHERE id = ANY(%s)", ([m for m, ok in done if ok],))
         return len(done)
 
-    def trip(self, tid: str, as_typed=True) -> dict | None:
+    def knows(self, user: UUID) -> set[str]:
+        """First names this person can see in Immich: people they named themselves, and the accounts of this server."""
+        return {n.split()[0].casefold() for n in [*(n for _, n, *_ in self.db.people(user)), *self.db.user_names().values()] if n and n.strip()}
+
+    def trip(self, tid: str, as_typed=True, viewer: UUID | None = None) -> dict | None:
         """One proposal as a person sees it: their own words if they typed any, else made from the facts so far."""
-        row = self.conn.execute("SELECT id, members, source, first_day, last_day, facts, title, description, status, kind, parent "
+        row = self.conn.execute("SELECT id, members, source, first_day, last_day, facts, title, description, status, kind, parent, typed_by "
                                 "FROM almanac.trip WHERE id=%s", (tid,)).fetchone()
         if row and not as_typed:
             row = (*row[:6], None, None, *row[8:])
-        return self._view(row, *self.own(row[1])) if row else None
+        return self._view(row, *self.own(row[1]), viewer) if row else None
 
-    def trips(self, members, source="own") -> list[dict]:
+    def trips(self, members, source="own", viewer: UUID | None = None) -> list[dict]:
         ours = self.own(members)
-        rows = self.conn.execute("SELECT id, members, source, first_day, last_day, facts, title, description, status, kind, parent FROM almanac.trip "
+        rows = self.conn.execute("SELECT id, members, source, first_day, last_day, facts, title, description, status, kind, parent, typed_by FROM almanac.trip "
                                  "WHERE members=%s AND source=%s ORDER BY last_day DESC, id", (sorted(members), source)).fetchall()
-        return [self._view(r, *ours) for r in rows]
+        return [self._view(r, *ours, viewer) for r in rows]
 
     def repeats(self, trips: list[dict]) -> dict[str, str]:
         """{proposal: the larger one on the same page that already tells it}: the same days, and at least half of the smaller
@@ -614,8 +618,16 @@ class Pipeline:
                and len(photos.get(a["id"], ())) < len(photos.get(b["id"], ()))
                and 2 * len(photos.get(a["id"], set()) & photos[b["id"]]) >= len(photos.get(a["id"], ())) > 0}
 
-    def _view(self, row, own, hobbies, profiles) -> dict:
-        tid, members, source, first, last, saved, title, text, status, kind, parent = row
+    def _view(self, row, own, hobbies, profiles, viewer: UUID | None = None) -> dict:
+        """viewer: who looks. Somebody who was not on the trip gets no names, album titles or words that only its owner has."""
+        tid, members, source, first, last, saved, title, text, status, kind, parent, typed_by = row
+        guest = viewer is not None and viewer not in members
+        if guest:
+            known = self.knows(viewer)
+            saved = {**saved, "titled": [], "album": None, **{k: [x for x in saved.get(k, []) if x.split()[0].casefold() in known] for k in ("people", "maybe")}}
+            own, hobbies = self.own([viewer])[:2]
+            if typed_by != viewer:
+                title = text = None
         answers = defaultdict(dict)
         for m, model, answer, photos in self.conn.execute("SELECT a.moment_id, a.source, a.answer, a.photos FROM almanac.answer a "
                                                   "JOIN almanac.trip_moment x USING (moment_id) WHERE x.trip_id=%s", (tid,)):
@@ -629,7 +641,7 @@ class Pipeline:
                 for v in answers.values()]
         f = describe.facts(saved["stops"], seen, saved["people"], saved["home"], kind, saved.get("land"), saved.get("start"))
         dates = describe.when((first - EPOCH).days, (last - EPOCH).days)
-        wrote = compose.shown(self, tid, members, profiles) if source != "album" else None
+        wrote = compose.shown(self, tid, [*members, viewer] if guest else members, profiles, self.knows(viewer) if guest else None) if source != "album" else None
         return {"written": wrote is not None, "flags": wrote["flags"] if wrote and title is None else [], "id": tid, "kind": kind, "parent": parent, "maybe": saved["maybe"], "titled": saved.get("titled", []), "first": str(first), "last": str(last), "members": [str(m) for m in members], "source": source, "status": status, "dates": dates, "weight": saved.get("weight"),
                 "title": title or f"{wrote['title'] if wrote else describe.title(f)}, {dates}", "typed": title is not None,
                 "description": text if text is not None else wrote["description"] if wrote else (describe.description(f, own) + (ASK if source == "album" else "")).strip(),
@@ -653,10 +665,10 @@ class Pipeline:
                 text = "".join(c for c in (text or "") if c.isprintable() or c == "\n").strip()[:2000]
                 if not title:
                     raise ValueError("an album needs a name")
-                auto = self.trip(tid, as_typed=False)
+                auto = self.trip(tid, as_typed=False, viewer=by)
                 typed = (title, text) != (auto["title"], auto["description"])
                 if typed or action == "approve":
-                    self.conn.execute("UPDATE almanac.trip SET title=%s, description=%s, typed=%s, updated_at=now() WHERE id=%s", (title, text, typed, tid))
+                    self.conn.execute("UPDATE almanac.trip SET title=%s, description=%s, typed=%s, typed_by=%s, updated_at=now() WHERE id=%s", (title, text, typed, by, tid))
                 elif action == "save":
                     self.conn.execute("UPDATE almanac.trip SET title=NULL, description=NULL, typed=false, updated_at=now() WHERE id=%s", (tid,))
             if action == "approve":

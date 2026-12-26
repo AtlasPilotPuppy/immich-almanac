@@ -189,10 +189,11 @@ def do_publish(conn: psycopg.Connection, settings: Settings, payload: dict) -> N
                        (CHECKED, payload["trip"])).fetchone()
     if not row:
         return
-    # The album is of whoever said yes, and only its owner can take it back.
-    key = next((k for m in ([row[4]] if payload.get("undo") and row[4] else [row[3], *row[0]]) if m and (k := immich_key(settings, m))), None)
+    # Never somebody else's key: the album is of whoever said yes, and only its owner can take it back.
+    whose = row[4] if payload.get("undo") else row[3]
+    key = next((k for m in ([whose] if whose else row[0]) if (k := immich_key(settings, m))), None)
     if key is None:
-        raise NotReady("nobody on this trip has added an Immich key")
+        raise NotReady("whoever asked for this album has no Immich key yet" if whose else "nobody on this trip has added an Immich key")
     if payload.get("undo"):
         albums.take_back(conn, ImmichAPI(settings.immich_url, key), payload["trip"])
     elif row[1] == "approved" and not row[2]:

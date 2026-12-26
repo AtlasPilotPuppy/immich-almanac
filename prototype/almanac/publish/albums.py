@@ -62,6 +62,8 @@ def make(conn: psycopg.Connection, api: ImmichAPI, trip: str) -> str | None:
         return None
     title, text, members, by = row
     members = sorted({*members, *([by] if by else [])})  # a partner who asked for the album of a trip they were not on
+    if by and owner != by:
+        raise PermissionError("this key is not of the person who asked for the album")
     if owner not in members:
         raise PermissionError("this key belongs to somebody who is not part of the trip")
     ids = [str(r[0]) for r in conn.execute("SELECT asset_id FROM almanac.trip_asset WHERE trip_id=%s ORDER BY position", (trip,))]

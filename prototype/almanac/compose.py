@@ -447,14 +447,17 @@ def _even(items, n=TILES):
     return even(items, n) if n > 1 else list(items[:n])
 
 
-def shown(pipe, tid: str, members, profiles) -> dict | None:
+def shown(pipe, tid: str, members, profiles, known: set[str] | None = None) -> dict | None:
     """{title, description, flags} written for this album, with names, and what the check would like a person to look at. Only while the go-ahead for its
     sets holds and every member can still open every photo behind it. A text somebody picked comes first, then their chosen voice."""
+    # known: the first names a reader may see, when they were not on the trip.
     voice = next((p.voice for p in profiles if p.voice), pipe.settings.voice)
     for answer, bad, people, sheets, moments in pipe.conn.execute(
             "SELECT t.answer, t.problems, c.people, c.sheets, c.moments FROM almanac.caption c JOIN almanac.caption_text t ON t.caption_id = c.id WHERE c.part_id=%s AND c.kind='album' "
             "AND NOT 'empty' = ANY(t.problems) AND t.verdict IS DISTINCT FROM 'wrong' ORDER BY t.better DESC NULLS LAST, (t.voice = %s) DESC, t.created_at LIMIT 1", (tid, voice)).fetchall():
         if not set(moments) <= set(sheets) or not captions.standing(pipe.conn, [sheets])[0] or any(set(sheets) - pipe.viewable(m, list(sheets)) for m in members):
+            return None
+        if known is not None and any(n.split()[0].casefold() not in known for n in people.values() if n.strip()):
             return None
         return {"title": captions.named(answer["title"], people), "description": captions.named(answer["text"], people), "flags": bad}
     return None
