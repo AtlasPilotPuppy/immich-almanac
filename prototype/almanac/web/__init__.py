@@ -349,7 +349,7 @@ class Site:
             return self.state()
         if path == "keys":
             trip, n = str(body["trip"]), body.get("n")
-            if not self.pipe.conn.execute("SELECT 1 FROM almanac.trip WHERE id=%s AND %s = ANY(members) AND parent IS NULL AND source <> 'album' AND status <> 'refused'", (trip, self.user)).fetchone():
+            if not self._tagged(trip)[1] or not self.pipe.conn.execute("SELECT 1 FROM almanac.trip WHERE id=%s AND parent IS NULL AND source <> 'album' AND status = 'proposed'", (trip,)).fetchone():
                 raise ValueError("not a trip of yours")
             compose.wish(self.pipe.conn, trip, n)
             compose.Composer(self.pipe).compose(trip)  # free: lays out what there is to write

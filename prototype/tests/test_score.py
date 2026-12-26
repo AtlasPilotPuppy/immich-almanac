@@ -8,8 +8,9 @@ from test_frames import burst
 from test_pipeline import world  # noqa: F401
 
 from almanac import choose, profile, tags, watch, worker
+from almanac.config import ConsentMode
 from almanac.jobs import Queue
-from almanac.models import Reply
+from almanac.models import ConsentDenied, Gateway, Reply, Request
 from almanac.quality import ask, score
 from almanac.web import Site
 
@@ -323,3 +324,14 @@ def test_a_run_waits_for_enough_photos_of_all_people(world):  # noqa: F811
     assert not score.gather(pipe, them)
     pipe.settings = replace(pipe.settings, least=sum(n))  # neither has so many alone
     assert score.gather(pipe, them) == sum(n)
+
+
+def test_the_gateway_knows_when_an_admin_ends_the_cloud_default(world):  # noqa: F811
+    site, _, _ = ready(world)
+    world.conn.execute("DELETE FROM almanac.user_setting")
+    gate = Gateway(replace(world.settings, consent_mode=ConsentMode.OPT_OUT), world.conn, {"p": Critic()})  # started with an older setting
+    ask_ = lambda: gate.run(world.settings.models["x"], Request("score", "q", {"type": "object"}, (b"x",)), [world.a])
+    assert ask_()
+    site.post("everyone", {"cloud": False, "everybody": False, "every_hours": 12, "score": None})
+    with pytest.raises(ConsentDenied):
+        ask_()

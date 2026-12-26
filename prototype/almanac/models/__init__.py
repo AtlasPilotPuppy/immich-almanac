@@ -11,6 +11,7 @@ from uuid import UUID
 import jsonschema
 import psycopg
 
+from almanac import instance
 from almanac.config import ModelSpec, Settings, cloud_allowed
 from almanac.jobs import NotReady
 from almanac.ledger import Ledger
@@ -81,8 +82,9 @@ class Gateway:
         choices = dict(self.conn.execute(
             "SELECT owner_id, cloud_consent FROM almanac.user_setting WHERE owner_id = ANY(%s)",
             (owner_ids,)).fetchall())
+        mode = instance.over(self.settings, self.conn).consent_mode  # as it is now, whatever the caller was started with
         for owner in owner_ids:
-            if not cloud_allowed(self.settings.consent_mode, choices.get(owner)):
+            if not cloud_allowed(mode, choices.get(owner)):
                 raise ConsentDenied(f"user {owner} has not allowed cloud processing")
 
     def run(self, model: ModelSpec, request: Request, owner_ids: list[UUID]) -> dict:
