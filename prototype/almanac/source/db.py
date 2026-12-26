@@ -209,6 +209,16 @@ class ImmichDB:
             """SELECT a.id, e.iso, e."fNumber", e."exposureTime", e.latitude, e.longitude, a."fileCreatedAt", a."originalPath", e.state
             FROM public.asset a JOIN public.asset_exif e ON e."assetId" = a.id WHERE a.id = ANY(%s::uuid[])""", (ids,))}
 
+    def owners_of(self, ids: list) -> set[UUID]:
+        return {r[0] for r in self.conn.execute('SELECT DISTINCT "ownerId" FROM public.asset WHERE id = ANY(%s::uuid[])', (ids,))}
+
+    def details(self, ids: list) -> dict[UUID, dict]:
+        """What the camera wrote into each file, with the size as it is shown. lat, lon and utc are only for the height of the sun."""
+        return {r[0]: dict(zip(("camera", "f", "shutter", "iso", "focal", "width", "height", "lat", "lon", "utc"), r[1:])) for r in self.conn.execute(
+            """SELECT a.id, CASE WHEN e.model ILIKE e.make || '%%' THEN e.model ELSE NULLIF(concat_ws(' ', e.make, e.model), '') END, e."fNumber", e."exposureTime", e.iso, NULLIF(e."focalLength", 0),
+                      e."exifImageWidth", e."exifImageHeight", e.latitude, e.longitude, a."fileCreatedAt"
+            FROM public.asset a JOIN public.asset_exif e ON e."assetId" = a.id WHERE a.id = ANY(%s::uuid[])""", (ids,))}
+
     def face_boxes(self, ids: list) -> list[tuple[UUID, str | None, float]]:
         """(photo, name its owner gave or None, middle of the face from 0 at the left to 1) for every visible face."""
         return self.conn.execute("""SELECT f."assetId", CASE WHEN p."isHidden" THEN NULL ELSE NULLIF(p.name, '') END,

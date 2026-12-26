@@ -37,7 +37,7 @@ def _softest(pipe, known: dict[str, str]) -> dict[str, float]:
 
 
 def guess(kind: str | None, said: dict | None, softest: dict[str, float]) -> dict:
-    """The server's own quality tags, as answers to the questions a person is asked. What it cannot say is not there."""
+    """The server's own quality tags, as words. What it cannot say is not there."""
     if kind is None or said is None:
         return {}
     out, f = {}, quality.focus(kind, said)
@@ -81,7 +81,7 @@ def page(pipe, user: UUID, trip: str, skip: int = 0, unsure: bool = False, membe
     open_ = ask.open_photos(pipe, user, [a for v in photos.values() for a, _ in v])
     known = {k: v for o in sorted({r[1] for r in here}) for k, v in kinds(pipe, o).items()}
     measured, softest = ask.measured(pipe, [a for v in photos.values() for a, _ in v if a in open_]), None
-    softest = _softest(pipe, known)
+    softest, craft = _softest(pipe, known), ask.technical(pipe, measured, known)
     out = []
     for m, owner, context, at in here:
         lib = pipe.library(owner)
@@ -105,7 +105,7 @@ def page(pipe, user: UUID, trip: str, skip: int = 0, unsure: bool = False, membe
                     "tags": [{"list": f, "key": k, "by": [w for w in who if w != "person"], "on": (f, k) in yes} for (f, k), who in by.items()],
                     "asked": len(answers.keys() - {"person"}), "seen": [[w, a["seen"]] for w, a in answers.items() if a.get("seen")],
                     "photos": [{"id": str(top), "frames": sorted(frames[top], key=lambda a: a != str(top)), "kind": known.get(str(top)), "print": str(top) in lib.prints,
-                                "guess": guess(known.get(str(top)), measured.get(str(top)), softest), "said": lib.marks.get(str(top), {})}
+                                "guess": guess(known.get(str(top)), measured.get(str(top)), softest), "technical": craft.get(str(top)), "said": lib.marks.get(str(top), {})}
                                for top in (a for a, _ in photos[m]) if top in frames]})
     return {"sets": out, "all": total, "found": len(rows), "unsure": len(split), "skip": skip, "page": PAGE}
 
@@ -130,7 +130,7 @@ def mark(pipe, user: UUID, owner: UUID, asset: UUID, said: dict | None) -> None:
     """A person's word on one photo; None takes it back. The next run chooses frames and albums by it."""
     conn = pipe.conn
     if said is not None:
-        fine = isinstance(said, dict) and all(k == "kind" and v in quality.KINDS or k == "top" and v is True or k in quality.QUESTIONS and v in quality.QUESTIONS[k]["options"] for k, v in said.items())
+        fine = isinstance(said, dict) and all(k == "kind" and v in quality.KINDS or k == "top" and v is True or k == "score" and ask.points(v) or k in quality.QUESTIONS and v in quality.QUESTIONS[k]["options"] for k, v in said.items())
         if not said or not fine:
             raise ValueError("unknown answer")
     with conn.transaction():

@@ -22,7 +22,7 @@ from almanac import captions, compose, graph, profile, tags, taxonomy
 from almanac.jobs import Queue
 from almanac.ledger import Ledger
 from almanac.pipeline import Pipeline
-from almanac.quality import KINDS, QUESTIONS, ask
+from almanac.quality import DIMENSIONS, KINDS, QUESTIONS, SCALE, ask
 from almanac.source.paths import map_path
 
 PAGE = Path(__file__).with_name("page.html")
@@ -185,7 +185,8 @@ class Site:
 
     def quality(self) -> dict:
         """Photos to judge, with the questions. Free, and stays on this server."""
-        return {"kinds": {k: {"name": v["name"], "good": v["good"]} for k, v in KINDS.items()}, "questions": QUESTIONS, "tasks": ask.tasks(self.pipe, self.user)}
+        return {"kinds": {k: {"name": v["name"], "good": v["good"], "weigh": v["weigh"]} for k, v in KINDS.items()}, "questions": QUESTIONS, "scale": SCALE,
+                "dimensions": {k: {x: v.get(x, {}) for x in ("name", "part", "low", "high", "faults", "strengths")} for k, v in DIMENSIONS.items()}, "tasks": ask.tasks(self.pipe, self.user)}
 
     def stacks(self) -> dict:
         return self.pipe.stacks(self.user)

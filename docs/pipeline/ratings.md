@@ -8,6 +8,8 @@
 | 4 | highlight of its moment |
 | 5 | standout beyond the moment: yearly reviews, prints |
 
+On the 0 to 10 scale of the [quality gate](quality-gate.md): 1 star is 0 to 2, 2 is 3 to 5, 3 is 6, 4 is 7, 5 is 8 and more.
+
 - Written only where the user has no rating.
 - Local stage gives provisional 1-3. Cloud tiers may raise or lower Almanac's own ratings, never a
   user's. To know which is which, compare with the ledger: if the current value differs from the

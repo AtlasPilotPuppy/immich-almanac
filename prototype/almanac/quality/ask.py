@@ -10,6 +10,7 @@ import numpy as np
 from psycopg.types.json import Jsonb
 
 from almanac import quality
+from almanac.quality import facts
 from almanac.context import seconds
 from almanac.source.paths import map_path
 
@@ -44,6 +45,16 @@ def measured(pipe, ids: list) -> dict[str, dict]:
                             [(a, quality.VERSION, Jsonb(s)) for a, s in new.items()])
         known |= new
     return known
+
+
+def technical(pipe, said: dict, kind: dict) -> dict[str, float]:
+    """{photo: its technical score}, for photos measured already. said: {photo: what was measured}. kind: {photo: its kind}."""
+    out, left = {}, {str(a): m for a, m in said.items()}
+    for owner in pipe.db.owners_of(list(left)) if left else ():
+        p = pipe.library(owner)
+        if p.vecs is not None:
+            out |= {i: t for i, v in zip(p.rows["id"], p.vecs) if i in left and (t := quality.technical(v, left[i], kind.get(i))) is not None}
+    return out
 
 
 def _bursts(when, vecs, good) -> list[list[int]]:
@@ -110,10 +121,22 @@ def prepare(pipe, user: UUID, each: int = EACH, bursts: int = BURSTS, seed: int 
 
 
 def tasks(pipe, user: UUID) -> list[dict]:
-    """What there is to judge. The server's own idea of the sharpness is not told, so that it does not colour the answer."""
+    """What there is to judge, with what the camera wrote into the file. What was measured comes with it too; the page shows that only
+    after a person gave their score, so that it does not colour it."""
     rows = pipe.conn.execute("SELECT id, photos, guess->>'kind', answer FROM almanac.quality_task WHERE user_id=%s ORDER BY position, id", (user,)).fetchall()
     seen = open_photos(pipe, user, [a for r in rows for a in r[1]])
-    return [{"id": i, "photos": [str(a) for a in photos], "kind": kind, "answer": answer} for i, photos, kind, answer in rows if set(photos) <= seen]
+    rows = [r for r in rows if set(r[1]) <= seen]
+    one = [r[1][0] for r in rows if len(r[1]) == 1]
+    files = pipe.db.details(one) if one else {}
+    known = {a: s for a, s in pipe.conn.execute("SELECT asset_id, said FROM almanac.quality WHERE measured=%s AND asset_id = ANY(%s)", (quality.VERSION, one))}
+    others = defaultdict(list)
+    for _, photos, kind, _ in rows:
+        if photos[0] in known and kind in quality.KINDS and (f := quality.focus(kind, known[photos[0]])) is not None:
+            others[kind].append(f)
+    others, craft = {k: sorted(v) for k, v in others.items()}, technical(pipe, known, {str(r[1][0]): r[2] for r in rows})
+    return [{"id": i, "photos": [str(a) for a in photos], "kind": kind, "answer": answer, "file": facts.of_file(files[photos[0]]) if photos[0] in files else [],
+             "measured": facts.of_pixels(kind, known[photos[0]], others.get(kind)) if photos[0] in known and kind in quality.KINDS else {},
+             "technical": craft.get(str(photos[0]))} for i, photos, kind, answer in rows]
 
 
 def open_photos(pipe, user: UUID, ids: list[UUID]) -> set[UUID]:
@@ -123,8 +146,24 @@ def open_photos(pipe, user: UUID, ids: list[UUID]) -> set[UUID]:
     return pipe.db.visible_to(user, ids) - held if ids else set()
 
 
+def points(x) -> bool:
+    return type(x) is int and 0 <= x <= 10
+
+
+def judged(said) -> bool:
+    """Whether this is a whole judgement of one photo: the kind, the score and what it is good for, and any of the rest."""
+    if not isinstance(said, dict) or not {"kind", "score", *quality.QUESTIONS} <= set(said) <= {"kind", "score", "scores", "marks", *quality.QUESTIONS}:
+        return False
+    scores, marks = said.get("scores", {}), said.get("marks", {})
+    return (said["kind"] in quality.KINDS and points(said["score"]) and all(said[q] in v["options"] for q, v in quality.QUESTIONS.items())
+            and isinstance(scores, dict) and all(k in quality.DIMENSIONS and points(v) for k, v in scores.items())
+            and isinstance(marks, dict) and all(k in quality.DIMENSIONS and isinstance(v, list) and len(v) <= 12
+                                                and all(isinstance(x, str) and (x in quality.DIMENSIONS[k].get("faults", {}) or x in quality.DIMENSIONS[k].get("strengths", {})) for x in v)
+                                                for k, v in marks.items()))
+
+
 def answer(pipe, user: UUID, task: str, said: dict | None) -> None:
-    """said: {kind, focus, subject, light, keep}, or {best: [frame numbers]} for a burst; {skip: true}, or None to clear."""
+    """said: {kind, score, keep, scores: {dimension: 0 to 10}, marks: {dimension: [fault or strength]}}, the last two as far as somebody cares, or {best: [frame numbers]} for a burst; {skip: true}, or None to clear."""
     row = pipe.conn.execute("SELECT photos FROM almanac.quality_task WHERE id=%s AND user_id=%s", (task, user)).fetchone()
     if not row:
         raise ValueError("not a question for you")
@@ -132,7 +171,7 @@ def answer(pipe, user: UUID, task: str, said: dict | None) -> None:
         if len(row[0]) > 1:
             ok = set(said) == {"best"} and isinstance(said["best"], list) and all(type(n) is int and 0 <= n < len(row[0]) for n in said["best"])
         else:
-            ok = set(said) == {"kind", *quality.QUESTIONS} and said["kind"] in quality.KINDS and all(said[q] in v["options"] for q, v in quality.QUESTIONS.items())
+            ok = judged(said)
         if not ok:
             raise ValueError("unknown answer")
     pipe.conn.execute("UPDATE almanac.quality_task SET answer=%s, answered_at=CASE WHEN %s THEN now() END WHERE id=%s",

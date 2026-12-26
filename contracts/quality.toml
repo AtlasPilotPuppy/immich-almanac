@@ -1,6 +1,8 @@
 # What makes a photo good depends on what it is a photo of. good: shown to people who label. focus: what has to be sharp:
 # "face", "part" (the sharpest part, the rest may be soft), "all" (most of the frame) or "none" (blur says nothing).
 # faces: how many recognised faces such a photo has, [least, most]. looks: phrases for Immich's own CLIP model.
+# who: such a photo shows people or an animal. That is asked first, see [who]: a herd looks a lot like "a group posing together".
+# weigh: which dimensions count more or less in such a photo than in others (1). 0: they say nothing about it.
 
 [kinds.portrait]
 name = "Portrait"
@@ -8,6 +10,8 @@ good = "The face, above all the eyes, is sharp. A soft background is good."
 focus = "face"
 faces = [1, 2]
 looks = ["a posed portrait of one person", "a couple posing for a portrait", "a selfie"]
+who = "people"
+weigh = { sharpness = 1.5, light = 1.5, background = 1.5, moment = 1.5 }
 
 [kinds.group]
 name = "Group or party"
@@ -15,6 +19,8 @@ good = "Most faces are visible, sharp and looking good. Some grain or a busy roo
 focus = "face"
 faces = [3, 99]
 looks = ["a group of people posing together", "people at a party", "a family gathering"]
+who = "people"
+weigh = { moment = 1.5, composition = 1, background = 0.7, colour = 0.5, story = 1.5 }
 
 [kinds.candid]
 name = "Candid moment"
@@ -22,6 +28,8 @@ good = "The expression or the moment counts most. A little softness is fine, a m
 focus = "face"
 faces = [1, 99]
 looks = ["a candid photo of people talking and laughing", "a person busy with something, not looking at the camera", "people eating together"]
+who = "people"
+weigh = { sharpness = 0.7, exposure = 0.7, moment = 2, story = 2, colour = 0.5 }
 
 [kinds.action]
 name = "Sport or movement"
@@ -29,6 +37,7 @@ good = "The one who moves is sharp and well placed. Streaks in the background or
 focus = "part"
 faces = [0, 99]
 looks = ["a person doing sports in motion", "a person skiing down a slope", "a paraglider in the air", "a person dancing"]
+weigh = { sharpness = 1.3, moment = 2, background = 1 }
 
 [kinds.landscape]
 name = "Landscape"
@@ -36,6 +45,7 @@ good = "Sharp from near to far, good light, something to look at, a level horizo
 focus = "all"
 faces = [0, 2]
 looks = ["a mountain landscape", "a lake or a coast", "a forest or a valley", "a sunset over the horizon"]
+weigh = { light = 2, composition = 1.5, colour = 1.3, moment = 0.3 }
 
 [kinds.aerial]
 name = "From the air"
@@ -43,6 +53,7 @@ good = "The ground is clear through the haze and the window. Reflections and a d
 focus = "all"
 faces = [0, 2]
 looks = ["the view from a plane window", "an aerial view of the ground from above", "the inside of a cockpit in flight"]
+weigh = { sharpness = 1.2, light = 1.5, composition = 1.3, moment = 0.3 }
 
 [kinds.stars]
 name = "Night sky"
@@ -50,6 +61,7 @@ good = "Stars, Milky Way or aurora stand out. Star trails, soft ground and noise
 focus = "none"
 faces = [0, 2]
 looks = ["the milky way and stars in the night sky", "northern lights in the sky", "star trails in a long exposure"]
+weigh = { sharpness = 0.3, exposure = 1.3, composition = 1.3, moment = 0.3, background = 0.7 }
 
 [kinds.night]
 name = "Night or low light"
@@ -57,6 +69,7 @@ good = "The mood of the light is kept. Grain is fine, a shaken picture is not, u
 focus = "part"
 faces = [0, 99]
 looks = ["a city at night with lights", "a campfire at night", "fireworks", "a dark concert or stage"]
+weigh = { sharpness = 0.7, exposure = 1, light = 1.7, colour = 1 }
 
 [kinds.animal]
 name = "Animal"
@@ -64,6 +77,8 @@ good = "The animal is sharp, best at the eye, and large enough to see."
 focus = "part"
 faces = [0, 2]
 looks = ["a dog or a cat", "a wild animal", "a bird"]
+who = "animal"
+weigh = { sharpness = 1.5, subject = 1.3, background = 1.3, moment = 1.3 }
 
 [kinds.detail]
 name = "Food, close-up or detail"
@@ -71,6 +86,7 @@ good = "One thing is sharp. Everything else may be soft."
 focus = "part"
 faces = [0, 0]
 looks = ["a plate of food", "a close-up of a flower or an object", "food on a table"]
+weigh = { sharpness = 1.2, light = 1.3, colour = 1.3, background = 1.3, moment = 0.3 }
 
 [kinds.place]
 name = "Building, street or room"
@@ -78,6 +94,7 @@ good = "Sharp and straight, with a reason to look."
 focus = "all"
 faces = [0, 6]
 looks = ["a building", "a street in a town", "a room in a house", "a monument or a temple"]
+weigh = { composition = 1.7, light = 1.5, moment = 0.3 }
 
 [kinds.record]
 name = "Just for the record"
@@ -85,20 +102,133 @@ good = "Readable or recognisable is enough. Seldom something for an album."
 focus = "part"
 faces = [0, 0]
 looks = ["a sign or a notice board", "a product label or a price", "a tool or a machine part", "a computer screen"]
+weigh = { sharpness = 1.5, subject = 1.5, light = 0.5, colour = 0.3, moment = 0, originality = 0.3 }
 
-# What a person is asked. The order of the options is the order of the keys 1 to 4.
-[questions.focus]
-ask = "Is it sharp where it should be?"
-options = { sharp = "Sharp", soft = "A bit soft", missed = "Out of focus or shaken", wanted = "Blurred, and that suits it" }
+[who]
+people = ["a photo of a person", "a photo of several people", "a group of people standing together", "a family", "a crowd of people", "a man", "a woman",
+  "a child or a baby", "a selfie", "people at a party"]
+animal = ["a photo of an animal", "a dog", "a cat", "a horse", "a cow or a yak", "a herd of animals", "a musk ox or a bison", "a deer or a moose", "a bear", "a bird",
+  "a sheep or a goat", "a monkey", "an elephant", "a fish or a sea animal", "an insect", "a reptile", "farm animals behind a fence", "a wild animal in nature", "a zoo animal"]
+neither = ["a landscape without people", "a building", "a street", "an empty room", "a plate of food", "an object on a table", "a sign with text", "a car or an airplane",
+  "the sky", "a plant or a flower", "a screenshot or a document", "a boat on the water", "a mountain"]
 
-[questions.subject]
-ask = "Is there a clear subject?"
-options = { clear = "Clear", weak = "Hidden, cut off or too small", none = "Nothing in particular" }
+# The scale, 0 to 10. The meaning of the steps follows the scoring guide of the Photographic Society of America's interclub competitions
+# (docs/research/photo-judging.md): 6 is competent, one serious flaw or several problems hold a photo at 4 or 5, and few reach 9.
+[scale]
+0 = "Junk: a slip of the finger, nothing to see"
+1 = "Hardly anything can be made out"
+2 = "Failed, and nothing makes up for it"
+3 = "Poor: several serious problems"
+4 = "Weak: one serious flaw or several small ones"
+5 = "Ordinary: fine as a memory, no more"
+6 = "Good: competently done, nothing wrong"
+7 = "Very good: hardly a flaw, and it holds the eye"
+8 = "Outstanding: worth a large print"
+9 = "Superb: memorable, a contest would give it a prize"
+10 = "Exceptional: prize level, a once in years photo"
 
-[questions.light]
-ask = "How is the light?"
-options = { good = "Good", dark = "Too dark", bright = "Too bright or washed out", mood = "Dark or bright, and that suits it" }
+# What a photo is judged on. part: craft, light, picture or meaning. elements: the names judges use for it. low, high: what 0 to 3 and 9 to 10
+# look like. measured: what the server can say about it from the file and the pixels alone. faults and strengths: one click each.
+[dimensions.sharpness]
+name = "Focus and sharpness"
+part = "craft"
+elements = ["technical excellence", "depth of field"]
+low = "What matters is out of focus or shaken"
+high = "Tack sharp exactly where it counts, and blur only where it helps"
+measured = ["sharpness of the part that has to be sharp", "faces one by one", "exposure time", "grain"]
+faults = { wrong_focus = "Focus is on the wrong thing", shaken = "Shaken", moved = "Subject moved", soft_eyes = "Eyes not sharp" }
+strengths = { crisp = "Tack sharp", soft_background = "Beautiful soft background", wanted_blur = "Blur on purpose" }
 
+[dimensions.exposure]
+name = "Exposure and tones"
+part = "craft"
+elements = ["technical excellence", "exposure"]
+low = "Black or burnt out where it matters"
+high = "Detail from the deepest shadow to the brightest light, rich in between"
+measured = ["clipped shadows and highlights", "range of tones", "brightness of faces", "grain", "ISO"]
+faults = { burnt = "Highlights burnt out", blocked = "Shadows without detail", grainy = "Grainy", flat = "Hazy or flat" }
+strengths = { rich = "Rich tones", low_key = "Dark or bright on purpose" }
+
+[dimensions.light]
+name = "Light"
+part = "light"
+elements = ["lighting"]
+low = "Flat, harsh or from the wrong side"
+high = "The light shapes the subject and makes the mood"
+measured = ["height of the sun", "contrast", "faces against the background"]
+faults = { dull = "Dull, flat light", hard = "Hard shadows", backlit = "Face in the shade", flash = "Flash glare", reflection = "Reflection or glass" }
+strengths = { golden = "Golden light", soft = "Soft light", dramatic = "Dramatic light", rim = "Silhouette or rim light" }
+
+[dimensions.colour]
+name = "Colour"
+part = "light"
+elements = ["color balance", "color harmony", "vivid color"]
+low = "Wrong or ugly tint, colours that fight"
+high = "Colours belong together and carry the picture. Black and white counts as well"
+measured = ["strength of the colours", "colour cast"]
+faults = { cast = "Colour cast", garish = "Garish", washed = "Washed out" }
+strengths = { harmony = "Colours belong together", vivid = "Vivid", contrast = "Strong colour contrast" }
+
+[dimensions.composition]
+name = "Composition and framing"
+part = "picture"
+elements = ["composition", "rule of thirds", "balancing elements", "symmetry", "repetition"]
+low = "Cut off, crooked, no order"
+high = "Everything leads the eye and nothing could be left out"
+measured = ["where the eye goes", "faces at the edge", "a long leaning line", "left and right alike"]
+faults = { crooked = "Crooked", cut = "Cut off at the edge", unbalanced = "Out of balance", tight = "Too tight", loose = "Too much around it" }
+strengths = { lines = "Lines lead the eye", layers = "Depth, near to far", frame = "Frame within the frame", pattern = "Pattern or symmetry", thirds = "Well placed" }
+
+[dimensions.background]
+name = "Background and distractions"
+part = "picture"
+elements = ["object emphasis", "distracting elements"]
+low = "The clutter wins"
+high = "Clean, or it tells part of the story"
+measured = ["how much there is to see beside the subject"]
+faults = { clutter = "Cluttered", in_the_way = "Something in the way, such as a fence", merges = "Something grows out of a head", stranger = "Strangers in the picture" }
+strengths = { clean = "Clean background", setting = "The setting adds to it" }
+
+[dimensions.subject]
+name = "Subject and centre of interest"
+part = "picture"
+elements = ["center of interest", "subject matter", "interesting content"]
+low = "Nothing to look at"
+high = "One look and it is clear what this is about, and it is worth it"
+measured = ["size of the largest face", "where the eye goes"]
+faults = { small = "Too small", hidden = "Hidden or turned away", none = "Nothing in particular", dull = "Seen a hundred times" }
+strengths = { clear = "Clear at once", rare = "Rare or special" }
+
+[dimensions.moment]
+name = "Moment and expression"
+part = "meaning"
+elements = ["impact", "timing"]
+low = "A second too early or too late, eyes closed"
+high = "The one instant that says it all"
+measured = []
+faults = { eyes = "Eyes closed", expression = "Awkward expression", early = "Moment missed" }
+strengths = { face = "Great expression", peak = "Peak of the action", together = "Real closeness" }
+
+[dimensions.story]
+name = "Story and feeling"
+part = "meaning"
+elements = ["impact", "story telling"]
+low = "Leaves one cold, says nothing"
+high = "Moves even somebody who was not there"
+measured = []
+faults = { mute = "Nobody will know why it was taken" }
+strengths = { place = "Says where we were", feeling = "Moves me", funny = "Makes me smile" }
+
+[dimensions.originality]
+name = "Creativity and style"
+part = "meaning"
+elements = ["creativity", "style", "technique"]
+low = "Taken in passing, like everybody's"
+high = "A way of seeing this that nobody else had"
+measured = []
+strengths = { angle = "Unusual angle", idea = "A real idea", technique = "Special technique" }
+
+# What to do with it. Asked last.
 [questions.keep]
-ask = "All in all?"
-options = { best = "One of the best", album = "Album", keep = "Just keep", out = "Leave out" }
+ask = "What is it good for?"
+options = { best = "Print or frame", album = "Album", keep = "Just keep", out = "Leave out" }

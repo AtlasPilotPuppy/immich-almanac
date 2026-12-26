@@ -10,6 +10,8 @@
 | Sharpness | on the original at full size | preview |
 | Content | no screenshots, documents or sensitive items | also nothing private for a shared room |
 
+Start from photos a person scored 8 or more or called "Print or frame", then the learned score ([quality gate](quality-gate.md)). `quality.facts.prints` gives the largest good print.
+
 Order: filter locally, then best-worst ranking with the mid tier, then diversify across people,
 places and years. Print picks are proposals a person approves. RAW-only assets need a rendered
 JPEG and are skipped at first.

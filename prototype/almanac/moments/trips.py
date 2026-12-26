@@ -58,7 +58,7 @@ class Photos:
         """How much a person wants each photo: more than 0 if they marked it, here or in Immich, and less if it is to be left out."""
         def one(a, liked):
             said = self.marks.get(a, {})
-            return 1000 if said.get("top") else -1 if said.get("keep") == "out" else liked + 500 * (said.get("keep") == "best")
+            return 1000 if said.get("top") else -1 if said.get("keep") == "out" else liked + 500 * (said.get("keep") == "best") + 10 * max(0, said.get("score", 0) - 5)
         return [one(a, x) for a, x in zip(self.rows["id"], self.rows["liked"])] if self.marks else self.rows["liked"]
 
     def shots(self) -> list[list[str]]:

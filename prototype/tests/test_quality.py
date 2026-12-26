@@ -1,5 +1,5 @@
 import json
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import numpy as np
@@ -8,7 +8,7 @@ from PIL import Image, ImageFilter
 from test_pipeline import World, world  # noqa: F401
 
 from almanac import quality
-from almanac.quality import ask
+from almanac.quality import ask, facts
 from almanac.web import Site
 
 
@@ -72,7 +72,53 @@ def test_the_kind_follows_faces_and_exposure_time():
 def test_every_kind_and_question_can_be_shown():
     for k in quality.KINDS.values():
         assert k["name"] and k["good"] and k["looks"] and k["focus"] in ("face", "part", "all", "none")
+        assert set(k["weigh"]) <= set(quality.DIMENSIONS) and k.get("who", "people") in quality.CONTRACT["who"]
     assert all(len(q["options"]) <= 4 for q in quality.QUESTIONS.values())
+    assert [int(n) for n in quality.SCALE] == list(range(11)) and all(quality.SCALE.values())
+    for d in quality.DIMENSIONS.values():
+        assert d["name"] and d["low"] and d["high"] and d["part"] in ("craft", "light", "picture", "meaning")
+        assert not set(d.get("faults", {})) & set(d.get("strengths", {}))  # one list of marks for both
+
+
+def test_a_herd_is_no_group_of_people():
+    looks = [(k, x) for k, v in quality.KINDS.items() for x in v["looks"]]
+    names, who = list(quality.KINDS), list(quality.CONTRACT["who"])
+    def text(asked):
+        of = [names.index(k) for k, _ in looks] if len(asked) == len(looks) else [12 + who.index(k) for k, v in quality.CONTRACT["who"].items() for _ in v]
+        return np.eye(15)[of]
+    herd = np.zeros(15)
+    herd[names.index("group")], herd[names.index("animal")], herd[12 + who.index("animal")] = 0.30, 0.27, 0.30  # posing together, but of animals
+    family = herd.copy()
+    kind, _ = quality.kinds(np.stack([herd, family]), text, np.array([0, 4]), np.array([np.nan, np.nan]))
+    assert kind == ["animal", "group"]  # recognised faces are people
+
+
+def test_the_technical_score_follows_sharpness_and_needs_its_own_model(shots):
+    look = np.zeros(512)
+    look[0] = 1
+    sharp, soft = (quality.technical(look, quality.measure(shots[k])) for k in ("sharp", "soft"))
+    assert 0 <= soft < sharp <= 10
+    assert quality.technical(look, quality.measure(shots["sharp"]), "stars") is None and quality.technical(look, quality.measure(shots["sharp"]), "animal") == sharp
+    assert quality.technical(np.ones(768), quality.measure(shots["sharp"])) is None and quality.technical(np.zeros(512), quality.measure(shots["sharp"])) is None
+
+
+def test_the_file_tells_what_the_photo_can_be_used_for():
+    file = {"camera": "Maker One", "f": 2.8, "shutter": "1/20", "iso": 6400, "focal": 100, "width": 6000, "height": 4000, "lat": 0.0, "lon": 0.0, "utc": datetime(2024, 3, 20, 18, 0, tzinfo=UTC)}
+    said = facts.of_file(file)
+    assert said[0] == "Maker One, 100 mm, f/2.8, 1/20 s, ISO 6400" and "24 megapixels: enough for 51 x 34 cm in the hand, 102 x 68 cm on a wall" in said
+    assert any("longer than a hand" in x for x in said) and any("golden hour" in x for x in said) and any("ISO" in x and "grain" in x for x in said)
+    assert facts.of_file(dict.fromkeys(file)) == []
+    assert not facts.shaky(100, 1 / 200) and not facts.shaky(5, 1 / 30) and facts.shaky(5, 0.5) and not facts.shaky(5, None)
+
+
+def test_measurements_are_told_where_they_belong(shots):
+    m = quality.measure(shots["black"], [(0.0, 0.2, 0.3, 0.6)])
+    said = facts.of_pixels("portrait", m)
+    assert set(said) <= set(quality.DIMENSIONS) and "A face touches the edge" in said["composition"] and any("black" in x for x in said["exposure"])
+    lean = {**m, "lean": 3.0}
+    assert any("horizon" in x for x in facts.of_pixels("landscape", lean)["composition"]) and not any("horizon" in x for x in facts.of_pixels("action", lean)["composition"])
+    best = facts.of_pixels("landscape", {**quality.measure(shots["sharp"])}, sorted([0.1] * 40))
+    assert "Sharper than 100% of your photos of this kind" in best["sharpness"]
 
 
 def test_a_person_judges_photos_that_stay_theirs_to_see(world):  # noqa: F811
@@ -88,14 +134,15 @@ def test_a_person_judges_photos_that_stay_theirs_to_see(world):  # noqa: F811
     site, other = Site(world.pipe, world.a), Site(world.pipe, world.stranger)
     said = site.quality()
     assert n == len(said["tasks"]) > 0 and not other.quality()["tasks"]
-    assert "rank" not in json.dumps(said["tasks"]) and "sure" not in json.dumps(said["tasks"])  # its own idea is not told
+    assert all(set(t) == {"id", "photos", "kind", "answer", "file", "measured", "technical"} for t in said["tasks"])  # not how the server ranked them
     task = said["tasks"][0]
     photo = task["photos"][0]
     assert site.picture(f"quality/{photo}.jpg") and not other.picture(f"quality/{photo}.jpg")
     unasked = next(str(a) for a, in world.conn.execute("SELECT asset_id FROM almanac.moment_asset") if str(a) not in json.dumps(said["tasks"]))
     assert site.picture(f"quality/{unasked}.jpg") is None
-    good = {"kind": "landscape", "focus": "sharp", "subject": "clear", "light": "mood", "keep": "album"}
-    for bad in ({**good, "keep": "super"}, {"best": [0]}, {**good, "more": 1}, {}):
+    good = {"kind": "landscape", "score": 7, "keep": "album", "scores": {"light": 9, "composition": 6}, "marks": {"light": ["golden"], "composition": ["crooked", "lines"]}}
+    for bad in ({**good, "keep": "super"}, {"best": [0]}, {**good, "more": 1}, {}, {**good, "score": 11}, {**good, "score": True}, {**good, "scores": {"smell": 3}}, {**good, "scores": {"light": 7.5}},
+                {**good, "marks": {"light": ["crooked"]}}, {**good, "marks": {"light": "golden"}}, {**good, "marks": {"light": [["golden"]]}}, {k: v for k, v in good.items() if k != "score"}):
         with pytest.raises(ValueError):
             site.post("quality", {"id": task["id"], "answer": bad})
     with pytest.raises(ValueError):
