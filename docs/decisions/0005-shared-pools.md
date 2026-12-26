@@ -18,6 +18,7 @@ can already see in Immich:
   the last check, which the open page renews. Immich then checks every photo against the key's owner.
 - Immich shows the names a person gave to faces only to that person. Inside an album's pool a name is used only when
   every member has named somebody so. Partners who share both ways do see each other's names in trip titles.
+- An album's pool is worked out from the shared photos alone, so dates, places and labels say nothing about others.
 - Consent stays personal: a partner's photos go to a model only if that partner agreed.
 - An admin can turn off either kind of sharing (`share_partners`, `share_albums`).
 

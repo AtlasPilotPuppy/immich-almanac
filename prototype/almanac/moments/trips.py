@@ -23,6 +23,7 @@ class Photos:
     day: np.ndarray
     vecs: np.ndarray | None = None
     left_out: dict[str, str] = field(default_factory=dict)  # photo id -> why
+    home: dict | None = None  # known already, when these are only some of the person's photos
 
     @classmethod
     def of(cls, rows, vectors=()):
@@ -36,6 +37,17 @@ class Photos:
             if i in at:
                 vecs[at[i]] = v
         return cls(cols, when, raw, fill(when, raw) if len(when) else raw, ((when - NIGHT) // DAY).astype(int), vecs)
+
+    def bases(self):
+        return self.home if self.home is not None else homes(self.day, self.place) if len(self) else {}
+
+    def within(self, ids: set) -> Photos:
+        """Only these photos, with no place borrowed from the others."""
+        keep = np.array([i in ids for i in self.rows["id"]], bool)
+        rows = {c: [x for x, k in zip(v, keep) if k] for c, v in self.rows.items()}
+        own = self.own_place[keep]
+        return Photos(rows, self.when[keep], own, fill(self.when[keep], own) if keep.any() else own, self.day[keep],
+                      None if self.vecs is None else self.vecs[keep], self.left_out, self.bases())
 
     def __len__(self):
         return len(self.when)
@@ -53,14 +65,14 @@ def own_trips(p: Photos):
     """[(first day, last day)] and the homes they are away from."""
     if not len(p):
         return [], {}
-    home = homes(p.day, p.place)
+    home = p.bases()
     return [(a, b) for a, b, _ in trips(p.when, p.place, home)], home
 
 
 def home_regions(p: Photos) -> set[str]:
     """States someone has a home in, so a trip is not named after them when it went anywhere else."""
     seen = Counter()
-    for half, bases in (homes(p.day, p.place) if len(p) else {}).items():
+    for half, bases in p.bases().items():
         for i in np.flatnonzero((p.day // 182 == half) & ~np.isnan(p.own_place[:, 0])):
             if from_home(p.own_place[i], bases[:1]) <= AWAY_KM and p.rows["state"][i]:
                 seen[p.rows["state"][i]] += 1
@@ -87,9 +99,8 @@ def where(p: Photos, first, last):
     return out
 
 
-def together(libraries: dict, others: Photos | None = None, only: set | None = None) -> list[Trip]:
-    """libraries: owner -> Photos. others: photos of more people that everyone here can see.
-    only: ids the group may use, when that is less than the whole libraries."""
+def together(libraries: dict, others: Photos | None = None) -> list[Trip]:
+    """libraries: owner -> Photos. others: photos of more people that everyone here can see."""
     single, home = [], {}
     for owner, p in libraries.items():
         found, home[owner] = own_trips(p)
@@ -135,9 +146,6 @@ def together(libraries: dict, others: Photos | None = None, only: set | None = N
                 if any(km(p.place[i], spot) <= AWAY_KM for spot in path.get(int(p.day[i]), [])):
                     chosen[owner, int(i)] = p.when[i]
         photos = [k for k, _ in sorted(chosen.items(), key=lambda x: (x[1], str(x[0][0]), x[0][1]))]
-        lib = lambda o: libraries.get(o, others)
-        if only is not None:
-            photos = [(o, i) for o, i in photos if lib(o).rows["id"][i] in only]
         if photos:
             out.append(Trip(first, last, travellers, photos))
     return sorted(out, key=lambda t: -t.first)

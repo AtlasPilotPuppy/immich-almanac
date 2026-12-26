@@ -5,6 +5,7 @@ Implemented in `contracts/migrations`:
 | Migration | Tables |
 |---|---|
 | `0001_init` | `user_setting`, `job`, `run`, `change`, `model_call` |
+| `0003_held_back` | `reviewed_asset`; why a photo is held back; what a trip preview shows |
 | `0002_pipeline` | `user_setting.profile`, `moment`, `moment_asset`, `refused_asset`, `answer`, `trip`, `trip_asset`, `trip_moment` |
 
 `moment` belongs to one owner, `trip` to a group (`members`). `answer` holds one row per moment and model, and

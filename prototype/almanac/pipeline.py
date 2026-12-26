@@ -23,7 +23,7 @@ from almanac.moments.trips import Photos
 from almanac.sheets import sheet
 from almanac.source.db import ImmichDB
 from almanac.source.paths import map_path
-from almanac.tagger import Tagger
+from almanac.tagger import HOLD, Tagger
 
 FEWEST = 10     # photos a trip needs to be worth an album
 FEW = 20        # an album made by several people is worth splitting into trips only when a trip has this many photos
@@ -103,7 +103,9 @@ class Pipeline:
         if p.vecs is None:
             p.vecs = np.zeros((len(p), 512), np.float32)
         r, ids = p.rows, p.rows["id"]
-        private = self.tagger.private(p.vecs)
+        private, looks, score = self.tagger.private(p.vecs)
+        said = dict(self.conn.execute("SELECT asset_id::text, fine FROM almanac.reviewed_asset WHERE owner_id=%s", (owner,)).fetchall())
+        private = np.array([not said.get(i, not held) for i, held in zip(ids, private)], bool)
         cell = lambda spot: tuple(np.round(spot / 0.005).astype(int))
         days = defaultdict(set)
         for i in np.flatnonzero(~np.isnan(p.own_place[:, 0])):
@@ -118,7 +120,7 @@ class Pipeline:
         names = {k: v for k, v in taxonomy.names(self.own(agreed)[0]).items() if k != "other/other"}
         rows, assets, found = [], [], {}
         for photos, odd in segment.moments(p.when, p.vecs, list(zip(r["file"], r["make"]))):
-            left = {ids[i]: why for i, why in odd.items()} | {ids[i]: "maybe private" for i in photos if private[i]}
+            left = {ids[i]: why for i, why in odd.items()} | {ids[i]: "kept private" if ids[i] in said else "maybe private" for i in photos if private[i]}
             found.update(left)
             good = [i for i in photos if not private[i]]
             mid = hashlib.sha256(f"{owner}|{ids[photos[0]]}".encode()).hexdigest()[:16]
@@ -133,15 +135,15 @@ class Pipeline:
                     "taken": f"Taken: {start:%A}, {start:%B}, from {start:%H}:00, over {(t1 - t0) / 60:.0f} minutes; {len(good)} photos.",
                     "towns": sorted({", ".join(filter(None, (r["city"][i], r["country"][i]))) for i in good} - {""})[:3],
                     "tags": self.tagger.tags(segment.unit(p.vecs[good].mean(0)), names),
-                    "places": self.index.near(*spot) if spot is not None else [],
+                    "places": self.index.near(*spot) if spot is not None and not hidden else [],
                     "spot": None if spot is None or hidden else [round(float(x), 2) for x in spot]}
             stamp = lambda t: datetime.fromtimestamp(t, timezone.utc)
             rows.append((mid, owner, stamp(t0), stamp(t1), Jsonb(context)))
-            assets += [(mid, ids[i], n, left.get(ids[i])) for n, i in enumerate(sorted([*photos, *odd]))]
+            assets += [(mid, ids[i], n, left.get(ids[i]), *((looks[i], float(score[i])) if private[i] else (None, None))) for n, i in enumerate(sorted([*photos, *odd]))]
         p.left_out = found
         counted = defaultdict(set)
-        for mid, asset, _, why in assets:
-            if not why:
+        for mid, asset, _, left, *_ in assets:
+            if not left:
                 counted[mid].add(asset)
         with self.conn.transaction():
             before = {m: set(ids) for m, ids in self.conn.execute(
@@ -154,7 +156,7 @@ class Pipeline:
                 cur.executemany("INSERT INTO almanac.moment (id, owner_id, starts_at, ends_at, context) VALUES (%s,%s,%s,%s,%s) "
                                 "ON CONFLICT (id) DO UPDATE SET ends_at=excluded.ends_at, context=excluded.context", rows)
                 cur.execute("DELETE FROM almanac.moment_asset USING almanac.moment m WHERE m.id = moment_id AND m.owner_id=%s", (owner,))
-                with cur.copy("COPY almanac.moment_asset (moment_id, asset_id, position, left_out) FROM STDIN") as copy:
+                with cur.copy("COPY almanac.moment_asset (moment_id, asset_id, position, left_out, why, score) FROM STDIN") as copy:
                     for row in assets:
                         copy.write_row(row)
             # Other photos than before: the old sheet and the go-ahead for it no longer count.
@@ -180,15 +182,20 @@ class Pipeline:
         # An album's photos were chosen by people and are already shared, so nothing needs comparing or filtering.
         libraries = {o: self.library(o, vectors=not group.pool) for o in group.contributors}
         others = self._others(group)
-        lib = lambda o: libraries.get(o, others)
         inside = [self.db.album_members_of(a) for a in group.pool]
         only = set().union(*inside) if group.pool else None
-        found = trips.together(libraries, others, only)
+        if group.pool:  # days, places and people come from the shared photos alone, not from what else somebody took
+            libraries = {o: p.within(only) for o, p in libraries.items()}
+        lib = lambda o: libraries.get(o, others)
+        found = trips.together(libraries, others)
         moment_of = {}
         for o in group.contributors:
             moment_of.update({str(a): m for a, m in self.conn.execute(
                 "SELECT asset_id, moment_id FROM almanac.moment_asset JOIN almanac.moment m ON m.id = moment_id "
                 "WHERE m.owner_id=%s AND left_out IS NULL", (o,))})
+        whole = defaultdict(set)
+        for a, m in moment_of.items():
+            whole[m].add(a)
         away = set()
         for o, p in libraries.items():
             away |= {(o, d) for a, b in trips.own_trips(p)[0] for d in range(a, b + 1)}
@@ -238,12 +245,16 @@ class Pipeline:
             album = max(((len(mine & ids) / len(mine), name) for name, ids in albums), default=(0, ""))
             left = len(t.photos) - len(kept)
             facts = {"stops": trips.stops(t.photos, lib, self.index), "home": home, "photos": len(kept), "left_out": left,
+                     "held": sum(lib(o).left_out.get(lib(o).rows["id"][i]) == "maybe private" for o, i in t.photos),
                      "by": {str(o): sum(x == o for x, _ in kept) for o in {x for x, _ in kept}},
                      "people": describe.companions(len(on), faces, len(usual_days), usual, household),
                      "album": {"name": album[1], "share": round(album[0], 2)} if album[0] >= 0.5 else None}
             rows.append((tid, list(group.members), group.source, day(t.first), day(t.last), Jsonb(facts)))
             moments = {moment_of[a] for a in (lib(o).rows["id"][i] for o, i in t.photos) if a in moment_of}
-            covers.append((tid, assets, moments, self.db.thumbnails([lib(o).rows["id"][i] for o, i in segment.even(kept, SHEET)])))
+            if group.pool:  # an answer about photos outside the album is not for its members
+                moments = {m for m in moments if whole[m] <= only}
+            covers.append((tid, assets, moments, [lib(o).rows["id"][i] for o, i in segment.even(kept, SHEET)]))
+        open_now = set()
         with self.conn.transaction():
             # Only undecided proposals are replaced. What a person approved, refused or renamed stays as it is.
             self.conn.execute("DELETE FROM almanac.trip WHERE members=%s AND source=%s AND status='proposed' AND title IS NULL "
@@ -255,11 +266,15 @@ class Pipeline:
                 for tid, assets, moments, _ in covers:
                     if cur.execute("SELECT status FROM almanac.trip WHERE id=%s", (tid,)).fetchone()[0] != "proposed":
                         continue
+                    open_now.add(tid)
                     cur.execute("DELETE FROM almanac.trip_asset WHERE trip_id=%s", (tid,))
                     cur.execute("DELETE FROM almanac.trip_moment WHERE trip_id=%s", (tid,))
                     cur.execute("INSERT INTO almanac.trip_asset SELECT %s, a, n FROM unnest(%s::uuid[]) WITH ORDINALITY x(a, n)", (tid, assets))
                     cur.execute("INSERT INTO almanac.trip_moment SELECT %s, m FROM unnest(%s::text[]) m", (tid, sorted(moments)))
-        self._draw([(f"trip-{tid}", paths, 6) for tid, _, _, paths in covers])
+        drawn = self._draw([(f"trip-{tid}", self.db.thumbnails(tiles), 6) for tid, _, _, tiles in covers if tid in open_now])
+        with self.conn.cursor() as cur:
+            cur.executemany("UPDATE almanac.trip SET cover=%s::uuid[], cover_sha=%s WHERE id=%s",
+                            [(tiles, drawn.get(f"trip-{tid}"), tid) for tid, _, _, tiles in covers if tid in open_now])
         return len(rows)
 
     def _draw(self, jobs) -> dict[str, str]:
@@ -377,6 +392,36 @@ class Pipeline:
                     sent += Queue(self.conn).enqueue("detect", f"{m}:{sha[:16]}:{route}", {"moment": m, "sha": sha, "route": route}, again=True)
         return sent
 
+    # On the days of somebody's trips only: the others change neither an album nor what is sent now.
+    _HELD = """FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.left_out='maybe private'
+               AND m.owner_id = ANY(%(owners)s) AND EXISTS (SELECT 1 FROM almanac.trip t WHERE m.owner_id = ANY(t.members)
+               AND t.status='proposed' AND m.starts_at::date BETWEEN t.first_day AND t.last_day)"""
+    _PILE = f"CASE WHEN a.score <= {HOLD} THEN 'Probably fine' ELSE a.why END"
+
+    def held(self, owners: set[UUID], pile: str | None = None, skip: int = 0, size: int = 120) -> dict:
+        """Photos the privacy filter holds back: how many in each pile, and one page of a pile, likely mistakes first."""
+        q = {"owners": sorted(owners), "pile": pile, "skip": skip, "size": size}
+        piles = dict(self.conn.execute(f"SELECT {self._PILE}, count(*) {self._HELD} GROUP BY 1 ORDER BY 2 DESC", q).fetchall())
+        rows = self.conn.execute(f"SELECT a.asset_id::text, a.why {self._HELD} AND {self._PILE} = %(pile)s "
+                                 "ORDER BY a.score, m.starts_at, a.position LIMIT %(size)s OFFSET %(skip)s", q).fetchall() if pile else []
+        return {"piles": piles, "photos": [{"id": i, "why": why} for i, why in rows]}
+
+    def review(self, owners: set[UUID], fine: list[str], keep: list[str]) -> int:
+        """A person's word on held-back photos, which every later build follows. The moments they are in need a new
+        sheet, and with it a new look."""
+        with self.conn.transaction():
+            done = self.conn.execute("""
+                WITH said AS (SELECT a.moment_id, a.asset_id, m.owner_id, a.asset_id = ANY(%s::uuid[]) AS fine
+                    FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id
+                    WHERE a.asset_id = ANY(%s::uuid[]) AND a.left_out='maybe private' AND m.owner_id = ANY(%s)),
+                kept AS (INSERT INTO almanac.reviewed_asset SELECT asset_id, owner_id, fine FROM said ON CONFLICT (asset_id) DO UPDATE SET fine=excluded.fine)
+                UPDATE almanac.moment_asset a SET left_out=CASE WHEN said.fine THEN NULL ELSE 'kept private' END
+                FROM said WHERE a.moment_id = said.moment_id AND a.asset_id = said.asset_id RETURNING a.moment_id, said.fine""",
+                                     (sorted(set(fine) - set(keep)), [*fine, *keep], sorted(owners))).fetchall()
+            self.conn.execute("UPDATE almanac.moment SET sheet_sha=NULL, allowed_sha=NULL, upload=CASE WHEN upload='refused' THEN upload "
+                              "ELSE 'waiting' END WHERE id = ANY(%s)", ([m for m, ok in done if ok],))
+        return len(done)
+
     def trip(self, tid: str) -> dict | None:
         """One proposal as a person sees it: their own words if they typed any, else made from the facts so far."""
         row = self.conn.execute("SELECT id, members, source, first_day, last_day, facts, title, description, status "
@@ -404,7 +449,7 @@ class Pipeline:
                 "description": text if text is not None else describe.description(f, own),
                 "ideas": describe.ideas(f), "looked_at": len(seen),
                 "activities": [describe.short(a, own) for a, _ in f["activities"][:8]],
-                **{k: saved[k] for k in ("photos", "left_out", "by", "people", "album")}}
+                "held": saved.get("held", 0), **{k: saved[k] for k in ("photos", "left_out", "by", "people", "album")}}
 
     def decide(self, tid: str, members, action: str, title=None, text=None) -> bool:
         """save, approve or refuse a proposal. Approving freezes the words and queues the album."""

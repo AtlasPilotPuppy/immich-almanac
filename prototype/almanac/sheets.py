@@ -15,11 +15,20 @@ def jpeg(path, side=768) -> bytes:
 
 
 def sheet(paths, columns, tile, numbered=False) -> bytes:
-    rows = -(-len(paths) // columns)
-    canvas = Image.new("RGB", (columns * tile, rows * tile), "black")
-    for i, path in enumerate(paths):
-        image = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+    """One picture of all these. A file that is missing or broken is skipped; an error only if none can be read."""
+    images = []
+    for path in paths:
+        try:
+            image = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+        except OSError:
+            continue
         image.thumbnail((tile - 6, tile - 6))
+        images.append(image)
+    if not images:
+        raise OSError("none of the pictures can be read")
+    rows = -(-len(images) // columns)
+    canvas = Image.new("RGB", (columns * tile, rows * tile), "black")
+    for i, image in enumerate(images):
         x, y = i % columns * tile, i // columns * tile
         canvas.paste(image, (x + (tile - image.width) // 2, y + (tile - image.height) // 2))
         if numbered:

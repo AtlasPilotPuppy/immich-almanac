@@ -3,6 +3,7 @@ import uuid
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
+import numpy as np
 import pytest
 from PIL import Image
 
@@ -39,7 +40,7 @@ class World:
                                  providers={"p": ProviderSpec("u", "K")}, models={m: ModelSpec(m, 1, 1, 100, "p") for m in "xy"},
                                  routes={"both": Route(("x", "y"))}, default_route="both")
         self.pipe = Pipeline(self.settings, ImmichDB(dsn), conn, places.Index([], []))
-        self.pipe.tagger.private = lambda vecs: ~vecs.any(1) & False
+        self.pipe.tagger.private = lambda vecs: (np.zeros(len(vecs), bool), ["Underwear"] * len(vecs), np.zeros(len(vecs)))
         self.pipe.tagger.tags = lambda mean, names: "camping 0.9"
 
     def photo(self, owner, day, place, city, state, minutes=0):
@@ -273,3 +274,86 @@ def test_words_of_a_partner_without_consent_are_not_sent(world):
     assert "own_x" not in worker.own_names(world.conn, world.settings, world.a)
     profile.save(world.conn, world.b, profile.Profile(consent=True, own=own))
     assert "own_x" in worker.own_names(world.conn, world.settings, world.a)
+
+
+def test_a_person_decides_about_photos_the_filter_holds_back(world, dsn):
+    world.consent(world.a)
+    pipe, group = world.pipe, world.group()
+
+    def first_three(vecs):  # of the last trip day of each person
+        held = np.zeros(len(vecs), bool)
+        held[-3:] = True
+        return held, ["Underwear"] * len(vecs), np.array([0.1, *[0.9] * (len(vecs) - 1)][::-1])
+    pipe.tagger.private = first_three
+    pipe.build(group, 10)
+    site = Site(pipe, world.a)
+    got = site.post("held", {"pile": "Probably fine"})
+    assert got["piles"] == {"Probably fine": 1, "Underwear": 2}  # the partner has not agreed, so theirs are not listed
+    ids = [x["id"] for pile in got["piles"] for x in site.post("held", {"pile": pile})["photos"]]
+    assert site.picture(f"held/{ids[0]}.jpg") and not Site(pipe, world.stranger).picture(f"held/{ids[0]}.jpg")
+    assert Site(pipe, world.stranger).post("review", {"fine": ids, "keep": []}) == {"done": 0}
+    trip, = site.trips()
+    before = trip["photos"]
+    assert trip["held"] == 6
+    assert site.post("review", {"fine": ids[:2], "keep": ids[2:]}) == {"done": 3}
+    assert not site.picture(f"held/{ids[0]}.jpg") and not site.post("held", {})["piles"]
+    fresh = Pipeline(world.settings, pipe.db, world.conn, pipe.index)
+    fresh.tagger = pipe.tagger
+    fresh.build(group, 10)  # the filter still says the same, but the person has spoken
+    trip, = Site(fresh, world.a).trips()
+    assert trip["photos"] == before + 2 and trip["held"] == 3
+    chosen = {str(r[0]) for r in world.conn.execute("SELECT asset_id FROM almanac.trip_asset")}
+    assert set(ids[:2]) <= chosen and ids[2] not in chosen
+
+
+def test_a_picture_is_shown_only_as_drawn_and_only_with_every_photo_in_it_visible(world):
+    world.consent(world.a, world.b)
+    pipe, group = world.pipe, world.group()
+    pipe.build(group, 10)
+    site = Site(pipe, world.a)
+    trip, = site.trips()
+    name = f"sheets/trip-{trip['id']}.jpg"
+    assert site.picture(name)
+    hidden = world.conn.execute("SELECT x FROM almanac.trip, unnest(cover) x WHERE x = ANY(%s)", (world.theirs,)).fetchone()[0]
+    world.conn.execute("UPDATE public.asset SET visibility='locked' WHERE id=%s", (hidden,))
+    world.conn.execute("DELETE FROM almanac.trip_asset WHERE asset_id=%s", (hidden,))  # no longer part of the trip, still drawn
+    assert site.picture(name) is None
+    one = site.sets()[0]
+    (pipe.sheets / f"{one['id']}.jpg").write_bytes(b"older")
+    assert site.picture(f"sheets/{one['id']}.jpg") is None
+
+
+def test_an_album_pool_tells_nothing_about_photos_outside_it(world):
+    album = uuid.uuid4()
+    world.conn.execute('INSERT INTO public.album (id, "albumName", description) VALUES (%s,\'Lake\',\'\')', (album,))
+    for u, role in ((world.a, "owner"), (world.b, "editor"), (world.stranger, "viewer")):
+        world.conn.execute('INSERT INTO public.album_user ("albumId","userId",role) VALUES (%s,%s,%s)', (album, u, role))
+    # Shared: the last two days. Days 33 and 34 and the first day of the trip stay unshared.
+    for d in (33, 34):
+        world.photo(world.a, d, FAR, "Secret Town", "Beyond")
+    world.conn.execute("""INSERT INTO public.album_asset ("albumId","assetId") SELECT %s, id FROM public.asset
+        WHERE "ownerId" = ANY(%s) AND "localDateTime"::date IN ('2023-06-01','2023-06-02')""", (album, [world.a, world.b]))
+    for n in range(40):  # so that the trip is not simply the whole album
+        i = world.photo(world.b, n % 25, HOME, "Hometown", "Home", minutes=n + 5)
+        world.conn.execute('INSERT INTO public.album_asset ("albumId","assetId") VALUES (%s,%s)', (album, i))
+    pipe = world.pipe
+    for g in pipe.groups_of(world.a):
+        pipe.build(g, 0)
+    group = world.group("album")
+    trip, = pipe.trips(group.members, "album")
+    assert trip["title"] == "Faraway, 1-2 Jun 2023" and trip["photos"] == 22 and "Secret" not in trip["description"]
+
+
+def test_a_bad_key_is_never_repeated_in_an_error():
+    from almanac.source.api import ImmichAPI
+    with pytest.raises(ValueError) as e:
+        ImmichAPI("http://immich.test", "se cret")
+    assert "se cret" not in str(e.value)
+
+
+def test_a_missing_file_does_not_spoil_a_sheet(tmp_path):
+    from almanac.sheets import sheet
+    Image.new("RGB", (250, 250), "red").save(tmp_path / "a.jpg")
+    assert sheet([tmp_path / "gone.jpg", tmp_path / "a.jpg"], 4, 256)
+    with pytest.raises(OSError):
+        sheet([tmp_path / "gone.jpg"], 4, 256)

@@ -26,7 +26,7 @@ def by_period(p: Photos, period="year") -> list[dict]:
         rows.append({"period": key, "photos": len(ix), "place": share(int(own.sum()), len(ix)),
                      "place_after_filling": share(int(filled.sum()), len(ix)),
                      "camera": share(sum(bool(r["make"][i]) for i in ix), len(ix)),
-                     "received": sum(n for k, n in why.items() if k and k != "screenshot" and k != "maybe private"),
+                     "received": sum(n for k, n in why.items() if k and k != "screenshot" and k not in ("maybe private", "kept private")),
                      "screenshots": sum(str(r["file"][i]).lower().startswith("screen") for i in ix)})
     return rows
 

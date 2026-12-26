@@ -29,8 +29,9 @@ Only stage 6 costs money or leaves the server. Only stage 9 writes to Immich.
 |---|---|---|---|
 | `user_setting` | person | consent; hobbies, own names, household, model route, place level | page |
 | `moment` | occasion | owner, start, end; context (date, towns, nearby places, tag hints, rounded coordinates); hash of the sheet; go-ahead and the hash it covers | build, page |
-| `moment_asset` | photo in a moment | order; why it was left out | build |
-| `refused_asset` | photo kept here | owner | page |
+| `moment_asset` | photo in a moment | order; why it was left out, what it resembles, score | build |
+| `refused_asset` | photo in a set that was kept here | owner | page |
+| `reviewed_asset` | held-back photo a person decided on | fine, or stays private | page |
 | `answer` | moment and source | the model's or the person's labels | worker |
 | `trip` | trip of a group | members, days, facts (stops, companions, counts); typed title and text; status | build, page |
 | `trip_asset`, `trip_moment` | photo or moment in a trip | order | build |
@@ -64,8 +65,30 @@ Reply with JSON matching this schema: ...
 
 - Sent: the sheet, weekday, month and hour (not the year), place at the level the person chose, tag hints, names of
   activities they added.
-- Not sent: originals, file names, names of people, account details, coordinates of places visited often (homes).
+- Not sent: originals, file names, names of people, account details, coordinates of places visited often (homes) or
+  what the map shows near them.
 - Reply: only ids from the lists, checked against the schema. No free text.
+
+## The privacy filter
+
+Runs on the server, on the CLIP vectors Immich already has. Each photo is compared with 10 private descriptions
+(undressed, in the bath, underwear, breastfeeding, birth or hospital, wound, identity papers, bank or tax, medical
+papers, private chat) and 19 ordinary ones. If the private ones together get more than 30%, the photo is held back. A
+photo without a vector is held back too.
+
+**Why it catches too much.** It must divide every photo among those 29 descriptions. Whatever the ordinary list has no
+words for, such as a cockpit, a snowy slope, a dressed baby or a map on a phone, drifts to the private side. In the library
+tested it held back about a fifth of all photos; 21 more everyday descriptions would halve that. We have not loosened it on
+our own guess: that second score only sorts the review, likely mistakes first.
+
+**What it cannot do.** It misses some private photos. The quick look stays the real safeguard.
+
+**Review by a person** (page, "Held back"): photos of trip days only, in piles by what they resemble. "Fine" returns a photo
+to its moment and album, and the moment needs a new quick look. "Stays private" is final. Undecided stays held back.
+Decisions are kept per photo (`reviewed_asset`) and survive a rebuild.
+
+**Open:** adopt the longer list once a reviewed sample shows it lets nothing private through, or set how strict it is per
+description. Nudity and children bathing deserve a stricter limit than chats and receipts.
 
 ## Gaps
 
@@ -74,9 +97,8 @@ Reply with JSON matching this schema: ...
    tiles. Storylines, highlights and covers would need the photos sent again. Add `caption` and `best` (tile numbers).
 2. **The prompt is in the wrong order for caching.** The fixed lists are most of the tokens but follow the text that
    changes, so providers cannot reuse them, against our own rule in [cloud tiers](pipeline/cloud-tiers.md). Fixed part first.
-3. **The privacy filter does two jobs.** It decides what may be sent, and also silently drops the same photos from
-   albums, for people who see them in Immich anyway. It is tuned to over-hold, so albums lose many harmless photos. Use
-   it only for sending; in albums, show those photos for a person to decide.
+3. **The privacy filter over-holds**, and what it holds is also missing from albums. Now visible, and a person can
+   release photos (see above). Still open is how strict it should be.
 4. **The prompt lives in Python code.** `contracts/prompts` and `contracts/fixtures` are empty, and `contracts/schemas`
    describe older shapes. The Rust port needs these, and answers should record the prompt version they came from.
 
@@ -95,7 +117,7 @@ Reply with JSON matching this schema: ...
 ### System
 12. **One database or two?** [0001](decisions/0001-own-schema.md) puts our schema inside Immich's database. No query joins
     the two, so a separate database would work and keep our writes, migrations and failures away from Immich. Cost: our own backup.
-13. **Nothing runs by itself.** New uploads need a full rebuild, and photos arriving after a trip is decided never join its album.
+13. **Nothing runs by itself.** New uploads need a full rebuild (a button on the page, under a minute), and photos arriving after a trip is decided never join its album.
 14. **The page serves one person per process**, with a secret address instead of a login. Job counts, spending and the
     last error on it cover everybody.
 15. **No clean-up.** Withdrawing consent stops sending but keeps answers, stored replies and contact sheets.

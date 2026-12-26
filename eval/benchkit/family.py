@@ -100,7 +100,7 @@ def pick(activities=90, at_random=40, best=30, rounds=1, letter="f"):
         text = lambda items: np.stack([_unit(_predict(c, "textual", f"a photo of {t}")) for t in items])
         known = {f"{g}/{k}": d for g, v in taxonomy().items() if g != "other" for k, d in v["activities"].items()}
         names = list(known)
-        acts, sensitive, ordinary = text(list(known.values())), text(PRIVATE), text(ORDINARY)
+        acts, sensitive, ordinary = text(list(known.values())), text(list(PRIVATE)), text(ORDINARY)
     held = _share(vecs, sensitive, ordinary) > 0.3
     maps = [pair.split("=", 1) for pair in os.environ["BENCH_PATHS"].split(";")]  # container=host;...
 

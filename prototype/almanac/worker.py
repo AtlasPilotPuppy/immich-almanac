@@ -87,6 +87,8 @@ def handle(conn, settings, providers, queue: Queue, job: Job) -> None:
         queue.release(job, str(e), retry_in=20)
     except httpx.HTTPStatusError as e:  # status only: a request in an error message could hold a key
         queue.fail(job, f"HTTP {e.response.status_code} from {e.request.url.host}", retry_in=30)
+    except httpx.TransportError as e:
+        queue.fail(job, f"{type(e).__name__} while calling a service", retry_in=30)
     except Exception as e:
         queue.fail(job, f"{type(e).__name__}: {e}", retry_in=30)
 

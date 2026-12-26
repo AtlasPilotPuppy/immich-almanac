@@ -5,9 +5,11 @@ decisions to the almanac schema, and almanac.worker acts on them.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import secrets
+import subprocess
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -29,7 +31,8 @@ VERSION = 1
 class Site:
     """What one person may see and do. Every answer is limited to the groups they belong to."""
 
-    def __init__(self, pipe: Pipeline, user: UUID):
+    def __init__(self, pipe: Pipeline, user: UUID, build: list[str] | None = None):
+        self.build_command, self.building = build, None
         self.pipe, self.user, self.lock = pipe, user, threading.RLock()
         self.names = {str(k): v for k, v in pipe.db.user_names().items()}
         self._groups, self._read = [], 0.0
@@ -74,7 +77,8 @@ class Site:
         s, queue = self.pipe.settings, Queue(self.pipe.conn)
         problem = self.pipe.conn.execute("SELECT last_error FROM almanac.job WHERE state IN ('queued','dead') AND last_error IS NOT NULL "
                                          "ORDER BY id DESC LIMIT 1").fetchone()
-        return {"detect": queue.counts("detect"), "publish": queue.counts("publish"), "budget": s.budget_usd,
+        run = self.building.poll() if self.building else 0
+        return {"build": "running" if run is None else "failed" if run else "", "detect": queue.counts("detect"), "publish": queue.counts("publish"), "budget": s.budget_usd,
                 "spent": round(Ledger(self.pipe.conn).spent(), 4), "problem": problem[0] if problem else None}
 
     def state(self) -> dict:
@@ -99,18 +103,31 @@ class Site:
             path = next((x["picture"] for x in h["people"]["name_next"] if x["person"] == key), None)
             path = path and map_path(path, self.pipe.settings.path_map)
             return Path(path).read_bytes() if path and Path(path).is_file() else None
+        if kind == "held" and re.fullmatch(r"[0-9a-f-]{36}", key):
+            asset = UUID(key)
+            row = self.pipe.conn.execute("SELECT m.owner_id FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id "
+                                         "WHERE a.asset_id=%s AND a.left_out='maybe private'", (asset,)).fetchone()
+            if not row or row[0] not in self.may_send() or not self.pipe.db.visible_to(self.user, [asset]):
+                return None
+            path = self.pipe.db.thumbnails([asset])[0]
+            path = path and map_path(path, self.pipe.settings.path_map)
+            return Path(path).read_bytes() if path and Path(path).is_file() else None
         if kind != "sheets" or not re.fullmatch(r"(trip-)?[0-9a-f]{16}", key):
             return None
         c = self.pipe.conn
         if key.startswith("trip-"):
-            row = c.execute("SELECT members FROM almanac.trip WHERE id=%s", (key[5:],)).fetchone()
-            ok = bool(row) and any(g.members == tuple(sorted(row[0])) for g in self.groups) and not self.pipe.unseen(key[5:], [self.user])
+            row = c.execute("SELECT members, cover_sha, cover FROM almanac.trip WHERE id=%s", (key[5:],)).fetchone()
+            ok = bool(row) and any(g.members == tuple(sorted(row[0])) for g in self.groups)
+            shown = row[2] if row else None
         else:
-            row = c.execute("SELECT owner_id FROM almanac.moment WHERE id=%s", (key,)).fetchone()
-            ids = [r[0] for r in c.execute("SELECT asset_id FROM almanac.moment_asset WHERE moment_id=%s AND left_out IS NULL", (key,))]
-            ok = bool(row) and row[0] in self.may_send() and set(ids) <= self.pipe.db.visible_to(self.user, ids)
+            row = c.execute("SELECT owner_id, sheet_sha FROM almanac.moment WHERE id=%s", (key,)).fetchone()
+            shown = [r[0] for r in c.execute("SELECT asset_id FROM almanac.moment_asset WHERE moment_id=%s AND left_out IS NULL", (key,))]
+            ok = bool(row) and row[0] in self.may_send()
         path = self.pipe.sheets / f"{key}.jpg"
-        return path.read_bytes() if ok and path.is_file() else None
+        if not ok or not shown or not path.is_file() or not set(shown) <= self.pipe.db.visible_to(self.user, shown):
+            return None
+        data = path.read_bytes()  # and only the very file that was drawn from those photos
+        return data if hashlib.sha256(data).hexdigest() == row[1] else None
 
     def post(self, path: str, body: dict) -> dict:
         if path == "profile":
@@ -122,6 +139,16 @@ class Site:
             if not all(isinstance(x, str) for x in [*allow, *allow.values(), *refuse]):
                 raise ValueError("ids are text")
             return {"queued": self.pipe.look(self.may_send(), allow, refuse), **self.progress()}
+        if path == "held":
+            return self.pipe.held(self.may_send(), body.get("pile"), max(0, int(body.get("skip") or 0)))
+        if path == "review":
+            fine, keep = ([str(UUID(x)) for x in body[k]] for k in ("fine", "keep"))
+            return {"done": self.pipe.review(self.may_send(), fine, keep)}
+        if path == "build":
+            if self.build_command and (self.building is None or self.building.poll() is not None):
+                self.pipe._libraries.clear()
+                self.building = subprocess.Popen(self.build_command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return self.progress()
         if path == "trip":
             for g in self.groups:
                 if self.pipe.decide(str(body["id"]), g.members, body["action"], body.get("title"), body.get("description")):
@@ -132,8 +159,8 @@ class Site:
         raise KeyError(path)
 
 
-def serve(pipe: Pipeline, user: UUID, port: int = 8766, ready=print) -> None:
-    site, token = Site(pipe, user), secrets.token_urlsafe(16)
+def serve(pipe: Pipeline, user: UUID, port: int = 8766, ready=print, build: list[str] | None = None) -> None:
+    site, token = Site(pipe, user, build), secrets.token_urlsafe(16)
     if site.health() is None:
         site.health(again=True)
 
@@ -169,13 +196,13 @@ def serve(pipe: Pipeline, user: UUID, port: int = 8766, ready=print) -> None:
             elif path and path.endswith(".jpg"):
                 with site.lock:
                     data = site.picture(path)
-                self.reply(200, "image/jpeg", data) if data else self.reply(404)
+                self.reply(200, "image/webp" if data[8:12] == b"WEBP" else "image/jpeg", data) if data else self.reply(404)
             else:
                 self.reply(404)
 
         def do_POST(self):
             size, path = int(self.headers.get("Content-Length") or 0), self.inside()
-            if path not in ("profile", "look", "trip", "health") or not 0 < size < 400_000:
+            if path not in ("profile", "look", "trip", "health", "held", "review", "build") or not 0 < size < 400_000:
                 return self.reply(404)
             body = self.rfile.read(size)
             self.answer(lambda: site.post(path, json.loads(body)))

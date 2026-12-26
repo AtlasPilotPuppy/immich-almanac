@@ -6,7 +6,11 @@ import httpx
 
 class ImmichAPI:
     def __init__(self, base_url: str, api_key: str | None = None, transport: httpx.BaseTransport | None = None):
-        headers = {"x-api-key": api_key.strip()} if api_key else {}
+        api_key = (api_key or "").strip()
+        # A bad header value is quoted back in the HTTP library's error, so reject it here unechoed.
+        if not all("!" <= c <= "~" for c in api_key):
+            raise ValueError("the Immich API key contains spaces or non-printable characters")
+        headers = {"x-api-key": api_key} if api_key else {}
         self.client = httpx.Client(base_url=base_url.rstrip("/") + "/api", headers=headers,
                                    timeout=60, transport=transport)
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 from pathlib import Path
 
 import psycopg
@@ -68,7 +69,7 @@ def main(argv=None) -> None:
                 print(g.source, "+".join(names[m] for m in g.members), pipe.build(g, a.sets, report=print), flush=True)
         else:
             from almanac.web import serve
-            serve(pipe, user, a.port)
+            serve(pipe, user, a.port, build=[sys.executable, "-m", "almanac", "--config", a.config, "build", "--user", str(user)])
 
 
 if __name__ == "__main__":

@@ -17,7 +17,8 @@ kept per photo, so it survives a rebuild. If a moment's photos change, it needs 
 Before any upload, a local check holds back likely nude, bathing, or medical images and documents
 that show identity or bank details. When unsure, keep it local. A CLIP-prompt
 version holds back many harmless screenshots and papers, and will still miss some private photos. This is not a reliable classifier:
-say so to users. Providers may flag innocent family photos of children and retain flagged images
+say so to users. People can go through what it holds back and release photos
+([how it works](architecture-review.md#the-privacy-filter)). Providers may flag innocent family photos of children and retain flagged images
 even under zero data retention.
 
 ## Family sharing

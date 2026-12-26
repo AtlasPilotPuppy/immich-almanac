@@ -22,12 +22,13 @@ nav button{border-color:transparent}nav button[aria-current=page]{background:var
 .sets{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:10px}
 .sets button{padding:4px;text-align:left}.sets img{width:100%;display:block;border-radius:5px;background:#000;aspect-ratio:4/3;object-fit:contain}.sets small{display:block;padding:4px 3px 1px;opacity:.75}
 .sets button[aria-pressed=true]{border-color:var(--no)}.sets button[aria-pressed=true] img{opacity:.2}.sets button[aria-pressed=true] small{color:var(--no);opacity:1}
+.small{grid-template-columns:repeat(auto-fill,minmax(128px,1fr))}.small img{aspect-ratio:1}
 .bar{position:fixed;inset:auto 0 0 0;background:Canvas;border-top:1px solid var(--line);padding:11px 18px;display:flex;gap:14px;align-items:center;justify-content:center;flex-wrap:wrap;z-index:2}
 article{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;padding:18px 0;border-bottom:1px solid var(--line)}article img{width:100%;border-radius:8px;display:block;background:#000}
 article input,article textarea{width:100%}article input{font-weight:600}article textarea{min-height:92px;margin-top:8px;resize:vertical}
 @media(max-width:800px){article{grid-template-columns:minmax(0,1fr)}}
 </style>
-<nav><b>Almanac</b><button data-to="check">Library check</button><button data-to="you">About you</button><button data-to="look">Quick look</button><button data-to="trips">Trips</button><span class="muted" id="who"></span></nav>
+<nav><b>Almanac</b><button data-to="check">Library check</button><button data-to="you">About you</button><button data-to="held">Held back</button><button data-to="look">Quick look</button><button data-to="trips">Trips</button><span class="muted" id="who"></span></nav>
 <main id="main"><p>Loading…</p></main>
 <script>
 const $=q=>document.querySelector(q),el=(t,p={},...c)=>{const e=document.createElement(t);for(const[k,v]of Object.entries(p))k.startsWith('aria-')||k==='for'?e.setAttribute(k,v):e[k]=v;e.append(...c.filter(x=>x!==null&&x!==undefined&&x!==false));return e};
@@ -80,12 +81,29 @@ function you(){const P=draft,out=[el('h1',{},'About you')];
     el('h2',{},'May photos leave this server?'),radio('consent',true,'Yes','Small contact sheets only, after your quick look. Never originals, names of people or faces.'),radio('consent',false,'No','Trips are still found, from dates and places.'));
   out.push(el('div',{className:'bar'},el('button',{className:'go',onclick:async()=>{const r=await post('profile',P);if(r){S=r;draft=structuredClone(S.profile);go(S.sets.some(x=>!x.allowed)?'look':'trips')}}},'Save'),el('span',{className:'muted'},'Names you add here are sent to the models as answer options.')));return out}
 
+let H,pile,skip=0,keep=new Set(),told=0;
+async function more(){H=await post('held',{pile,skip});if(H&&!pile){pile=H.piles['Probably fine']?'Probably fine':Object.keys(H.piles)[0];if(pile)return more()}keep.clear();if(tab==='held')show()}
+function held(){const out=[el('h1',{},'Photos held back as maybe private')],build=S.progress.build;
+  if(!H){more();return[...out,p('Loading…')]}
+  out.push(p('A local filter thinks these look private, and it is wrong often. Until you say they are fine they are never sent and stay out of albums. Only photos from the days of your trips are listed. You can stop at any time: what you have not looked at stays held back.'));
+  if(build)out.push(p(build==='running'?'Updating trips and contact sheets. This takes about a minute.':'The update did not finish. Please try again.','warn'));
+  const total=Object.values(H.piles).reduce((a,b)=>a+b,0),update=el('button',{className:told?'go':'',disabled:build==='running',onclick:async()=>{const r=await post('build');if(r){S.progress=r;told=0;show();poll()}}},'Update trips and sheets');
+  if(!total)return[...out,p('Nothing is held back.','good'),told?update:null];
+  out.push(el('div',{className:'chips'},...Object.entries(H.piles).sort((a,b)=>(b[0]==='Probably fine')-(a[0]==='Probably fine')||b[1]-a[1]).map(([k,n])=>{const b=el('button',{onclick:()=>{pile=k;skip=0;more()}},`${k} (${num(n)})`);b.setAttribute('aria-pressed',k===pile);return b})),
+    p(pile==='Probably fine'?'A second, closer check found something ordinary in these.':'Likely mistakes come first.','muted'));
+  const fine=el('button',{className:'go'}),label=()=>{const n=H.photos.length-keep.size;fine.textContent=n?`These ${num(n)} are fine`+(keep.size?`, ${num(keep.size)} stay private`:''):`Keep these ${num(keep.size)} private`};
+  out.push(el('div',{className:'sets small',style:'margin-top:10px'},...H.photos.map(x=>{const small=el('small'),b=el('button',{type:'button'},el('img',{src:`held/${x.id}.jpg`,loading:'lazy',alt:'Held-back photo, resembles: '+x.why}),small);
+    b.paint=()=>{const k=keep.has(x.id);b.setAttribute('aria-pressed',k);small.textContent=k?'Stays private':x.why};b.onclick=()=>{keep.has(x.id)?keep.delete(x.id):keep.add(x.id);b.paint();label()};b.paint();return b})));
+  if(!H.photos.length)return[...out,p('No more in this pile.'),el('button',{onclick:()=>{skip=0;more()}},'Start this pile again'),update];
+  fine.onclick=async()=>{fine.disabled=true;const r=await post('review',{fine:H.photos.filter(x=>!keep.has(x.id)).map(x=>x.id),keep:[...keep]});if(r){told+=r.done;await more();scrollTo(0,0)}else fine.disabled=false};
+  label();out.push(el('div',{className:'bar'},fine,el('button',{onclick:async()=>{skip+=H.photos.length;await more();scrollTo(0,0)}},'Decide later'),update,el('span',{className:'muted'},'Tap a photo that should stay private.')));return out}
+
 function look(){const left=S.sets.filter(s=>!s.allowed),out=[el('h1',{},'A quick look before anything is sent')],g=S.progress.detect,running=(g.queued||0)+(g.running||0);
   if(running||g.done)out.push(p(running?`Looking at your photos: ${num(g.done||0)} sets done, ${num(running)} to go. ${usd(S.progress.spent)} spent.`:`${num(g.done)} sets done, ${usd(S.progress.spent)} spent. The results are under Trips.`,running?'warn':'good'));
   if(S.progress.problem&&running)out.push(p('Last problem: '+S.progress.problem,'muted'));
   if(!left.length)return[...out,p('There is nothing waiting for you here.'),el('button',{className:'go',onclick:()=>go('trips')},'Go to trips')];
   if(S.alerts.length&&!S.profile.done)out.push(el('p',{className:'warn'},'You have not told Almanac about yourself yet. Doing that first gives better answers for the same money. ',el('button',{onclick:()=>go('you')},'About you')));
-  out.push(p(`Each picture below is exactly what would be sent, to ${S.providers.join(' and ')}, with the date, place and your own tag names. Received pictures, screenshots and photos that look private are already left out, but please check. Tap any set that should stay here.`));
+  out.push(p(`Each picture below is exactly what would be sent, to ${S.providers.join(' and ')}, with the date, place and your own tag names. Received pictures, screenshots and photos that look private (see Held back) are already left out, but please check. Tap any set that should stay here.`));
   const title=Object.fromEntries(S.trips.map(t=>[t.id,t.title])),by=new Map;for(const s of left){const k=s.trip||'';by.has(k)?by.get(k).push(s):by.set(k,[s])}
   const allow=el('button',{className:'go'}),cost=el('span',{className:'muted'});
   const label=()=>{const n=left.filter(s=>!hold.has(s.id)).length;allow.textContent=`Allow ${plural(n,'set')}`+(hold.size?`, keep ${num(hold.size)} here`:'');cost.textContent=`About ${usd(n*S.routes[S.route].usd)}, never more than ${usd(Math.max(0,S.progress.budget-S.progress.spent))}.`};
@@ -102,7 +120,7 @@ function card(t){const name=el('input',{value:t.title,ariaLabel:'Album name',max
   const status={approved:'Album is being made…',published:'Album made. Everyone on this trip can see it in Immich.',refused:'Not an album.'}[t.status];
   const side=el('div',{},name,text,
     t.ideas.length&&open?el('p',{className:'muted'},'Nearby, if you were there: ',...t.ideas.flatMap(([n,why])=>[el('button',{type:'button',title:why,style:'padding:1px 9px;font-size:13px;margin:2px',onclick:e=>{text.value=(text.value.trim()+' '+n+'.').trim();e.target.remove()}},'+ '+n),' '])):null,
-    p(`${plural(t.photos,'photo')}: ${who}. Left out: ${num(t.left_out)} near-duplicates, received or private-looking.`,'muted'),
+    p(`${plural(t.photos,'photo')}: ${who}. Left out: ${num(t.left_out-t.held)} near-duplicates or received pictures`+(t.held?`, and ${num(t.held)} that look private (see Held back).`:'.'),'muted'),
     p(t.looked_at?`Based on ${plural(t.looked_at,'moment')} looked at: ${t.activities.join(', ')||'nothing clear'}.`:'Not looked at yet: named from dates and places only.','muted'),
     t.people.length?null:t.activities.some(a=>/children|family|meals|birthday/.test(a))&&open?p('This looks like a visit. Name the people in Immich, or write who it was with.','warn'):null,
     t.album?p(`Your album “${t.album.name}” already holds ${pct(t.album.share)} of these.`,'warn'):null,
@@ -116,12 +134,12 @@ function trips(){const T=S.trips,open=T.filter(t=>t.status==='proposed'),P=pool(
   out.push(el('div',{className:'chips'},...Object.entries(views).map(([k,[n,l]])=>{const b=el('button',{onclick:()=>{only=k;show()}},`${n} (${l.length})`);b.setAttribute('aria-pressed',only===k);return b})));
   const list=views[only][1];return[...out,...(list.length?list.map(card):[p('Nothing here.')])]}
 
-const pages={check,you,look,trips};
+const pages={check,you,held,look,trips};
 function show(){for(const b of document.querySelectorAll('nav button'))b.dataset.to===tab?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current');$('#who').textContent=S.names[S.user];$('#main').replaceChildren(...pages[tab]().filter(Boolean))}
 function go(t){tab=t;location.hash=t;show();scrollTo(0,0)}
 async function load(){const r=await fetch('state');if(!r.ok)throw 0;S=await r.json();draft=structuredClone(S.profile)}
-async function poll(){clearTimeout(timer);const g=S.progress,before=(g.detect.queued||0)+(g.detect.running||0)+(g.publish.queued||0)+(g.publish.running||0);
-  if(before)try{S.progress=await(await fetch('progress')).json();const f=document.activeElement;if(!(f&&['INPUT','TEXTAREA'].includes(f.tagName))&&(tab==='look'||tab==='trips')){const y=scrollY;if(tab==='trips'){const n=await(await fetch('trips')).json();const same=JSON.stringify(n.map(t=>[t.id,t.status,t.looked_at]))===JSON.stringify(S.trips.map(t=>[t.id,t.status,t.looked_at]));if(!same&&!edited()){S.trips=n;show();scrollTo(0,y)}}else if(!S.sets.some(s=>!s.allowed)){show();scrollTo(0,y)}}}catch{}
+async function poll(){clearTimeout(timer);const g=S.progress,building=g.build==='running',before=building||(g.detect.queued||0)+(g.detect.running||0)+(g.publish.queued||0)+(g.publish.running||0);
+  if(before)try{S.progress=await(await fetch('progress')).json();if(building&&S.progress.build!=='running'){const u=draft;await load();draft=u;H=null;if(tab!=='you'&&!edited())show()}const f=document.activeElement;if(!(f&&['INPUT','TEXTAREA'].includes(f.tagName))&&(tab==='look'||tab==='trips')){const y=scrollY;if(tab==='trips'){const n=await(await fetch('trips')).json();const same=JSON.stringify(n.map(t=>[t.id,t.status,t.looked_at]))===JSON.stringify(S.trips.map(t=>[t.id,t.status,t.looked_at]));if(!same&&!edited()){S.trips=n;show();scrollTo(0,y)}}else if(!S.sets.some(s=>!s.allowed)){show();scrollTo(0,y)}}}catch{}
   timer=setTimeout(poll,5000)}
 const edited=()=>[...document.querySelectorAll('article input,article textarea')].some(x=>x.value!==x.defaultValue&&!S.trips.some(t=>t.title===x.value||t.description===x.value));
 for(const b of document.querySelectorAll('nav button'))b.onclick=()=>go(b.dataset.to);
