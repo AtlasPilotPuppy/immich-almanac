@@ -313,6 +313,10 @@ def test_judges_know_first_names_only_if_everybody_concerned_agreed(world):  # n
     told = critic.request(b"x", {}, None, "", ["Zoe", "Ben"]).prompt
     assert "Zoe, Ben" in told and "PEOPLE" not in critic.request(b"x", {}, None).prompt
     assert critic.nameless("Zoe laughs, ben's hat is Benign.", ["Zoe", "Ben"]) == "somebody laughs, somebody's hat is Benign."
+    assert critic.nameless("_Zoe_ and Bens, (jr) Al", ["Zoe,", "Ben", "\"Al\"", "-"]) == "_somebody_ and somebody, (jr) somebody"
+    assert critic.nameless("Zoe\u0308 waves", ["Zo\u00eb"]) == "somebody waves"  # the same letter, written in two ways
+    long = critic.draft(said_by(6, []) | {"why": "x" * 237 + " Zoe smiles"}, ["Zoe"])["why"]
+    assert len(long) == 240 and "Zo" not in long  # taken out before the text is cut
 
 
 def test_names_go_only_with_a_go_ahead_that_said_so(world, monkeypatch):  # noqa: F811

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import re
+import unicodedata
 
 from PIL import Image, ImageOps
 
@@ -58,7 +59,10 @@ def request(image: bytes, measured: dict[str, list[str]], technical: float | Non
 
 
 def nameless(text: str, names: list[str]) -> str:
-    return re.sub(r"(?i)\b(" + "|".join(map(re.escape, names)) + r")\b", "somebody", text) if names else text
+    """The text without these names, whatever stands around them."""
+    text = unicodedata.normalize("NFC", text)
+    bare = sorted({b for n in names if (b := re.sub(r"^[\W_]+|[\W_]+$", "", unicodedata.normalize("NFC", n)))}, key=len, reverse=True)
+    return re.sub(r"(?i)(?<![^\W_])(?:" + "|".join(map(re.escape, bare)) + r")(?:s(?![^\W_])|(?![^\W_]))", "somebody", text) if bare else text
 
 
 def together(drafts: list[dict], kind: str) -> dict:
@@ -74,9 +78,9 @@ def together(drafts: list[dict], kind: str) -> dict:
             "feeling": mean([d["feeling"] for d in drafts]), "expresses": [x for x in drafts[0]["expresses"] if all(x in d["expresses"] for d in drafts)] or drafts[0]["expresses"][:1]}
 
 
-def draft(said: dict) -> dict:
-    """The model's reply in the form of a person's answer."""
+def draft(said: dict, hide: list[str] = ()) -> dict:
+    """The model's reply in the form of a person's answer. hide: names that must not be in it."""
     scores = {k: said[k]["score"] for k in quality.DIMENSIONS}
     marks = {k: list(dict.fromkeys(said[k]["marks"])) for k in quality.DIMENSIONS if said[k]["marks"]}
-    return {"kind": said["kind"], "score": said["score"], "scores": scores, "marks": marks, "why": " ".join(said["why"].split())[:240],
+    return {"kind": said["kind"], "score": said["score"], "scores": scores, "marks": marks, "why": nameless(" ".join(said["why"].split()), hide)[:240],
             "feeling": said["feeling"], "expresses": ([x for x in dict.fromkeys(said["expresses"]) if x != "nothing"] or list(dict.fromkeys(said["expresses"])))[:3]}

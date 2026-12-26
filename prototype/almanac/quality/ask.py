@@ -267,10 +267,8 @@ def draft(pipe, user: UUID, gateway, limit: int = 1000, workers: int = 6) -> dic
             if not own.gateway.conn.execute(MAY, (task, pipe.settings.models[m].provider, [NAMED] if names else [WHAT, NAMED], same.get(str(a), [str(a)]))).fetchone() or a not in open_photos(pipe, user, [a]):
                 return False
             try:
-                reply = critic.draft(own.gateway.run(pipe.settings.models[m], req, owners))
-                if user not in owners:  # names that somebody else gave are not shown to this person, as in Immich
-                    reply["why"] = critic.nameless(reply["why"], names)
-                out.append(reply)
+                # names that somebody else gave are not shown to this person, as in Immich
+                out.append(critic.draft(own.gateway.run(pipe.settings.models[m], req, owners), names if user not in owners else ()))
             except (InvalidModelOutput, RequestRejected):
                 pass  # one model's bad reply does not lose the other's
         return critic.together(out, kind) if out else None
