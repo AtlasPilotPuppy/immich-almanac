@@ -69,6 +69,14 @@ def medical(answers: dict[str, dict]) -> bool:
     return any(MEDICAL.search(t) for t in seen(answers))
 
 
+def untold(conn, moments) -> set[str]:
+    """Those of these sets in which any answer ever given speaks of medical care, whatever photos it was about. Nothing is told of them."""
+    said: dict[str, dict] = {}
+    for m, who, a in conn.execute("SELECT moment_id, source, answer FROM almanac.answer WHERE moment_id = ANY(%s)", (sorted(moments),)):
+        said.setdefault(m, {})[who] = a
+    return {m for m, answers in said.items() if medical(answers)}
+
+
 def best(answers: dict[str, dict]) -> Counter:
     """{tile, counted from 0: how many models chose it}"""
     return Counter(t - 1 for a in answers.values() for t in dict.fromkeys(a.get("best", [])[:3]))

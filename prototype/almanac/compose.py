@@ -141,13 +141,13 @@ class Composer:
             near = [(label, groups[k]) for label, k in (("before", n - 1), ("after", n + 1)) if 0 <= k < len(groups)]
             card["measured"].append(self._where_in(parts, part, root, o, groups, facts))
             again = {t: v for t, v in back.items() if level in ("name", "coordinates") and any(t in s["context"].get("towns", []) for s in o)}
-            card["matched"] += [f"{t.split(', ')[0]}: photos show {n} earlier visit{'s' if n > 1 else ''}, the last in {last}" for t, (n, last, _) in again.items()]
+            card["matched"] += [f"{t.split(', ')[0]}: photos show {n} earlier visit{'s' if n > 1 else ''}, the last in {last}" for t, (n, last, *_) in again.items()]
             card["hints"] += [f"the occasion {label} this one: {g[0]['day']}, {self._gist(g, own)}" for label, g in near]
             cid = self._id(root, "occasion", sorted(ms))
             sha = o[0]["sha"] if len(o) == 1 else self._draw(cid, tiles)
-            basis = ms | {s["id"] for _, g in near for s in g} | {m for _, _, old in again.values() for m in old}
+            basis = ms | {s["id"] for _, g in near for s in g} | {m for _, _, old, _ in again.values() for m in old}
             rows.append({"basis": basis, "id": cid, "part": part[0], "kind": "occasion", "position": n, "moments": sorted(ms), "photos": tiles,
-                         "owners": sorted({s["owner"] for s in sets if s["id"] in basis}), "on": [], "card": card, "sha": sha, "names": names})
+                         "owners": sorted({s["owner"] for s in sets if s["id"] in basis}.union(*(whose for *_, whose in again.values()))), "on": [], "card": card, "sha": sha, "names": names})
             cards[cid] = card
             day = o[0]["start"].date()
             for s in o:
@@ -184,7 +184,7 @@ class Composer:
             card = self._album_card(kind, first, last, saved, inside, who, title if tell else None, sets, in_part[tid], own, tid == root and len(parts) > 1)
             rows.append({"basis": {m for r in inside for m in r["basis"]}, "id": self._id(root, "album", [tid]), "part": tid, "kind": "album", "position": k, "photos": [], "card": card, "sha": None, "names": names,
                          "moments": sorted({m for r in inside for m in r["moments"]}), "owners": sorted({o for r in inside for o in r["owners"]}), "on": [r["id"] for r in inside]})
-        self._save(root, rows, {m: sha for _, _, old in back.values() for m, sha in old.items()} | {s["id"]: s["sha"] for s in sets}, level)
+        self._save(root, rows, {m: sha for _, _, old, _ in back.values() for m, sha in old.items()} | {s["id"]: s["sha"] for s in sets}, level)
         return dict(Counter(r["kind"] for r in rows))
 
     def _said(self, text, who) -> str:
@@ -196,13 +196,13 @@ class Composer:
 
     def _sets(self, moments, hobbies, level) -> list[dict]:
         """Sets a person allowed, with labels. One that was not allowed is not described from anything at all."""
-        out = []
+        out, untold = [], detect.untold(self.conn, moments)
         for mid, owner, start, end, ctx, sha, tiles, photos in self.conn.execute(
                 "SELECT m.id, m.owner_id, m.starts_at, m.ends_at, m.context, m.sheet_sha, m.tiles, array_agg(a.asset_id ORDER BY a.position) FROM almanac.moment m "
                 "JOIN almanac.moment_asset a ON a.moment_id = m.id AND a.left_out IS NULL WHERE m.id = ANY(%s) AND m.upload='allowed' AND m.allowed_sha = m.sheet_sha "
                 "GROUP BY m.id ORDER BY m.starts_at", (sorted(moments),)).fetchall():
-            if detect.medical(dict(self.conn.execute("SELECT source, answer FROM almanac.answer WHERE moment_id=%s", (mid,)).fetchall())):
-                continue  # whatever photos that was said of
+            if mid in untold:
+                continue
             answers = detect.current(self.conn, mid)
             tiles = tiles or _even(photos)  # as on the sheet that was looked at
             saw = dict(self.conn.execute("SELECT source, tiles FROM almanac.answer WHERE moment_id=%s", (mid,)).fetchall())

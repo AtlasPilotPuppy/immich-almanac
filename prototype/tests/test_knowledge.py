@@ -105,11 +105,13 @@ def test_an_earlier_visit_is_told_only_from_allowed_photos_everybody_on_the_trip
     assert graph.visits(pipe, [world.a], [world.a, world.b], later, {town}) == {}  # nobody allowed anything yet
     sheets = dict(conn.execute("SELECT id, sheet_sha FROM almanac.moment WHERE owner_id=%s AND sheet_sha IS NOT NULL", (world.a,)).fetchall())
     pipe.look({world.a}, sheets, [])
-    assert graph.visits(pipe, [world.a], [world.a, world.b], later, {town}) == {town: (1, "June 2023", sheets)}
+    assert graph.visits(pipe, [world.a], [world.a, world.b], later, {town}) == {town: (1, "June 2023", sheets, {world.a})}
     assert graph.visits(pipe, [world.a], [world.a, world.stranger], later, {town}) == {}
     assert graph.visits(pipe, [world.b], [world.a, world.b], later, {town}) == {}  # has no graph
     assert graph.visits(pipe, [world.a], [world.a], START + timedelta(days=31), {town}) == {}  # the same visit
-    one, *rest = sorted(sheets)
+    one, two, *rest = sorted(sheets)
+    conn.execute("INSERT INTO almanac.answer (moment_id, source, answer) VALUES (%s,'x','{\"seen\": \"a hospital bed\"}')", (two,))
+    assert two not in graph.visits(pipe, [world.a], [world.a], later, {town})[town][2]
     pipe.look({world.a}, {}, [one])
     assert set(graph.visits(pipe, [world.a], [world.a], later, {town})[town][2]) == set(rest)  # refused: it tells nothing any more
 
@@ -147,6 +149,9 @@ def test_a_text_that_tells_of_an_earlier_visit_ends_with_the_go_ahead_for_it(wor
         for d in (201, 202, 203):
             for n in range(6):
                 world.photo(owner, d, FAR, "Faraway", "Beyond", minutes=n + shift)
+    for d, hours in ((202, 4), (202, 7), (202, 10)):  # the middle one has only occasions of their own before and after
+        for n in range(6):
+            world.photo(world.b, d, FAR, "Faraway", "Beyond", minutes=60 * hours + n)
     written(world)
     for m in (world.a, world.b):
         me = profile.load(conn, m)
@@ -160,5 +165,9 @@ def test_a_text_that_tells_of_an_earlier_visit_ends_with_the_go_ahead_for_it(wor
     rows = conn.execute("SELECT card, sheets FROM almanac.caption WHERE trip_id=%s AND kind='occasion'", (last,)).fetchall()
     assert rows and all(any("1 earlier visit, the last in June 2023" in t for t in card["matched"]) and old <= set(sheets) for card, sheets in rows)
     assert all(captions.standing(conn, [r[1] for r in rows]))
+    # Also a text about photos of one partner alone is about the other's, when it tells of their earlier visit: both have to agree.
+    ours = {m for m, in conn.execute("SELECT id FROM almanac.moment WHERE owner_id=%s", (world.a,))}
+    alone = [o for o, ms in conn.execute("SELECT owners, moments FROM almanac.caption WHERE trip_id=%s AND kind='occasion'", (last,)) if ours.isdisjoint(ms)]
+    assert alone and all(set(o) == {world.a, world.b} for o in alone)
     pipe.look({world.a}, {}, [min(old)])
     assert not any(captions.standing(conn, [r[1] for r in rows]))

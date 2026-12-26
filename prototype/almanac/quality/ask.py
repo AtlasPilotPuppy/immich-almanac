@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import defaultdict
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from uuid import UUID
 
 import numpy as np
@@ -37,8 +37,8 @@ def measured(pipe, ids: list) -> dict[str, dict]:
         for a, *box in pipe.db.face_frames(todo):
             boxes[str(a)].append(box)
         paths = {i: p and map_path(p, pipe.settings.path_map) for i, p in zip(todo, pipe.db.previews(todo))}
-        with ProcessPoolExecutor(WORKERS) as pool:
-            new = {a: s for a, s in pool.map(_measure, [(i, paths[i], boxes[i]) for i in todo if paths[i]], chunksize=8) if s}
+        with ThreadPoolExecutor(WORKERS) as pool:  # nearly as fast as processes, and safe in a program with threads
+            new = {a: s for a, s in pool.map(_measure, [(i, paths[i], boxes[i]) for i in todo if paths[i]]) if s}
         with pipe.conn.cursor() as cur:
             cur.executemany("INSERT INTO almanac.quality VALUES (%s,%s,%s) ON CONFLICT (asset_id) DO UPDATE SET measured=excluded.measured, said=excluded.said",
                             [(a, quality.VERSION, Jsonb(s)) for a, s in new.items()])
