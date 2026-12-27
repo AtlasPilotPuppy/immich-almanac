@@ -1,7 +1,7 @@
 # Quality gate
 
 **State:** photos are measured and laid out for a person to judge (`python -m almanac quality`, then "Photo quality" on the page). **Albums and
-print picks use quality and meaning together** (see "Quality and worth are two layers"); nothing is archived or rated by it yet. Of a burst the first
+print picks use quality and meaning together** (see "Quality and worth are two layers"); scores go into Immich as stars and tags where that is switched on; nothing is archived. Of a burst the first
 frame counts, unless another is a favourite. Key pictures are chosen by the label models from 256 px tiles, which cannot show whether a photo is sharp. The "Tags" page shows what the server thinks of each photo and takes corrections: a photo a person
 leaves out is in no album, one they call one of the best comes first, and a frame they choose stands for its picture.
 
@@ -122,6 +122,6 @@ Who somebody is counts only in a person's own photos and only for that person. A
 alike on one occasion only the better; and the best photo of an occasion of four or more that would otherwise be missing. Papers and records need
 the quality themselves. What stays out is listed on the Trips page and can be put back. Photos nobody could judge are in.
 
-Checked against 97 answers of one person: quality alone gives their choice 86 times, both together 90 times. The points for group pictures were
+Checked against about a hundred answers of one person: quality alone gives their choice in 89%, both together in 93%. The points for group pictures were
 set with these same answers, so new ones will agree a little less. Where nobody scored a photo the server guesses its quality from the craft
-score: right about 74 times of 97, against 88 for the drafts of the vision models. So albums get clearly better once a trip was scored.
+score: right in about 76%, against 91% for the drafts of the vision models. So albums get clearly better once a trip was scored.

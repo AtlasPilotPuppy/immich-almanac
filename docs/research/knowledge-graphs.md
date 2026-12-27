@@ -38,10 +38,10 @@ CC0, live, multilingual, with ids that do not change.
 ## Place data, tested on a sample of real moments
 
 Local copies only: 63,000 runways (OurAirports), 1.2 million natural and cultural features (GeoNames), and
-40,000 notable sights (a Wikidata extract). About two thirds of the sampled moments had a location.
+40,000 notable sights (a Wikidata extract).
 
-- **Points work for small things.** A runway lay within 1 km of 3 of 6 moments of small planes on the
-  ground, and of 3 of 88 other moments. At 5 km the hint is useless (4 of 6 against 30 of 88).
+- **Points work for small things.** A runway within 1 km goes with moments at an airfield, and is rare
+  elsewhere. At 5 km the hint is useless.
 - **Points fail for large things.** A lake, glacier, park or canyon is stored as one point, often many
   kilometres from the shore or the trail. None of the lake, glacier and waterfall moments had its point within
   1-5 km. These need outlines (polygons), from OpenStreetMap or Overture. Not tested yet.
@@ -89,7 +89,7 @@ answers partly started from suggestions made without the layer, which counts sli
 ## Lessons from reading the output
 
 - Air crash and accident sites came back as "ruins". They are now filtered by name.
-- Several private strips side by side all looked visited. Only the nearest counts, and only when standing at it.
+- Several small places side by side all looked visited. Only the nearest counts, and only when standing at it.
 
 Sources: [KBpedia guide](https://www.kbpedia.org/docs/how-to-use-the-knowledge-graph/),
 [KBpedia repository](https://github.com/KBpedia/kbpedia), [OurAirports data](https://ourairports.com/data/),

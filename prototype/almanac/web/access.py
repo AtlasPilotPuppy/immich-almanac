@@ -32,6 +32,7 @@ class Access:
         self._known: dict[tuple[str, str], None] = {}  # who has signed in from where: strangers' guesses elsewhere do not count against them there
         self._left: list[tuple[float, str]] = []
         self._ways: tuple[float, dict] = (0.0, {})
+        self._address = ""
 
     def may(self, user: UUID) -> bool:
         """Asked again at every request: access and accounts can end at any moment."""
@@ -131,10 +132,17 @@ class Access:
             with self._immich() as immich:
                 can, how = (immich.get(p).raise_for_status().json() for p in ("/server/features", "/server/config"))
                 known = {"password": bool(can.get("passwordLogin")), "button": str(how.get("oauthButtonText") or "Sign in")[:60] if can.get("oauth") else None}
+                self._address = str(how.get("externalDomain") or "").rstrip("/")
         except (httpx.HTTPError, ValueError, AttributeError):
             return {"password": True, "button": None, "silent": True}
         self._ways = (time.monotonic(), known)
         return known
+
+    def address(self) -> str:
+        """Under which Immich says it is reached from outside; empty if it does not say."""
+        if not self._address:
+            self.ways()
+        return self._address if self._address.startswith(("https://", "http://")) else ""
 
     def leave(self, back: str, place: str = "") -> tuple[str, str]:
         """Off to the provider Immich uses. back: our address the provider sends people to, which it has to know. Returns where to go, and the

@@ -7,7 +7,7 @@
 > answers started from suggestions by GLM, Luna and HY4 Flash, which flatters those three; on the 18 made without
 > suggestions they score 0.46-0.51. No "best 4" question was answered, so highlight picking is untested on family photos.
 
-Checked 2026-12-25. **Measured on public photos. Family photos are still to be tested and decide.**
+Checked 2026-12-25. **Measured on public photos, then on a small private sample (above).**
 Decision: [0004](../decisions/0004-models-per-task.md).
 
 ## What published benchmarks say about decision models

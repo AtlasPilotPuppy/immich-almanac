@@ -14,7 +14,7 @@ What the code does today, in order. "Leaves" says what leaves the server. Rules 
 | 8 | Knowledge graph | for whoever ticked it on the setup page: towns, named people, festivals, agreed labels | `node`, `edge`; only new and changed occasions are written | nothing |
 | 9 | Contact sheets | up to 12 tiles of 250 px, one frame of each picture, for each moment of four different pictures or more | one JPEG and its hash | nothing |
 | 10 | Quick look | a person allows exactly that sheet | go-ahead with the hash | nothing |
-| 11 | Labels | the sheet, weekday, month, hour, town, places nearby, tag hints, regional words, option lists | three small models, two must agree; one sentence each, best tiles | the sheet and those lines |
+| 11 | Labels | the sheet, weekday, month, hour, town, places nearby, tag hints, regional words, option lists | one larger model, and a small one where it was unsure (other routes can be chosen); one sentence, best tiles | the sheet and those lines |
 | 12 | Facts | everything above, and the knowledge below | one card per occasion | nothing |
 | 13 | Captions | card and sheet; for a key picture one photo of 512 px | a middle model for occasions, the top model for key pictures and albums | cards, sheets, key pictures, first names if approved |
 | 14 | Check | rules here, then a decision model per sentence | asked for once more, or flagged; the weight of each occasion makes the big days | card, text, sheet |
@@ -46,7 +46,7 @@ holidays, birthdays. Hints may never be repeated as facts.
 | Relationships and household dates | who lives together, so who counts as company; never sent |
 
 Coordinates are looked up locally. Weather files, dishes and festivals are kept for the whole world, so nobody learns which place was
-asked about. Regional words are options, not findings: the model is told that most photos show none of them. On 25 food and ceremony
+asked about. Regional words are options, not findings: the model is told that most photos show none of them. On a sample of food and ceremony
 sets they made vague words more exact, and no model named a dish that was not there. Tested reasons: [knowledge graphs](research/knowledge-graphs.md).
 
 **Was it an event?** The date alone is no evidence: most people do nothing special on most holidays. The local tagger alone is a weak hint. Together they are a good one: a set is
@@ -77,4 +77,4 @@ means among the softest eighth of its kind, not that the photo is bad.
 4. The local tag hint can be wrong and is still shown to the models.
 5. The graph is used for earlier visits only. It could answer who was where with whom, and what is new on a trip.
 6. Words on signs hardly ever reach a card.
-7. Life near home has moments but no result. Videos are ignored.
+7. Videos are ignored.

@@ -37,7 +37,7 @@ Walk assets by local time. Start a new moment when any holds:
   object at home and then an outing.
 
 The scene rule's numbers are starting values. They come from one merge a person confirmed (similarity
-0.55, gap 13 min, the lowest similarity in a 127-moment sample). Pairs with similarity 0.65-0.75 also
+0.55, gap 13 min). Pairs with similarity 0.65-0.75 also
 include real single occasions that move indoors or outdoors, so calibrate on moments people split or
 left whole. When only the similarity or only the gap qualifies, keep the moment and offer the split in
 the UI.

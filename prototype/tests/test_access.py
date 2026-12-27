@@ -168,7 +168,7 @@ def test_the_page_over_http(world, door, ask):  # noqa: F811
 
 
 def test_the_button_immich_shows_works_here_too(world, door, immich, ask):  # noqa: F811
-    assert json.loads(ask("/api/ways")[1]) == {"password": True, "button": "Login with Us"}
+    assert json.loads(ask("/api/ways")[1]) == {"password": True, "button": "Login with Us", "signed_in": False}
     status, said, mark = ask("/api/signin/away", {})
     assert status == 200 and json.loads(said)["url"].startswith("https://provider/") and "SameSite=Lax" in mark
     assert immich.away["redirectUri"].endswith("/signin/back")
@@ -181,6 +181,7 @@ def test_the_button_immich_shows_works_here_too(world, door, immich, ask):  # no
     mark = ask("/api/signin/away", {})[2].split(";")[0]
     status, page, cookie = ask(f"/signin/back?code={world.b}&state={immich.away['state']}", cookie=mark)
     assert b"url=/\"" in page and json.loads(ask("/api/home", cookie=cookie.split(";")[0])[1])["user"] == str(world.b)
+    assert json.loads(ask("/api/ways", cookie=cookie.split(";")[0])[1])["signed_in"] is True
     assert ask("/api/signin/away", {}, origin="http://elsewhere")[0] == 403
 
 

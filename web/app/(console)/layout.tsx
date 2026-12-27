@@ -26,7 +26,7 @@ function Nav() {
       <SidebarGroupContent><SidebarMenu>
         {g.items.map(({ to, name, icon: Icon }) => (
           <SidebarMenuItem key={to}>
-            <SidebarMenuButton asChild isActive={path === to} tooltip={name}>
+            <SidebarMenuButton asChild isActive={path === to || (to === "/faces" && path === "/person")} tooltip={name}>
               <Link href={to} aria-current={path === to ? "page" : undefined} onClick={() => setOpenMobile(false)}><Icon /><span>{name}</span></Link>
             </SidebarMenuButton>
           </SidebarMenuItem>
@@ -38,7 +38,7 @@ function Nav() {
 
 export default function Shell({ children }: { children: React.ReactNode }) {
   const { data: home, error } = useHome(), path = usePathname(), { resolvedTheme, setTheme } = useTheme(), run = openRun(home);
-  const title = PAGES.flatMap((g) => g.items).find((i) => i.to === path)?.name ?? "Almanac";
+  const title = PAGES.flatMap((g) => g.items).find((i) => i.to === path)?.name ?? (path === "/person" ? "Person" : "Almanac");
   return (
     <SidebarProvider>
       <Sidebar collapsible="icon" variant="inset">

@@ -1,4 +1,6 @@
-# Plan: queue, sharing with guests, map and timeline
+# Plan, carried out: queue, sharing with guests, map and timeline
+
+Kept for its reasons. How things are now: [architecture](architecture.md), [the console](console.md).
 
 Planned and decided 2026-12-27, and built the same day, except what "Not built" at the end names. The order is that of the steps. What is measured or read in Immich's code (v4.0.0) says so.
 
@@ -6,7 +8,7 @@ Planned and decided 2026-12-27, and built the same day, except what "Not built" 
 **Now.** The queue is a table in Postgres (`almanac.job`, `almanac/jobs`). A worker takes a job with a lease (`FOR UPDATE SKIP LOCKED`); if it dies, the lease ends and
 another takes the job. Failed jobs are tried 5 times, then kept as `dead` with the reason. A job is written in the same transaction as what it belongs to, which a queue in Redis cannot do.
 **Keep it.** Thousands of jobs a day are far below what this can do, and a Rust worker can use the same table.
-**Missing.** The prototype's database is the test container, which does not start again after a reboot, and neither do the page and the runner.
+**Was missing, built since:**
 - A Postgres of its own for Almanac, with a restart policy and a nightly dump of which a restore is tested. Page, runner and worker become services of one stack.
 - Immich's own database is read directly, so new photos are seen within one look. Its login may also write a few named columns, if an admin switches that on; whatever Immich's API can do goes through the API, because then its apps hear of it.
 - A Queue page: waiting, running, failed with the reason, "Try again", and what waits for a person, a key or money. Jobs set aside on purpose are not shown as failed.
@@ -59,6 +61,6 @@ another takes the job. Failed jobs are tried 5 times, then kept as `dead` with t
 - Which guest took a photo. The page says "guests"; the album's owner can say it was no guest.
 - Overview by month and weekday. Trips as lines on the map of all photos, and filters by activity there.
 - Dragging over the timeline. Replay goes from trip to trip, not from stop to stop.
-- `trip_stop` turned out not to be needed: the stops are worked out when somebody looks, in a third of a second for 84 trips.
+- `trip_stop` turned out not to be needed: the stops are worked out when somebody looks, in well under a second.
 - A home as an area on the map: everybody sees there only photos they can open in Immich, whose own map shows the same points.
-- The nearest town is told to caption writers only for occasions without a text. A new fact would have had hundreds of texts written again.
+- The nearest town is told to caption writers only for occasions without a text. A new fact would have had many texts written again.

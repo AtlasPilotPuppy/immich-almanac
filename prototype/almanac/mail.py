@@ -1,4 +1,4 @@
-"""One plain mail to one person, through the mail account in ALMANAC_SMTP (the setup script takes over the one Immich uses)."""
+"""One plain mail to one person, through the mail account in ALMANAC_SMTP (see deploy/env.example)."""
 from __future__ import annotations
 
 import smtplib

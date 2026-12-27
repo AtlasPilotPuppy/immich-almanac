@@ -36,7 +36,7 @@ Almanac reads the boxes Immich produced; it must not ship or load those weights.
 | Exposure | Histogram statistics | Apache-2.0 or BSD / none | 2-5 ms | first |
 | Near-duplicates | PDQ + multi-index hashing | MIT + BSD / none | 5-20 ms | first |
 | Screenshot, document | EXIF, OCR, CLIP zero-shot | own + MIT | under 1 ms | first |
-| Aesthetic | LAION linear head, ViT-B/32 | MIT / MIT repo | under 0.1 ms | first, as tiebreak |
+| Aesthetic | LAION linear head, ViT-B/32 | MIT / MIT repo | under 0.1 ms | dropped: no better than chance, see [model selection](model-selection.md) |
 | Composition | Face boxes, saliency | Apache-2.0 | 0-50 ms | later |
 | Closed eyes | MediaPipe blendshapes | Apache-2.0 / Apache-2.0 | 10-30 ms per face | later |
 | Photo of photo, scan | Heuristics + CLIP, quad detection | own, Apache-2.0 | 5-30 ms | later |

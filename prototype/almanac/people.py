@@ -20,7 +20,7 @@ MIDDLE = 0.65  # and of the middles of two groups that become one
 FAR = 0.45    # nobody in a group may be less alike than this to anybody joining it
 NAMED_ALIKE = 0.5  # enough for two faces to which one person gave the same name
 MAYBE = 0.45  # worth asking a person
-ASK = 0.5     # and worth asking without being asked. Two people named differently in one library: 0.46 at most, of 988 pairs
+ASK = 0.5     # and worth asking without being asked. Two people named differently in one library stayed below 0.47
 FACES = 5     # fewer say too little
 AGAIN = 0.8   # as much alike somebody must be to get back the name they had, and clearly more than the next one
 CLEAR = 0.1
@@ -33,10 +33,11 @@ def _first(name: str) -> str:
     return (name.casefold().split() or [""])[0]
 
 
-def own_names(pipe) -> dict[tuple[UUID, UUID], str]:
-    """Names given here, unless that person was changed in Immich since."""
+def own_names(pipe, all_: bool = False) -> dict[tuple[UUID, UUID], str]:
+    """Names given here, unless that person was changed in Immich since. Only what the owner of the library said; all_: also what others call a
+    face there. Those are for showing, never for who was on a trip or who gets an album."""
     later = pipe.db.persons_changed()
-    return {(o, p): n for o, p, n, at in pipe.conn.execute("SELECT owner_id, person, name, at FROM almanac.person_name") if not (later.get((o, p)) and later[o, p] > at)}
+    return {(o, p): n for o, p, n, at in pipe.conn.execute("SELECT owner_id, person, name, at FROM almanac.person_name WHERE said_by IS NULL OR %s", (all_,)) if not (later.get((o, p)) and later[o, p] > at)}
 
 
 def groups(rows: list[tuple], apart: set[frozenset], linked: list[tuple] = ()) -> list[list[int]]:
@@ -116,7 +117,7 @@ def called(rows: list[tuple], accounts: dict[str, tuple[UUID, str]], twice: set[
 def keep(pipe) -> int:
     """A copy of every named face, so that no name is lost when Immich makes its people anew. Whoever has another id since is found again by their
     face, and all that is known here moves to it. Returns how many were found again."""
-    c, given = pipe.conn, own_names(pipe)
+    c, given = pipe.conn, own_names(pipe, all_=True)
     held = {(o, p): (n, k, pic) for o, p, n, k, pic in c.execute("SELECT owner_id, person, name, photos, picture IS NOT NULL FROM almanac.known_face WHERE NOT gone")}
     now = {(o, p): (given.get((o, p), n).strip(), k, v, path) for o, p, n, k, v, path in pipe.db.named_looks([p for _, p in given])}
     for (o, p), (n, k, v, path) in now.items():
@@ -166,9 +167,9 @@ def _move(c, owner: UUID, old: UUID, new: UUID, name: str, named: bool) -> None:
     with c.transaction():
         c.execute("DELETE FROM almanac.known_face WHERE owner_id=%s AND person=%s", (owner, new))
         c.execute("UPDATE almanac.known_face SET person=%s, gone=false, at=now() WHERE owner_id=%s AND person=%s", (new, owner, old))
-        c.execute("DELETE FROM almanac.person_name WHERE owner_id=%s AND person=%s", (owner, old))
+        by = c.execute("DELETE FROM almanac.person_name WHERE owner_id=%s AND person=%s RETURNING said_by", (owner, old)).fetchone()
         if not named:  # counts here at once; into Immich only when somebody asks for it
-            c.execute("INSERT INTO almanac.person_name (owner_id, person, name, state) VALUES (%s,%s,%s,'here') ON CONFLICT DO NOTHING", (owner, new, name))
+            c.execute("INSERT INTO almanac.person_name (owner_id, person, name, state, said_by) VALUES (%s,%s,%s,'here',%s) ON CONFLICT DO NOTHING", (owner, new, name, by and by[0]))
         c.execute("UPDATE almanac.contact SET person=%s WHERE person_owner=%s AND person=%s", (new, owner, old))
         for ao, a, bo, b, by, wait in c.execute("DELETE FROM almanac.same_face WHERE (a_owner, a) = (%(o)s, %(p)s) OR (b_owner, b) = (%(o)s, %(p)s) RETURNING a_owner, a, b_owner, b, said_by, waiting", {"o": owner, "p": old}).fetchall():
             _say_same(c, (owner, new), (bo, b) if (ao, a) == (owner, old) else (ao, a), by, wait)
@@ -186,7 +187,7 @@ def kept(pipe, user: UUID, all_: bool) -> dict:
 
 def _unwritten(pipe, who: UUID | None) -> list[tuple[UUID, UUID]]:
     """Names that came back by the face and are not in Immich yet."""
-    rows = pipe.conn.execute("SELECT n.owner_id, n.person FROM almanac.person_name n JOIN almanac.known_face k ON k.owner_id=n.owner_id AND k.person=n.person WHERE n.state='here' AND (%s::uuid IS NULL OR n.owner_id=%s)", (who, who)).fetchall()
+    rows = pipe.conn.execute("SELECT n.owner_id, n.person FROM almanac.person_name n JOIN almanac.known_face k ON k.owner_id=n.owner_id AND k.person=n.person WHERE n.state='here' AND n.said_by IS NULL AND (%s::uuid IS NULL OR n.owner_id=%s)", (who, who)).fetchall()
     named = pipe.db.person_names([p for _, p in rows])
     return [r for r in rows if r not in named]
 
@@ -206,7 +207,7 @@ def refresh(pipe) -> int:
     keep(pipe)
     if free := [o for o, in pipe.conn.execute("SELECT DISTINCT unnest(waiting) FROM almanac.same_face").fetchall() if joins_freely(pipe, o)]:  # who need not be asked any more
         pipe.conn.execute("UPDATE almanac.same_face SET waiting = ARRAY(SELECT unnest(waiting) EXCEPT SELECT unnest(%(f)s::uuid[])) WHERE waiting && %(f)s::uuid[]", {"f": free})
-    given, users = own_names(pipe), pipe.db.user_names()
+    given, users = own_names(pipe, all_=True), pipe.db.user_names()
     linked = [((ao, a), (bo, b)) for ao, a, bo, b in pipe.conn.execute("SELECT a_owner, a, b_owner, b FROM almanac.same_face WHERE waiting = '{}'")]
     rows = [(o, p, given.get((o, p), n), k, v) for o, p, n, k, v in pipe.db.average_faces(FACES)]
     there, said = {(r[0], r[1]) for r in rows}, {*given, *(x for two in linked for x in two)}  # what somebody said counts for a face in few photos too
@@ -250,27 +251,36 @@ def shown(pipe, user: UUID, most: int = 60) -> dict:
         if (n := given.get((o, p), theirs.get((o, p), ""))).strip():
             same[w].append({"user": str(o), "person": str(p), "name": n})
     out = []
-    first, state = pipe.db.first_seen(user), dict(pipe.conn.execute("SELECT person::text, state FROM almanac.person_name WHERE owner_id=%s", (user,)).fetchall())
+    first, state = pipe.db.first_seen(user), dict(pipe.conn.execute("SELECT person::text, state FROM almanac.person_name WHERE owner_id=%s AND said_by IS NULL", (user,)).fetchall())
     for p, name, n, _ in pipe.db.people(user, own=True):
         w, all_ = who.get((user, UUID(p)), (None, ""))
         out.append({"person": p, "name": given.get((user, UUID(p)), name).strip(), "called": all_, "account": str(w) if w in users else None, "photos": n, "state": state.get(p), "first": first.get(p), "others": sorted((x for x in same.get(w, []) if x["user"] != str(user) or x["person"] != p), key=lambda x: x["user"])})
     return {"named": [x for x in out if x["name"]], "unnamed": [x for x in out if not x["name"] and x["photos"] >= FACES][:most], "same": pipe.settings.same_people}
 
 
-def name(pipe, user: UUID, person: UUID, text: str, same: tuple[UUID, UUID] | None = None, apart: tuple[UUID, UUID] | None = None) -> set[UUID]:
-    """same: the face somebody already has under this name, and it is that person. apart: it is somebody else with that name.
-    Returns who has to agree first."""
-    text = taxonomy.tidy(text)[:60]
-    if not text or not pipe.db.face_picture(user, person):
+def may_name(pipe, user: UUID, owner: UUID) -> bool:
+    """Whether this person may name faces without a name in that library: their own, or one whose owner lets others join faces."""
+    return owner == user or joins_freely(pipe, owner)
+
+
+def name(pipe, user: UUID, person: UUID, text: str, same: tuple[UUID, UUID] | None = None, apart: tuple[UUID, UUID] | None = None, owner: UUID | None = None) -> set[UUID]:
+    """same: the face somebody already has under this name, and it is that person. apart: it is somebody else with that name. owner: whose library
+    it is, if not their own. There only a face its owner has not named gets a name, and that stays in Almanac. Returns who has to agree first."""
+    text, one = taxonomy.tidy(text)[:60], (owner or user, person)
+    if not text or pipe.db.face_picture(*one) is None:
         raise ValueError("a name for somebody in your own photos")
+    if one[0] != user and (not may_name(pipe, user, one[0]) or pipe.db.person_names([person]).get(one) or one in own_names(pipe)):
+        raise ValueError("only the person whose photos these are can name this face")
     asked: set[UUID] = set()
     with pipe.conn.transaction():
-        pipe.conn.execute("INSERT INTO almanac.person_name (owner_id, person, name, state) VALUES (%s,%s,%s,'asked') ON CONFLICT (owner_id, person) DO UPDATE SET name=excluded.name, state='asked', at=now()", (user, person, text))
-        Queue(pipe.conn).enqueue("name", f"{user}:{person}", {"owner": str(user), "person": str(person)}, again=True)
-        if same and same != (user, person):
-            asked = _join(pipe, user, (user, person), same)
+        pipe.conn.execute("INSERT INTO almanac.person_name (owner_id, person, name, state, said_by) VALUES (%s,%s,%s,%s,%s) ON CONFLICT (owner_id, person) DO UPDATE SET name=excluded.name, state=excluded.state, said_by=excluded.said_by, at=now()",
+                          (*one, text, "asked" if one[0] == user else "here", None if one[0] == user else user))
+        if one[0] == user:
+            Queue(pipe.conn).enqueue("name", f"{user}:{person}", {"owner": str(user), "person": str(person)}, again=True)
+        if same and same != one:
+            asked = _join(pipe, user, one, same)
         if apart:
-            _apart(pipe, user, [(user, person)], [x for x in held(pipe, apart) if x != (user, person)])
+            _apart(pipe, user, [one], [x for x in held(pipe, apart) if x != one])
     refresh(pipe)
     return asked
 

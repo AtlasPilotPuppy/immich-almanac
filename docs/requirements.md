@@ -1,4 +1,4 @@
-# Requirements added after the first plan
+# Requirements
 
 Agreed scope. R5 is built and R1, R3 and R4 in part; R2 needs a full spec before its phase starts.
 

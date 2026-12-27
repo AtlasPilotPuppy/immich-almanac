@@ -39,7 +39,7 @@ class Library:
     def __init__(self, pipe, user: UUID):
         rows = pipe.db.openable(user)
         self.id, owner, self.lat, self.lon, self.day, camera = (list(x) for x in zip(*rows)) if rows else ([],) * 6
-        self.owners = sorted(set(owner))
+        self.owners, self.n = sorted(set(owner)), {a: n for n, a in enumerate(self.id)}
         at = {o: n for n, o in enumerate(self.owners)}
         self.who = np.array([at[o] for o in owner], int)
         self.lat, self.lon = np.array(self.lat, float), np.array(self.lon, float)
@@ -50,9 +50,13 @@ class Library:
             setattr(self, k, np.array([a in those for a in self.id], bool))
         self.placed, self.at = ~np.isnan(self.lat), time.monotonic()
 
-    def some(self, body: dict):
-        """Which photos somebody asks for: of these people, years and kind, within a part of the map."""
+    def some(self, body: dict, only: set | None = None):
+        """Which photos somebody asks for: of these people, years and kind, within a part of the map. only: and among these."""
         ok = ~self.out
+        if only is not None:
+            among = np.zeros(len(self.id), bool)
+            among[[self.n[a] for a in only if a in self.n]] = True
+            ok &= among
         if (who := body.get("people")) is not None:
             ok &= np.isin(self.who, [n for n, o in enumerate(self.owners) if str(o) in set(map(str, who))])
         for key, side in (("from", 1), ("to", -1)):
@@ -68,18 +72,18 @@ class Library:
         return ok
 
 
-def spots(lib: Library, body: dict) -> dict:
+def spots(lib: Library, body: dict, only: set | None = None) -> dict:
     """{"points": [[lat, lon, photos]]} for the map, photos of about one kilometre together."""
-    n = Counter(zip(np.round(lib.lat[ok := lib.some(body) & lib.placed], FINE).tolist(), np.round(lib.lon[ok], FINE).tolist()))
-    return {"points": [[a, b, k] for (a, b), k in n.items()], "photos": int(ok.sum()), "without": int((lib.some(body) & ~lib.placed).sum()),
+    n = Counter(zip(np.round(lib.lat[ok := (all_ := lib.some(body, only)) & lib.placed], FINE).tolist(), np.round(lib.lon[ok], FINE).tolist()))
+    return {"points": [[a, b, k] for (a, b), k in n.items()], "photos": int(ok.sum()), "without": int((all_ & ~lib.placed).sum()),
             "people": [str(o) for o in lib.owners], "years": sorted({int(y) for y in lib.year[lib.placed & ~lib.out]})}
 
 
-def photos(pipe, user: UUID, lib: Library, body: dict) -> dict:
+def photos(pipe, user: UUID, lib: Library, body: dict, only: set | None = None) -> dict:
     """Some photos of a place, person or year, the latest first."""
     if body.get("kind") == "out":
         raise ValueError("what was left out is under Held back")
-    at = np.flatnonzero(lib.some(body))
+    at = np.flatnonzero(lib.some(body, only))
     start = max(0, int(body.get("start") or 0))
     at = at[np.argsort(-lib.day[at], kind="stable")]
     some = [int(i) for i in at[start:start + SHOWN]]

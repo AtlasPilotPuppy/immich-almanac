@@ -1,7 +1,7 @@
 """Writes into Immich's own database, for a server that allows it (db_write), where a person's key is missing or may not: scores as tags and
 stars, and names of faces. It offers the few calls of ImmichAPI that this takes, so what decides about them stays in one place.
 
-The login (almanac_rw, see deploy/roles.sql) can change nothing else, above all no photo. Immich checks nothing here, so this checks whose each
+The login (almanac_rw, see deploy/roles-write.sql) can change nothing else, above all no photo. Immich checks nothing here, so this checks whose each
 row is. Two things differ from Immich's own way: open pages show the change after a reload, and no XMP file is written beside the photo until
 Immich does so for another reason. docs/research/immich-capabilities.md has the rules it follows."""
 from __future__ import annotations

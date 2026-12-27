@@ -12,11 +12,11 @@ priceless = { from = 2, feeling = 8, points = 4 }
 feeling = [[7, 2], [6, 1]]
 
 [choose]
-server = [0.4, 0.73]   # quality as this server guesses it when nobody has looked: so much, plus so much of the craft score. From 97 answers of one person
+server = [0.4, 0.73]   # quality as this server guesses it when nobody has looked: so much, plus so much of the craft score. From about a hundred answers of one person
 craft = 6.0            # the craft score of a photo that has none, such as the night sky
 album_server = 5.4     # an album takes photos from this value if only the server judged them: its guesses are never high
 alike = 0.93           # of two views this alike on one occasion, only the better one
-send = 5.0             # worth a paid look from this value on. On one trip, 1 in 25 chosen photos lay below it, and none of the best
+send = 5.0             # worth a paid look from this value on. Few chosen photos lay below it, and none of the best
 second = 0.6           # a second model is asked when the first puts a photo this near to the line of the album, or finds it nearly priceless
 occasion = 4.4         # the best photo of an occasion that would otherwise be missing, if it is worth this much
 occasion_photos = 4    # and the occasion has at least so many photos

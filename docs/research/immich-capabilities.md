@@ -3,8 +3,8 @@
 Source: the `v4.0.0` tag of `immich-app/immich` (commit `5442733`); paths are relative to it. Table and
 column definitions were also compared with `\d+` output from a running PostgreSQL instance (schema only).
 
-**None of the SQL or ML requests below has been executed.** Run them in the testbed (`deploy/testbed/`)
-before using them on a real library.
+Read from the source. What Almanac uses of it was then tried in the test environment (`deploy/testbed/`); try anything else there
+before using it on a real library.
 
 ## Database schema
 

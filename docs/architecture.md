@@ -1,17 +1,17 @@
 # Architecture
 
 ```
-Immich Postgres --read only--> build, serve (host) --> almanac schema <-- worker (container, holds the keys)
+Immich Postgres --read only--> page, runner        --> almanac schema <-- worker (container, holds the keys)
 Immich thumbnails --read only-->   |      ^                                 |            |
 local tagger (Immich's CLIP) ------+      | decisions                       v            v
-open map data ---------------------+      web page (one person)        model providers   Immich REST API (albums)
+open map data ---------------------+      web page (own login)         model providers   Immich REST API (albums)
 ```
 
 ## Two processes, split by what they may touch
 
 | Process | Reads | Never has |
 |---|---|---|
-| `build`, `serve` | Immich's database through `almanac_ro`, thumbnails, map data | provider or Immich keys |
+| page (`serve`), runner (`watch`, `build`) | Immich's database through `almanac_ro`, thumbnails, map data | provider keys. The page seals the Immich keys people add, so it knows the secret that opens them |
 | `work` | the `almanac` schema through `almanac_app`, contact sheets | Immich's tables or photo folders |
 
 The page only writes decisions. The worker acts on them, and checks each one again first.
@@ -22,8 +22,8 @@ Two exceptions to the table above, both off by default: with `db_write` the runn
 (`source/direct.py`), and with `map_url` the page's server asks an online service for the background of maps (`web/tiles.py`).
 
 **As a part of Immich's stack** (`deploy/with-immich.yml`): three lines of `include` in Immich's own `docker-compose.yml`. The programs wait for the tables they need
-instead of Docker waiting for them, so a trouble in Almanac does not hold up Immich's start. The wrong stack name or volume would mean an empty database: moving there means copying the volume once.
-Immich makes its list of place names (`geodata_places`) anew now and then, and the right to read it is lost each time. Then only "near" names are missing, until `deploy/roles.sql`'s grant for it is given again.
+instead of Docker waiting for them, so a trouble in Almanac does not hold up Immich's start. The compose files and `.env` are copies beside Immich's own, so that it starts without this folder too; every variable they ask for must have a value, also when a secret is missing. The wrong stack name or volume would mean an empty database: moving there means copying the volume once.
+Immich makes its list of place names (`geodata_places`) anew now and then, and the right to read it is lost each time. Then only "near" names are missing, until the grant for it in `deploy/roles.sql` is given again.
 
 ## Components
 
@@ -34,15 +34,17 @@ Immich makes its list of place names (`geodata_places`) anew now and then, and t
 | Who shares a pool of photos | `groups` | built, [decision 0005](decisions/0005-shared-pools.md) |
 | Library check | `health` | built |
 | Profile: hobbies, own names, household, models, consent | `profile`, `taxonomy` | built |
-| Moments and trips | `moments`, `pipeline` | built |
+| Moments, trips, big days near home | `moments`, `pipeline` | built |
+| One person in several libraries; a page about each | `people`, `person` | built |
 | Place layer from open data | `places` | built |
-| Detection: one question, several models | `detect`, `models` | built; checked live only through `eval/benchkit` so far |
+| Detection: one question, several models | `detect`, `models` | built |
 | Trip albums | `publish/albums` | built, probed on Immich 4.0.0 |
 | Who gets an album, guests, mail | `readers`, `guests`, `mail` | built, links and rights probed on Immich 4.0.0 |
 | Photos added to an album later | `late` | built |
 | Map, and who was where when | `where`, `web/tiles` | built |
 | Web page | `web` | built |
-| Stacks, ratings, archive | `publish`, `similarity`, `quality` | dry run or stub, see `pipeline/` |
+| Stacks, scores as stars and tags | `similarity`, `quality`, `publish` | built, for whoever switches it on |
+| Archiving rejects, videos, recaps | | not built, see `pipeline/` |
 
 ## Steps for a user
 
@@ -86,8 +88,8 @@ keeps its cost reservation. A spent budget or a missing key leaves the job waiti
 ## Prototype to production
 
 Python now, with the web pages in `web/` (Next.js, plain files); Rust workers later. Shared and language-neutral: SQL migrations,
-JSON schemas, the activity lists, prompts and golden fixtures under `contracts/`, and the JSON the page
-exchanges with the server. A Rust stage replaces a Python one when it reproduces the fixtures. Because stages
+JSON schemas, the activity lists and prompts under `contracts/`, and the JSON the page
+exchanges with the server. A Rust stage replaces a Python one when it gives the same results on the same examples (fixtures, still to be made). Because stages
 meet only in the database, they can move one at a time.
 
 ## Resource limits

@@ -77,8 +77,8 @@ papers, private chat) and 19 ordinary ones. If the private ones together get mor
 photo without a vector is held back too.
 
 **Why it catches too much.** It must divide every photo among those 29 descriptions. Whatever the ordinary list has no
-words for, such as a cockpit, a snowy slope, a dressed baby or a map on a phone, drifts to the private side. In the library
-tested it held back about a fifth of all photos; 21 more everyday descriptions would halve that. We have not loosened it on
+words for, such as a cockpit, a snowy slope, a dressed baby or a map on a phone, drifts to the private side. 21 more
+everyday descriptions would halve what it holds back. We have not loosened it on
 our own guess: that second score only sorts the review, likely mistakes first.
 
 **What it cannot do.** It misses some private photos. The quick look stays the real safeguard.
@@ -98,7 +98,9 @@ taken back on the page.
 **Open:** whether only the owner should be able to release a photo; adopt the longer list once a reviewed sample shows it lets nothing private through, or set how strict it is per
 description. Nudity and children bathing deserve a stricter limit than chats and receipts.
 
-## Gaps
+## Gaps, as they were before the first run
+
+Since closed: 2, 5 to 10 and 12 to 14, and 1 in part. Open: 3, 4, 11, 15 and 17. Kept because the reasons still explain the design.
 
 ### Settle before paying, because changing them later means paying again
 1. **The request does not ask for everything we will want.** No sentence saying what happened, and no choice of the best
@@ -107,7 +109,7 @@ description. Nudity and children bathing deserve a stricter limit than chats and
    changes, so providers cannot reuse them, against our own rule in [cloud tiers](pipeline/cloud-tiers.md). Fixed part first.
 3. **The privacy filter over-holds**, and what it holds is also missing from albums. Now visible, and a person can
    release photos (see above). Still open is how strict it should be.
-4. **The prompt lives in Python code.** `contracts/prompts` and `contracts/fixtures` are empty, and `contracts/schemas`
+4. **The prompt lives in Python code.** There are no fixtures, and `contracts/schemas`
    describe older shapes. The Rust port needs these, and answers should record the prompt version they came from.
 
 ### Approach

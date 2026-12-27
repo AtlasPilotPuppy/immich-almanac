@@ -7,7 +7,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { post } from "@/lib/api";
 import { count, from } from "@/lib/format";
 
-export type Asked = { people?: string[]; from?: string; to?: string; kind?: string; box?: [number, number, number, number] };
+export type Asked = { people?: string[]; from?: string; to?: string; kind?: string; box?: [number, number, number, number]; faces?: string[]; trip?: string };
 type Shot = { id: string; owner: string; day: string };
 type Got = { of: number; next: number | null; photos: Shot[] };
 

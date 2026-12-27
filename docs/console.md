@@ -10,12 +10,15 @@ server: it starts work, shows what it costs and how far it is. Of other people i
 - Everybody signs in the way they sign in to Immich (`almanac/web/access.py`): the page asks Immich which ways it offers, and shows the same. A password
   goes to Immich, which checks it, and is not kept. The button of a provider (OAuth) leads there and back through Immich, so Almanac needs no client of its
   own; the provider only has to know one more address to send people back to: `<address of this page>/signin/back`, added to Immich's client.
+  Which account that opens is up to Immich, by the link between the two or by the same email. For a start page, `/signin?go=1` presses that button at
+  once, and whoever is signed in already goes straight on.
 - The session opened in Immich is closed again at once. Our own lasts 30 days without use; the database keeps only a hash of it.
 - Access is looked up at each request, so taking it away, or deleting the account in Immich, ends it at once.
 - Each person looks with their own eyes: photos they cannot open in Immich do not show here either.
 - Five wrong passwords for one login from one place mean five minutes of waiting there. Fifty from everywhere together do the same for that
   login. Whoever signed in from a place before is spared that there. Behind a proxy give
-  its address with `--behind-proxy`, or everybody counts as one place. What changes anything must come from the page itself (`Origin`).
+  its address with `--behind-proxy` (`ALMANAC_PROXY` in `deploy/.env`; for a proxy on the same machine that is the gateway of the Docker network), or
+  everybody counts as one place. What changes anything must come from the page itself (`Origin`).
 
 ## A run
 
@@ -72,6 +75,7 @@ The new pages are in `web/`: Next.js, exported as plain files, with shadcn/ui, R
 | Tags | what the models saw, and what a person says instead |
 | Queue | what waits, for whom or for what, what failed and why, and "Try again" |
 | Faces | who was on trips with somebody, to search and sort: guests, their address and whether they get albums; people with an account; faces still to name; which faces are one person, with a list of faces that may be somebody known, joined with one click and undone with another; a name somebody has already joins the two, or keeps them apart if it is somebody else |
+| A person (from any face) | your photos of somebody, and what goes with them: who else is in them and on which trips, as a graph in which one picks a companion, a trip or both and the photos follow; the best ones, what was written about occasions with them, places, years, their address. Only from photos you can open, worked out when you look |
 | Map | every photo somebody can open and whose place is known, by person and year |
 | Who, when, where | the trips on a map, with "all together" or "any of them", and views that each person chooses for themselves: life lines, replay, companions, people and places, weeks together, what stands out, timeline |
 | Settings | where to begin, money, defaults for everybody |
@@ -84,6 +88,8 @@ The new pages are in `web/`: Next.js, exported as plain files, with shadcn/ui, R
 - **A trip shows its photos one by one**, not a drawing of them, so that one held back later takes only itself away.
 - **Texts are put aside** when the contact sheets they were written from are drawn again with other photos. The next run writes them again, and its
   price says so.
+- **Who is in it**: each trip shows the faces recognised in it. A face leads to the page about that person; one without a name is asked about there, with photos
+  of it, and gets a name and, if wanted, a mail address in one step.
 - **Costs**: spending by day and step, by model, how the photos scored, and what a whole library would cost.
 - **Rate photos**: a slider for the quality, one for what it expresses, and one for each detail. A small mark shows what the server said, so that one
   corrects only where one disagrees. Keys 0 to 9, T for ten, N for next.

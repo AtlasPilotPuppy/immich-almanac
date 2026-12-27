@@ -38,4 +38,4 @@ python -m benchkit.report
 | `family_suggest` | everything at once, to fill in the review page. Answers a person only corrected are marked `assisted` and favour the three models that made the guess, so compare models on the others |
 | `family_importance*`, `family_rank_sets` | highlights, at several image sizes |
 
-Results are cached per item, so a rerun costs nothing. Keys: `deploy/bench/compose.yml`.
+Results are cached per item, so a rerun costs nothing. Keys: `deploy/bench/compose.yml`, or the environment.

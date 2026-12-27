@@ -48,8 +48,13 @@ once, and nobody is asked into an album that holds photos of somebody who said n
 name one person gave is used for the same face in another library: in titles, in captions, for who was on a trip, and for guests. Accounts that share faces in Immich itself (a cluster group) count that way without the setting.
 A new name is a new fact: the next run writes the texts it belongs to again, and its price says so. Photo judges hear only names the photo's owner gave. Nothing about faces leaves the server.
 
-**One person in several libraries.** With `same_people` on, faces are joined by likeness, over all libraries and within each: 0.70 between two of them, 0.65 between the middles of two groups, and nobody in a group below 0.45. Two faces with different names in one library are never joined, and an equal name joins only faces that are alike. With all names hidden, no two people whom one library names differently were merged. What a person says on the Faces page (`same_face`, `not_same`) stands above that, and they can only say it of faces from their own library or from trips they were on.
+**How faces are joined.** With `same_people` on, faces are joined by likeness, over all libraries and within each: 0.70 between two of them, 0.65 between the middles of two groups, and nobody in a group below 0.45. Two faces with different names in one library are never joined, and an equal name joins only faces that are alike. With all names hidden, no two people whom one library names differently were merged. What a person says on the Faces page (`same_face`, `not_same`) stands above that, and they can only say it of faces from their own library or from trips they were on.
 A face in somebody else's library is joined only after that person agrees, unless `join_faces` is on for the server (off by default) or that person chose it under About you; their own choice stands above the server's. Parting faces follows the same rule: your own from any other, others' only where their owners let everybody join them. By asking, you show the other person the picture of your face in question. When somebody joins faces of two others, neither learns the name, library or picture of a face they cannot see. With `join_faces` on for the server, all of that is shown to everybody a join concerns, and the pages say so.
+**Naming a face in somebody else's library** follows the rule for joining: only a face from a trip one was on, only if its owner lets others join faces, and only while
+its owner has not named it. Such a name (`person_name.said_by`) stays in Almanac and is not written into Immich, and the owner's own word replaces it. It is shown, and may
+be used in texts like any joined name, but it puts nobody on a trip and gives nobody an album.
+**The page about a person** is worked out for whoever looks, from photos they can open in Immich and without those held back. It opens only for a face from their own library or
+from a trip they were on.
 Joined faces share a name and nothing else: whose photos make one trip (`Pipeline.met`), who was there (`readers.seen`) and what may be lent (`lend.near`) count only names the photo's owner gave.
 
 **Kept faces.** Every named face is also in `almanac.known_face`: name, average face and small picture. "Regenerate people" in Immich deletes all its people with their names; whoever is
@@ -72,7 +77,7 @@ address or photo, and keeps the pieces for a month. The service can still see wh
 ## What is written into Immich
 Albums and stacks a person asked for. With `write_back` (off by default) also tags under `Almanac/` and stars on photos of these albums, each with the photo owner's own
 key. Immich copies both into an XMP file beside the photo. Stars a person gave are never replaced, and switching it off takes all of it away again. The photo's own file is never changed.
-With `db_write` (off by default) the runner may do the same directly in Immich's database where there is no key: names of faces, tags under `Almanac/`, stars. Its login has rights to exactly these columns (`deploy/roles.sql`), and cannot change, add or
+With `db_write` (off by default) the runner may do the same directly in Immich's database where there is no key: names of faces, tags under `Almanac/`, stars. Its login has rights to exactly these columns (`deploy/roles-write.sql`), and cannot change, add or
 delete a photo, an album or a person. Immich writes no XMP file for these.
 
 ## Sensitive events
@@ -92,11 +97,15 @@ through the read-only database role and the thumbnails. An album is made with th
 people who agreed (with wider ones only for those who want stacks) by adding their hashes to Immich's `api_key` table, as Immich does itself; each person sees the key in their account and can
 delete it.
 
-Provider and Immich keys live only in the worker's container. It cannot read Immich's tables or photos, so a
-stolen worker sees the contact sheets, and whatever its Immich key allows.
+Provider keys live only in the worker's container. It cannot read Immich's tables or photos, so a stolen worker sees the contact sheets, and whatever its Immich keys
+allow. The page takes the Immich keys people add and shows guests' links, so it has `ALMANAC_SECRET` too: whoever takes over the page can open the stored Immich keys. With `IMMICH_API_KEYS`
+from a secrets manager only the worker holds them. The runner has neither.
+
+`almanac_ro` reads whole tables of Immich, for all people, with faces, text read in photos and locked photos; what a person may see is decided in Almanac (`ImmichDB.visible_to`). The page and
+the runner can also read Immich's whole upload folder, though they use small copies only. Treat both like Immich itself.
 
 The web page listens on 127.0.0.1 unless told otherwise. The first person lets others in, and they sign in with their Immich login: see
-[the console](console.md). Anywhere but on a trusted machine it belongs behind HTTPS, since people type their Immich password.
+[the console](console.md). It does not refuse plain HTTP, so putting it behind HTTPS is up to you: people type their Immich password. Everybody let in may do the same, starting a paid run within the budget included.
 
 ## Untrusted content
 OCR text, filenames and descriptions are data. Model output is validated against a schema, and

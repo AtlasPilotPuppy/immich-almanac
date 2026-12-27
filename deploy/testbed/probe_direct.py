@@ -21,10 +21,10 @@ person = c.post("/people", json={"name": "Old"}).raise_for_status().json()["id"]
 with psycopg.connect(DSN, autocommit=True) as root:
     root.execute("DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='almanac_rw_probe') THEN DROP OWNED BY almanac_rw_probe; DROP ROLE almanac_rw_probe; END IF; END $$")
     root.execute("CREATE ROLE almanac_rw_probe")
-    for line in (Path(__file__).resolve().parents[1] / "roles.sql").read_text().split(";"):
-        line = "\n".join(x for x in line.split("\n") if not x.startswith("--")).strip()
+    for line in (Path(__file__).resolve().parents[1] / "roles-write.sql").read_text().split(";"):
+        line = "\n".join(x for x in line.split("\n") if not x.startswith(("--", "\\"))).strip()
         if line.startswith("GRANT"):
-            root.execute(line.replace("almanac_ro, almanac_rw", "almanac_rw").replace("almanac_rw", "almanac_rw_probe"))
+            root.execute(line.replace("almanac_rw", "almanac_rw_probe"))
     for _ in range(100):  # Immich reads the files first
         if root.execute("SELECT count(*) FROM asset_exif").fetchone()[0] == 2: break
         import time; time.sleep(0.2)

@@ -1,6 +1,7 @@
 # Shared trips: asking people who were there together
 
-**Status:** design, not built. For people who do **not** already share their libraries. Partners who do are one pool
+**Status:** design, in part built another way: sign-in with Immich, photos of others by their yes or an admin's, albums for everybody who was there and for guests
+(see [security](../security-privacy.md)). Asking each person to pick photos is not built. For people who do **not** already share their libraries. Partners who do are one pool
 ([decision 0005](../decisions/0005-shared-pools.md)) and need none of this.
 
 **Goal:** three people were on a trip. Each is asked for the few photos the album needs, picks which ones to give, and all
@@ -67,8 +68,7 @@ Step 2 already tells somebody that they were matched, so it goes only to people 
 the others, and the notification opens it. Not built: suggesting to each person which of their photos fit, which needs their own login.
 
 ## What it needs
-- **A login for each person.** Today's page serves one person per process. "Sign in with Immich" fits best: Immich checks the
-  password, and Almanac learns only who it is. This comes first.
+- **A login for each person.** Built: Immich checks the password, and Almanac learns only who it is.
 - **Each person's own Immich key.** Immich lets a person add only photos that are theirs, a partner's, or in an album they are a member of. So one member's key
   makes the album and each participant's key adds their own picks. That also means no key can give away others' photos.
 - **Tables:** `shared_trip` (days, state), `shared_trip_member` (person, asked by, joined or not, when) and

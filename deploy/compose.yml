@@ -1,5 +1,5 @@
-# Almanac: its own database, and three programs. Start it with your secrets manager, or with an .env file only you can read.
-#   page     what people open. Reads Immich's tables, never writes them
+# Almanac: its own database, and three programs. How to: docs/install.md. Secrets from a secrets manager, or from an .env file only you can read.
+#   page     what people open. Reads Immich's tables, never writes them. Puts the Immich keys people add into the database, sealed
 #   runner   sorts, plans and looks for changes. Reads Immich's tables; writes only with IMMICH_WRITE_PASSWORD and the setting on the page
 #   worker   holds the keys of the providers and of Immich. Never sees Immich's tables
 #   backup   a dump every night, restored once to see that it can be
@@ -24,7 +24,6 @@ x-immich: &immich
   IMMICH_DSN: "host=${IMMICH_DB_HOST:-database} user=almanac_ro dbname=${IMMICH_DB_NAME:-immich} password=${IMMICH_READ_PASSWORD:?set by the secrets manager}"
   ALMANAC_IMMICH_URL: ${ALMANAC_IMMICH_URL:-http://immich-server:2283}
   ALMANAC_ML_URL: ${ALMANAC_ML_URL:-http://immich-machine-learning:3003}
-  ALMANAC_SECRET: ${ALMANAC_SECRET:?opens the keys and links kept in the database}
 x-photos: &photos
   - ../prototype:/almanac/prototype:ro
   - ../contracts:/almanac/contracts:ro
@@ -59,8 +58,10 @@ services:
   almanac-page:
     <<: *program
     container_name: almanac-page
-    command: [serve, --user, "${ALMANAC_FIRST:?the Immich name of the person who lets others in}", --host, 0.0.0.0]
-    environment: *immich
+    command: [serve, --user, "${ALMANAC_FIRST:?the Immich name of the person who lets others in}", --host, 0.0.0.0, --behind-proxy, "${ALMANAC_PROXY:-127.0.0.1}"]
+    environment:
+      <<: *immich
+      ALMANAC_SECRET: ${ALMANAC_SECRET:?opens the keys and links kept in the database}  # people add their Immich keys on the page
     volumes: *photos
     ports: ["${ALMANAC_PAGE:-127.0.0.1:8766}:8766"]
     mem_limit: 3g

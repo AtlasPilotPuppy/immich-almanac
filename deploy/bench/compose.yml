@@ -1,9 +1,9 @@
-# The one container that holds provider and Immich keys. It runs the worker, and the model bake-off:
+# For comparing models only (eval/): not needed to run Almanac. A container with provider keys, from local/worker.env:
 #   docker exec almanac-bench python -m benchkit.run ...
 # Start it with your secrets manager. It sees code (read only), contact sheets (read only) and the almanac schema;
 # never Immich's photos or tables. Anyone who can use docker on this host can read these keys, so use dedicated
 # ones with a low monthly limit.
-name: almanac
+name: almanac-bench
 services:
   bench:
     build: .

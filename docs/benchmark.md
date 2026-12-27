@@ -1,6 +1,6 @@
 # Benchmark
 
-What the first full run did, as the mark for later ones: everything since 2022, for all people of one server, on 26 December 2026.
+What the first full run did, as the mark for later ones: some years of photos, for all people of one server, in December 2026.
 Any run gives the same numbers, free of charge:
 
 ```
@@ -37,13 +37,12 @@ The run cost 31% less than the price shown before it. Of the money 54% went to w
 | ... place known, nearest place told, no place | 2.10, 2.08, 2.00 |
 | Tries per text | 1.04 |
 
-Albums: the middle one has 20 photos, 17% have fewer than 8, and long trips run to several hundred. That is too many to look through.
+Albums of long trips ran to several hundred photos. That is too many to look through, and has a limit since.
 
 **Mind:** the judge is a model too, and catches 4 of 5 invented events and 3 of 5 wrong people (`judge.py`), so its zeros are not proof. How often the labels
-and scores of this run agree with a person is not measured: of the sheets a person labelled only 11 were in it (7 with an activity in common), and
-none of the photos a person scored.
+and scores of this run agree with a person is not measured: hardly any
+of the sheets and photos a person had judged were in it.
 
 ## Time
 
-About three hours from the yes to the end, of which 41 minutes had answers coming in. The rest was preparing, waiting for a person
-at the contact sheets, and two stops by errors that are mended since. Nothing failed for good.
+Most of the time went to preparing and to waiting for a person at the contact sheets, not to the models. Nothing failed for good.

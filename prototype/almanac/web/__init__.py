@@ -23,7 +23,7 @@ from uuid import UUID
 
 import psycopg
 
-from almanac import captions, choose, compose, costs, graph, guests, instance, late, lend, linked, people, profile, readers, tags, taxonomy, vault, where, work, worth
+from almanac import captions, choose, compose, costs, graph, guests, instance, late, lend, linked, people, person, profile, readers, tags, taxonomy, vault, where, work, worth
 from almanac.jobs import Queue
 from almanac.ledger import Ledger
 from almanac.pipeline import Pipeline
@@ -51,6 +51,8 @@ class Site:
         self._listed: dict[UUID, float] = {}  # photos the tags page has just shown, and when
         self._library: where.Library | None = None
         self._company: tuple[float, dict[UUID, UUID]] = (float("-inf"), {})  # faces from trips of theirs, and when that was looked up
+        self._near: tuple[float, person.Near | None] = (float("-inf"), None)
+        self.address = lambda: ""  # under which Immich is reached from outside
         self._covers: dict[str, tuple[float, set[UUID]]] = {}  # the same for the pictures of a trip
         self.health_file = pipe.settings.data_dir / f"health-{user}.json"
 
@@ -115,6 +117,34 @@ class Site:
         if self._library is None or time.monotonic() - self._library.at > where.KEPT:
             self._library = where.Library(self.pipe, self.user)
         return self._library
+
+    def _around(self) -> tuple[person.Near, guests.Crowd]:
+        """Whom this person can see, and who they are. The faces are looked up every five minutes, their names each time."""
+        if time.monotonic() - self._near[0] > 300:
+            self._near = (time.monotonic(), person.Near(self.pipe, self.user))
+        return self._near[1], guests.Crowd(self.pipe, self.user, self._near[1].faces)
+
+    def _among(self, body: dict) -> set[UUID] | None:
+        """The photos with all these faces, and of this trip, if somebody asks for that."""
+        if not body.get("faces") and not body.get("trip"):
+            return None
+        return person.photos(self.pipe, self._where(), *self._around(), [UUID(str(k)) for k in list(body.get("faces") or ())[:12]], str(body["trip"]) if body.get("trip") else None)
+
+    def _person(self, key: UUID) -> dict:
+        got = person.page(self.pipe, self._where(), *self._around(), key)
+        rows, own = self._written(), got.pop("own")
+        with_ = person.photos(self.pipe, self._where(), *self._around(), [key])
+        there = {r[0]: [a for a in r[5] if a in with_] for r in rows if r[3] != "album"}
+        said = [c for c in self.captions()["captions"] if there.get(c["id"])]
+        said.sort(key=lambda c: (-c["weight"], c["kind"] != "photo"))
+        out, days = [], set()
+        for c in said:  # of one occasion once
+            if len(out) < 12 and (c["trip"], c["at"]) not in days:
+                days.add((c["trip"], c["at"]))
+                t = next((t for t in c["texts"] if t["better"]), c["texts"][0])
+                out.append({"id": c["id"], "trip": c["trip"], "at": c["at"], "title": t["title"], "text": t["text"], "photo": str(there[c["id"]][0])})
+        base = self.address() if own else ""
+        return {**got, "written": sorted(out, key=lambda c: c["at"] or "", reverse=True), "immich": f"{base}/people/{own}" if base else None, "map": bool(self.pipe.settings.map_url)}
 
     def journeys(self) -> dict:
         return {**where.journeys(self.pipe, self.user, self.trips(), self.pipe.db.user_names()), "map": bool(self.pipe.settings.map_url), "views": where.chosen(profile.load(self.pipe.conn, self.user).views)}
@@ -447,11 +477,13 @@ class Site:
             if any(body.get(k) for k in ("face", "faces", "maybe", "pairs")):
                 self._company = (float("-inf"), {})
                 return guests.link(self.pipe, self.user, body)
-            return guests.company(self.pipe, self.user)
+            return guests.company(self.pipe, self.user, trip=str(body["trip"]) if body.get("trip") else None)
+        if path == "person":
+            return self._person(UUID(str(body["id"])))
         if path == "spots":
-            return {**where.spots(self._where(), body), "names": {str(u): n for u, n in self.pipe.db.user_names().items()}, "map": bool(self.pipe.settings.map_url)}
+            return {**where.spots(self._where(), body, self._among(body)), "names": {str(u): n for u, n in self.pipe.db.user_names().items()}, "map": bool(self.pipe.settings.map_url)}
         if path == "photos":
-            return where.photos(self.pipe, self.user, self._where(), body)
+            return where.photos(self.pipe, self.user, self._where(), body, self._among(body))
         if path == "testmail":
             guests.test(self.pipe, self.user)
             return {"ok": True}
@@ -637,6 +669,7 @@ class People:
         with self.lock:
             if user not in self._made:
                 site = Site(self.pipe, user, self.build and [*self.build, "--user", str(user)], self.lock)
+                site.address = self.access.address
                 if site.health() is None:
                     site.health(again=True)
                 self._made[user] = site
@@ -648,7 +681,7 @@ class People:
 
 
 SHOWN = ("journeys", "state", "progress", "trips", "sets", "captions", "quality", "stacks")
-SAID = ("views", "company", "readers", "guests", "contact", "testmail", "spots", "photos", "profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "why", "lend", "faces", "words", "albums", "adding", "day", "score",
+SAID = ("views", "company", "person", "readers", "guests", "contact", "testmail", "spots", "photos", "profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "why", "lend", "faces", "words", "albums", "adding", "day", "score",
         "everyone", "costs", "keys", "size", "immich")
 COOKIE, MARK = "almanac", "almanac_away"
 WEB = Path(os.environ.get("ALMANAC_WEB") or Path(__file__).parents[3] / "web" / "out")  # the built pages: cd web && npm ci && npm run build
@@ -757,7 +790,8 @@ def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str
                         return self.onward("/signin?why=" + quote(str(e)))
                     return self.onward("/", self.session(fresh), f"{MARK}=; Path=/signin; Max-Age=0")
                 if path == "api/ways":
-                    return self.reply(200, "application/json", json.dumps(access.ways()).encode())
+                    # a link from another site comes without the strict cookie, so the sign-in page asks from here whether one is signed in already
+                    return self.reply(200, "application/json", json.dumps({**access.ways(), "signed_in": access.who(self.cookie()) is not None}).encode())
                 user = access.who(self.cookie())
             except NoAccess as e:
                 return self.reply(403, data=str(e).encode())

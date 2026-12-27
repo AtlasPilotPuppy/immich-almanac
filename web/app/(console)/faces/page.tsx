@@ -1,54 +1,20 @@
 "use client";
 import { useState } from "react";
-import Link from "next/link";
 import useSWR from "swr";
 import { Check, CircleAlert, Loader2, Search, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Loading, Nothing, Photo } from "@/components/bits";
-import { One } from "@/components/faces";
-import { Add, FaceButton, type Contact } from "@/components/readers";
+import { Person, round, Unknown, useCompany, wait, type Asked, type Company, type Piece, type Row } from "@/components/company";
+import { FaceButton } from "@/components/readers";
 import { post, tell } from "@/lib/api";
 import { count, list, num } from "@/lib/format";
 import { useMe } from "@/lib/site";
-
-type Piece = { owner: string; person: string; of: string; name: string; photos?: number; sure?: boolean };
-type Row = { person: string; owner: string; name: string; photos: number; also: Piece[]; trips: { id: string; title: string; day: string }[]; contact?: string | null; albums?: number; user?: string };
-type Company = { people: Row[]; accounts: Row[]; unnamed: Row[]; contacts: Contact[]; same: boolean; asks: Asked[]; open: boolean; asked: string[]; names: { kept: number; gone: number; back: number } };
-type Asked = { mine: boolean; by: string; for: string[]; faces: (Piece & { hidden: boolean })[] };
-const SEND = [["yes", "Always chosen"], ["ask", "Ask me"], ["no", "Never"]] as const;
-
-const round = "size-14 shrink-0 rounded-full object-cover";
-
-/** Which faces are this person: those joined already, those that look alike, and any other to pick by hand. */
-function Same({ x, all, put }: { x: Row; all: Row[]; put: (c: Company) => void }) {
-  const face = [x.owner, x.person], key = ["alike", ...face, x.also.length];
-  const { data, mutate } = useSWR<{ alike: Piece[] }, Error>(key, () => post<{ alike: Piece[] }>("company", { face }), { revalidateOnFocus: false });
-  const [busy, setBusy] = useState(false), [find, setFind] = useState("");
-  const say = async (body: object, text: string) => { setBusy(true); const r = await tell<Company>("company", { face, ...body }); setBusy(false); if (r) { put(r); void mutate(); setFind(""); toast.success(wait(r) ?? text); } };
-  const typed = find.trim().toLowerCase(), hits = typed ? all.filter((r) => r.person !== x.person && r.name.toLowerCase().includes(typed)).slice(0, 8) : [];
-  const line = (p: Piece, buttons: React.ReactNode, below: string) => <li key={`${p.owner}${p.person}`} className="flex items-center gap-3"><Photo src={`/api/seen/${p.person}.jpg`} alt="" className={round} /><span className="grid flex-1"><span className="font-medium">{p.name || "No name"}</span><span className="text-muted-foreground">{below}</span></span>{buttons}</li>;
-  return (
-    <div className="grid gap-4 border-t pt-4">
-      {x.also.length > 0 && <div className="grid gap-2"><p className="font-medium">Held for one person</p><ul className="grid max-h-64 gap-2 overflow-y-auto">{x.also.map((p) => line(p,
-        p.person !== x.person && <Button size="sm" variant="ghost" disabled={busy} onClick={() => say({ not: x.also.filter((o) => o.person !== p.person).map((o) => [o.owner, o.person]), face: [p.owner, p.person] }, "Kept apart from now on.")}><X />Somebody else</Button>,
-        `${p.of ? `In ${p.of}’s library` : "In another library"}${p.photos ? `, ${count(p.photos, "photo")}` : ""}`))}</ul></div>}
-      {!!data?.alike.length && <div className="grid gap-2"><p className="font-medium">Is this the same person?</p><ul className="grid gap-2">{data.alike.map((p) => line(p,
-        <span className="flex gap-1"><Button size="sm" variant="outline" disabled={busy} onClick={() => say({ with: [p.owner, p.person] }, "Linked. Both are one person now.")}><Check />Yes</Button><Button size="sm" variant="ghost" disabled={busy} onClick={() => say({ not: [[p.owner, p.person]] }, "Kept apart from now on.")}>No</Button></span>,
-        `${p.of ? `In ${p.of}’s library, ` : ""}${p.sure ? "looks very alike" : "looks somewhat alike"}`))}</ul></div>}
-      <div className="grid gap-2"><label htmlFor="same" className="font-medium">Link to somebody else</label><Input id="same" value={find} onChange={(e) => setFind(e.target.value)} placeholder="Type the name they have elsewhere" className="sm:max-w-xs" />
-        {hits.length > 0 && <ul className="grid max-h-64 gap-2 overflow-y-auto">{hits.map((r) => line({ owner: r.owner, person: r.person, of: "", name: r.name }, <Button size="sm" variant="outline" disabled={busy} onClick={() => say({ with: [r.owner, r.person] }, "Linked. Both are one person now.")}><Check />Same person</Button>, count(r.trips.length, "trip")))}</ul>}
-        {typed && !hits.length && <p className="text-muted-foreground">Nobody on your trips has a name like that.</p>}</div>
-    </div>);
-}
-
-/** What to say when a join waits for somebody. */
-const wait = (r: unknown) => { const who = (r as Company).asked; return who?.length ? `${list(who)} ${who.length === 1 ? "is" : "are"} asked first. The faces are joined after a yes.` : null; };
 
 /** Joins that wait: for this person's answer, and what they asked others. */
 function Asks({ d, put }: { d: Company; put: (c: Company) => void }) {
@@ -90,34 +56,8 @@ function Review({ d, put }: { d: Company; put: (c: Company) => void }) {
         {data.maybe.length > 4 && <Button size="sm" variant="ghost" className="justify-self-start" onClick={() => setAll(!all)}>{all ? "Fewer" : `${count(data.maybe.length - 4, "more person", "more people")}`}</Button>}</CardContent></Card>);
 }
 
-/** One person: where they were, their address, and whether they are offered albums. */
-function Person({ x, contacts, done, close, all, put }: { x: Row; contacts: Contact[]; done: () => void; close: () => void; all: Row[]; put: (c: Company) => void }) {
-  const c = contacts.find((k) => k.id === x.contact), [change, setChange] = useState(false), [busy, setBusy] = useState(false);
-  const say = async (body: object, text: string) => { setBusy(true); const r = await tell("contact", body); setBusy(false); if (r) { done(); toast.success(text); } };
-  return (
-    <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-xl">
-      <DialogHeader><div className="flex items-center gap-4"><Photo src={`/api/seen/${x.person}.jpg`} alt="" className="size-20 rounded-full object-cover" /><div className="grid gap-1"><DialogTitle>{x.name}</DialogTitle><DialogDescription>{count(x.photos, "photo")} on {count(x.trips.length, "trip")} with you</DialogDescription></div></div></DialogHeader>
-      <div className="grid gap-5 text-sm">
-        {c && !change ? <div className="grid gap-3">
-          <p className="flex flex-wrap items-center gap-2"><span className="flex-1">{c.email}</span><Button size="sm" variant="outline" onClick={() => setChange(true)}>Change</Button><Button size="sm" variant="ghost" disabled={busy} onClick={() => say({ forget: c.id }, "The address is deleted, and links made for it end.")}>Delete</Button></p>
-          <div className="grid gap-1.5"><p className="font-medium">Send them albums of trips they were on?</p><ToggleGroup type="single" variant="outline" size="sm" value={c.send} onValueChange={(send) => send && void say({ id: c.id, send }, "Saved.")} aria-label={`Send albums to ${x.name}`} className="justify-start">{SEND.map(([k, n]) => <ToggleGroupItem key={k} value={k} className="px-3">{n}</ToggleGroupItem>)}</ToggleGroup>
-            <p className="text-muted-foreground">{{ yes: "On each trip they were on, they are chosen already. You still see the mail and press Send.", ask: "They are shown on each trip they were on, and you choose.", no: "They are not suggested on any trip." }[c.send]}</p></div>
-        </div> : <Change x={x} c={c} contacts={contacts} done={() => { setChange(false); done(); }} cancel={() => (c ? setChange(false) : close())} />}
-        <Same x={x} all={all} put={put} />
-        <div className="grid gap-1.5 border-t pt-4"><p className="font-medium">Trips</p><ul className="grid gap-1">{x.trips.map((t) => <li key={t.id} className="flex gap-3"><span className="w-24 shrink-0 text-muted-foreground tabular-nums">{new Date(`${t.day}T12:00`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}</span><Link href={`/trips?id=${t.id}`} className="underline-offset-4 hover:underline">{t.title || "A trip without a title yet"}</Link></li>)}</ul></div>
-      </div>
-    </DialogContent>);
-}
-
-function Change({ x, c, contacts, done, cancel }: { x: Row; c?: Contact; contacts: Contact[]; done: () => void; cancel: () => void }) {
-  const [email, setEmail] = useState(c?.email ?? ""), [busy, setBusy] = useState(false);
-  if (!c) return <Add contacts={contacts} start={x} add={() => undefined} done={done} />;
-  return <form className="flex flex-wrap gap-2" onSubmit={async (e) => { e.preventDefault(); setBusy(true); const r = await tell("contact", { id: c.id, name: c.name, email, owner: x.owner, person: x.person }); setBusy(false); if (r) done(); }}>
-    <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} aria-label="Mail address" className="sm:max-w-xs" /><Button size="sm" disabled={busy || !email.includes("@")}>{busy && <Loader2 className="animate-spin" />}Save</Button><Button type="button" size="sm" variant="ghost" onClick={cancel}>Cancel</Button></form>;
-}
-
 export default function FacesPage() {
-  const { data: d, mutate } = useSWR<Company, Error>("company", () => post<Company>("company"), { revalidateOnFocus: false }), { data: me } = useMe();
+  const { data: d, mutate } = useCompany(), { data: me } = useMe();
   const [open, setOpen] = useState<string | null>(null), [naming, setNaming] = useState<Row | null>(null), [busy, setBusy] = useState(false), [find, setFind] = useState(""), [sort, setSort] = useState("trips");
   if (!d || !me) return <Loading tall />;
   const typed = find.trim().toLowerCase(), list = d.people.filter((r) => `${r.name} ${r.also.map((a) => a.name).join(" ")}`.toLowerCase().includes(typed) && (sort !== "none" || !r.contact) && (sort !== "joined" || r.also.length > 1));
@@ -141,10 +81,10 @@ export default function FacesPage() {
           {loose.length > 0 && <p className="mt-4 text-sm text-muted-foreground">Addresses without a face: {loose.map((c) => c.name).join(", ")}.</p>}</CardContent></Card>
       <Card><CardHeader><CardTitle>People with an account</CardTitle><CardDescription className="max-w-prose">{me.everyone.gets === "there" ? "They get the album of each trip they were on by themselves, in their Immich." : "Whether they get albums by themselves is a choice under Settings."}</CardDescription></CardHeader>
         <CardContent className="flex flex-wrap gap-2">{accounts.map((r) => <button type="button" onClick={() => setOpen(r.person)} key={r.person} className="hover:bg-muted rounded-lg grid w-24 content-start justify-items-center gap-1 p-1 text-center text-xs"><Photo src={`/api/seen/${r.person}.jpg`} alt="" className="size-20 rounded-full object-cover" /><span className="font-medium">{r.user === me.user ? "You" : r.name}</span><span className="text-muted-foreground">{count(r.trips.length, "trip")}{r.also.length > 1 && `, ${count(r.also.length, "face")}`}</span></button>)}</CardContent></Card>
-      {d.unnamed.length > 0 && <Card><CardHeader><CardTitle>Who are they?</CardTitle><CardDescription className="max-w-prose">On your trips, and without a name in your library. Named, they can get albums too.</CardDescription></CardHeader>
-        <CardContent className="flex max-h-[34rem] flex-wrap gap-2 overflow-y-auto overscroll-contain">{d.unnamed.map((r) => <FaceButton key={r.person} person={r.person} name="Who is this?" below={count(r.trips.length, "trip")} onClick={() => setNaming(r)} />)}</CardContent></Card>}
+      {d.unnamed.length > 0 && <Card><CardHeader><CardTitle>Who are they?</CardTitle><CardDescription className="max-w-prose">On your trips, and without a name yet. Give them one, and an address if they should get albums.</CardDescription></CardHeader>
+        <CardContent className="flex max-h-[34rem] flex-wrap gap-2 overflow-y-auto overscroll-contain">{d.unnamed.map((r) => <FaceButton key={r.person} person={r.person} name="Who is this?" below={`${count(r.trips.length, "trip")}${r.of ? `, by ${r.of.split(" ")[0]}` : ""}`} onClick={() => setNaming(r)} />)}</CardContent></Card>}
       <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"><Badge variant="secondary">{num(d.names.kept)}</Badge>named faces are also kept in Almanac’s own database, with their picture, so that no name is lost when Immich makes its people anew.</p>
       <Dialog open={!!x} onOpenChange={(o) => !o && setOpen(null)}>{x && <Person key={x.person} x={x} contacts={d.contacts} done={again} close={() => setOpen(null)} all={everybody} put={put} />}</Dialog>
-      <Dialog open={!!naming} onOpenChange={(o) => !o && setNaming(null)}>{naming && <One key={naming.person} x={{ person: naming.person, name: "", called: "", account: null, photos: naming.photos, first: null, state: null, others: [] }} names={me.names} put={again} close={() => setNaming(null)} known={everybody} joined={(c, p) => { put(c as Company); setNaming(null); setOpen(p); }} extra={<Same x={naming} all={everybody} put={(c) => { put(c); setNaming(null); }} />} />}</Dialog>
+      <Dialog open={!!naming} onOpenChange={(o) => !o && setNaming(null)}>{naming && <Unknown key={naming.person} x={naming} all={everybody} contacts={d.contacts} put={(c, p) => { put(c); setNaming(null); setOpen(p); }} close={() => setNaming(null)} />}</Dialog>
     </div>);
 }

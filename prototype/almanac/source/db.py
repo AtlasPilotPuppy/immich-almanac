@@ -218,6 +218,11 @@ class ImmichDB:
         return self.conn.execute("""SELECT DISTINCT f."assetId", f."ownerId", f."personGroupId" FROM public.asset_face f JOIN public.person p ON p."personGroupId" = f."personGroupId" AND p."ownerId" = f."ownerId"
             WHERE f."assetId" = ANY(%s::uuid[]) AND f."deletedAt" IS NULL AND f."isVisible" AND NOT p."isHidden" """, (photos,)).fetchall()
 
+    def photos_with(self, faces: list[tuple[UUID, UUID]]) -> list[tuple[UUID, UUID, UUID]]:
+        """(photo, owner, person) of every photo these (owner, person) are recognised in."""
+        return self.conn.execute("""SELECT DISTINCT f."assetId", f."ownerId", f."personGroupId" FROM unnest(%s::uuid[], %s::uuid[]) AS x(o, p) JOIN public.asset_face f ON f."personGroupId" = x.p AND f."ownerId" = x.o
+            WHERE f."deletedAt" IS NULL AND f."isVisible" """, ([o for o, _ in faces], [p for _, p in faces])).fetchall()
+
     def largest_faces(self, owner: UUID, person: UUID) -> list[tuple]:
         """(photo, left, top, right, bottom) from 0 to 1, of the largest faces of somebody."""
         return self.conn.execute("""SELECT f."assetId", f."boundingBoxX1"::float8 / f."imageWidth", f."boundingBoxY1"::float8 / f."imageHeight", f."boundingBoxX2"::float8 / f."imageWidth", f."boundingBoxY2"::float8 / f."imageHeight"

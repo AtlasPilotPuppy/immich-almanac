@@ -13,7 +13,7 @@ mixed up: the price of a million photos **sent**, and of a million images **in t
 | scored: the best frame of each view, if the server thinks it worth a look | 12 |
 | contact sheets for labels and captions: one for an occasion of four pictures or more | 1 |
 
-Measured on two libraries with 54,000 images. Another library will differ, above all in how much of it is trips.
+Rounded, from two libraries. Another library will differ, above all in how much of it is trips.
 
 ## What each step sends
 
@@ -31,11 +31,11 @@ $1.04 per 1,000 photos.
 
 ## What keeps it low
 
-- **Stacks first.** Of frames that show the same, only the best is sent. Photos alike at 0.93 on one occasion count as the same: of 696 photos scored
-  under the old rule, 86 were such doubles. The others inherit the score, a little lower, so that they never take its place.
+- **Stacks first.** Of frames that show the same, only the best is sent. Photos alike at 0.93 on one occasion count as the same: under the
+  old rule about one scored photo in eight was such a double. The others inherit the score, a little lower, so that they never take its place.
 - **Not worth a look.** Below 5.0 by the server's own guess nothing is sent. One in 25 photos that were chosen later lay below that, and none of the best.
-- **A short question.** Only what an album is chosen by: score, feeling, kind. 1,200 tokens instead of 3,900, and no names. On 42 photos it led to
-  the choice of a person 38 times, the long one 41 times; that one is flattered, since the person had corrected its drafts.
+- **A short question.** Only what an album is chosen by: score, feeling, kind. 1,200 tokens instead of 3,900, and no names. In a small
+  test it led to a person's choice nine times in ten, nearly as often as the long one.
 - **A second opinion only where it counts:** within 0.6 of the line of the album, or nearly priceless. That was 6 in 10 photos, and gave the same
   choices as asking both every time.
 - **The start of the question is kept by the provider.** Everything that is the same for each request comes first, and is marked (`marks_cache`). Without
