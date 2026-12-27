@@ -429,6 +429,59 @@ def test_medical_care_is_held_back_and_never_written_about(world):
         assert {r[0] for r in world.conn.execute("SELECT left_out FROM almanac.moment_asset WHERE moment_id=%s", (mid,))} == {"maybe private"}
 
 
+def test_a_set_that_became_small_can_still_be_labelled_and_written_about(world, monkeypatch):
+    """Its sheet is still on the page. Once, a yes to it stopped the whole run, as its place and time were gone."""
+    from almanac import pipeline
+    tid = written(world)
+    monkeypatch.setattr(pipeline, "ENOUGH", 1000)
+    for m in (world.a, world.b):
+        world.pipe.build_moments(m)
+    small = world.conn.execute("SELECT context ? 'towns', sheet_sha IS NOT NULL FROM almanac.moment").fetchall()
+    assert (True, True) in small and all(told == drawn for told, drawn in small)
+    writer = Writer()
+    run(world, writer)
+    assert not world.conn.execute("SELECT 1 FROM almanac.job WHERE last_error IS NOT NULL").fetchone()
+    compose.Composer(world.pipe).compose(tid)
+    assert world.conn.execute("SELECT 1 FROM almanac.caption WHERE trip_id=%s", (tid,)).fetchone()
+
+
+def test_without_a_place_the_writer_is_told_the_nearest_known_one(world):
+    tid = written(world)
+    run(world, Writer())
+    ids = [m for m, in world.conn.execute("SELECT m.id FROM almanac.moment m JOIN almanac.trip_moment x ON x.moment_id = m.id WHERE x.trip_id=%s AND upload='allowed' ORDER BY starts_at", (tid,))]
+    world.conn.execute("""UPDATE almanac.moment SET context = context || '{"towns": []}' WHERE id = ANY(%s)""", (ids[1:],))
+    world.conn.execute("""UPDATE almanac.moment SET context = context || '{"towns": ["Smallville, Norway"]}' WHERE id=%s""", (ids[0],))
+    compose.Composer(world.pipe).compose(tid)  # these people let no writer know any place
+    assert "Smallville" not in str(world.conn.execute("SELECT array_agg(card) FROM almanac.caption").fetchone())
+    world.pipe.settings = replace(world.pipe.settings, places_level="name")
+    compose.Composer(world.pipe).compose(tid)
+    cards = world.conn.execute("SELECT c.card, c.sheets, c.moments, (SELECT min(starts_at) FROM almanac.moment WHERE id = ANY(c.moments)) "
+                               "FROM almanac.caption c WHERE trip_id=%s AND kind='occasion' ORDER BY position", (tid,)).fetchall()
+    known, told = next(n for n, row in enumerate(cards) if ids[0] in row[2]), 0
+    for n, (card, basis, _, at) in enumerate(cards):
+        hint = [h for h in card["hints"] if h.startswith("where this was is not known")]
+        assert not any(t.startswith("place: ") for t in card["matched"]) or n == known  # never as a fact
+        assert bool(hint) == (abs(n - known) > 1 and abs(at - cards[known][3]) <= timedelta(days=2))  # its neighbours are told of it anyway
+        assert not hint or "Smallville" in hint[0] and ids[0] in basis                  # and it goes when the go-ahead for that one goes
+        told += bool(hint)
+    assert told
+
+
+def test_a_photo_without_a_file_does_not_stop_the_run(world, monkeypatch):
+    """Immich can list a photo of which the preview is gone from the disk."""
+    tid = written(world)
+    run(world, Writer())
+    made, keys = compose.Composer(world.pipe), "SELECT photos[1] FROM almanac.caption WHERE kind='photo'"
+    made.compose(tid)
+    first = {a for a, in world.conn.execute(keys)}
+    real = world.pipe.db.previews
+    monkeypatch.setattr(world.pipe.db, "previews", lambda ids: ["/up/gone.webp" if a in first else x for a, x in zip(ids, real(ids))])
+    made.compose(tid)
+    assert first and not first & {a for a, in world.conn.execute(keys)}
+    assert world.conn.execute("SELECT 1 FROM almanac.caption WHERE kind='occasion'").fetchone()
+    assert made._draw("0" * 16, list(first)[:1], one=True) is None  # also if it goes just then
+
+
 def test_every_set_keeps_its_own_place(world):
     """Once, the place of the last set was given to all of them."""
     made = compose.Composer(world.pipe)

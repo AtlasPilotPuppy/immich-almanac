@@ -249,6 +249,8 @@ class Pipeline:
         names = {k: v for k, v in taxonomy.names(self.own(agreed)[0]).items() if k != "other/other"}
         # One frame stands for a picture from here on: for what is worth a look, on contact sheets, in albums and as key pictures.
         p.behind = self._frames(owner, p, [i for i in range(len(p)) if i not in never and i not in paper and not private[i]])
+        # A small one with a sheet can be allowed on the page, so whoever labels it or writes about it needs its place and time too.
+        drawn = {m for m, in self.conn.execute("SELECT id FROM almanac.moment WHERE owner_id=%s AND sheet_sha IS NOT NULL", (owner,))}
         rows, assets, found = [], [], {}
         for photos, odd in segment.moments(p.when, p.vecs, list(zip(r["file"], r["make"])), never):
             left = {ids[i]: why for i, why in odd.items()} | {ids[i]: "kept private" if ids[i] in said else "maybe private" for i in photos if private[i]}
@@ -260,7 +262,7 @@ class Pipeline:
             t0, t1 = p.when[span[0]], p.when[span[-1]]
             pictures = sum(ids[i] not in p.behind for i in good)
             context = {"photos": len(good), "pictures": pictures}
-            if len(good) >= ENOUGH:
+            if len(good) >= ENOUGH or good and mid in drawn:
                 start = datetime.fromtimestamp(t0, timezone.utc)
                 spots = p.place[good][~np.isnan(p.place[good, 0])]
                 spot = np.median(spots, 0) if len(spots) else None

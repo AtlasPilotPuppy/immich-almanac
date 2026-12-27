@@ -8,6 +8,7 @@ import json
 import re
 from collections import Counter, defaultdict
 from datetime import timedelta, timezone
+from pathlib import Path
 from uuid import UUID
 
 import numpy as np
@@ -174,9 +175,11 @@ class Composer:
             again = {t: v for t, v in back.items() if level in ("name", "coordinates") and any(t in s["context"].get("towns", []) for s in o)}
             card["matched"] += [f"{t.split(', ')[0]}: photos show {n} earlier visit{'s' if n > 1 else ''}, the last in {last}" for t, (n, last, *_) in again.items()]
             card["hints"] += [f"the occasion {label} this one: {g[0]['day']}, {self._gist(g, own)}" for label, g in near]
+            told = self._nearest_place(o, groups) if not any(s["towns"] for g in (o, *(g for _, g in near)) for s in g) else []
+            card["hints"] += [f"where this was is not known; the nearest place that is, {g[0]['day']}: {next(t for s in g for t in s['towns'])}" for g in told]
             cid = self._id(root, "occasion", sorted(ms))
             sha = o[0]["sha"] if len(o) == 1 else self._draw(cid, tiles)
-            basis = ms | {s["id"] for _, g in near for s in g} | {m for _, _, old, _ in again.values() for m in old}
+            basis = ms | {s["id"] for g in [*(g for _, g in near), *told] for s in g} | {m for _, _, old, _ in again.values() for m in old}
             rows.append({"basis": basis, "id": cid, "part": part[0], "kind": "occasion", "position": n, "moments": sorted(ms), "photos": tiles,
                          "owners": sorted({s["owner"] for s in sets if s["id"] in basis}.union(*(whose for *_, whose in again.values()), *(s["givers"] for s in sets if s["id"] in basis))), "on": [], "card": card, "sha": sha, "names": names})
             cards[cid] = card
@@ -192,6 +195,9 @@ class Composer:
                     votes[next((UUID(x) for x in same if x and UUID(x) in kept), a)] += v
                 choices += [(a, v, cid, day) for a, v in votes.items() if a in kept and a not in self.prints]
         by_cid = {r["id"]: r for r in rows}
+        # Immich can know a photo of which the file is gone: another one is chosen then.
+        files = {x: q and map_path(q, self.settings.path_map) for ids in [list({x[0] for x in choices})] if ids for x, q in zip(ids, self.db.previews(ids))}
+        choices = [x for x in choices if files.get(x[0]) and Path(files[x[0]]).is_file()]
         # Key pictures: a few for each chapter, and a few for each big day, which are often the same.
         picked: dict = {}
         for tid, kind, *_ in parts:
@@ -396,6 +402,13 @@ class Composer:
                 out.append(f"{f}{'' if grade == 'yes' else ', seen by one model only'}: {', '.join(text)}")
         return out
 
+    @staticmethod
+    def _nearest_place(o, groups) -> list:
+        """The occasion nearest in time of which the place is known, within two days: the most there is to go by for one without."""
+        away = lambda g: abs(g[0]["start"] - o[0]["start"])
+        known = [g for g in groups if any(s["towns"] for s in g) and away(g) <= timedelta(days=2)]
+        return [min(known, key=away)] if known else []
+
     def _gist(self, o, own) -> str:
         towns = [t.split(",")[0] for s in o for t in s["towns"]][:1]
         told = taxonomy.names(own)
@@ -466,7 +479,10 @@ class Composer:
         path = map_path(self.db.previews(photos)[0] or "", self.settings.path_map)
         if not path:
             return None
-        data = jpeg(path, 512)
+        try:
+            data = jpeg(path, 512)
+        except OSError:  # gone or broken: no picture, so no caption
+            return None
         file = self.pipe.sheets / f"cap-{cid}.jpg"
         file.touch(mode=0o600)
         file.write_bytes(data)
