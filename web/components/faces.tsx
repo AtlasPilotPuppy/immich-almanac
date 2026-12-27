@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Photo, Suggest } from "@/components/bits";
 import { post, tell } from "@/lib/api";
-import { count, num } from "@/lib/format";
+import { count, list, num } from "@/lib/format";
 import { month } from "@/components/month";
 import { type Face, type Faces, useFaces, useMe } from "@/lib/site";
 
@@ -33,7 +33,7 @@ export function One({ x, names, put, close, extra, known = [], joined }: { x: Fa
   const save = async () => {
     if (!twin || !me) return say({ name: text }, "Saved. Trips and captions use it from the next run on.");
     setBusy(true); const r = await tell<unknown>("company", { face: [me.user, x.person], with: [twin.owner, twin.person], name: text, other }); setBusy(false);
-    if (r) { toast.success(other ? "Saved, as somebody else with the same name." : `Joined with ${twin.name}. Both are one person now.`); joined!(r, other ? x.person : twin.person); }
+    if (r) { const who = (r as { asked?: string[] }).asked; toast.success(who?.length ? `Saved. ${list(who)} ${who.length === 1 ? "is" : "are"} asked whether both are one person.` : other ? "Saved, as somebody else with the same name." : `Joined with ${twin.name}. Both are one person now.`); joined!(r, other ? x.person : twin.person); }
   };
   return (
     <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-3xl">

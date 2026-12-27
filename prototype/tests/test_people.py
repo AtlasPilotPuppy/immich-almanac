@@ -60,7 +60,7 @@ def test_the_one_name_is_the_accounts_or_the_one_most_people_would_use():
 @pytest.fixture
 def two(world):  # noqa: F811
     """The same person in two libraries, named in one."""
-    world.pipe.settings = replace(world.pipe.settings, same_people=True)
+    world.pipe.settings = replace(world.pipe.settings, same_people=True, join_faces=True)
     them = face(1)
 
     def seen(owner, name, look, n=6):
@@ -247,15 +247,17 @@ def test_a_name_somebody_has_already_joins_or_keeps_apart(two):
 def test_likely_faces_are_offered_until_somebody_says_no():
     from types import SimpleNamespace as Fake
     a, known, looks, small, twin = uuid4(), uuid4(), uuid4(), uuid4(), uuid4()
-    ann, said = face(1), []
+    ann, said, asked = face(1), [], []
     rows = [(a, known, "Ann", 90, ann, ""), (a, looks, "", 8, face(2, ann, 1.2), ""), (a, small, "", 1, face(3, ann, 1.0), ""), (a, twin, "", 30, face(4), "")]
-    pipe = Fake(db=Fake(named_looks=lambda more: rows), conn=Fake(execute=lambda q: [] if "face_name" in q else said))
+    pipe = Fake(db=Fake(named_looks=lambda more: rows), conn=Fake(execute=lambda q: said if "not_same" in q else asked if "same_face" in q else []))
     among = {(a, r[1]) for r in rows}
     (to, name, some), = people.maybe(pipe, among)
     assert to == (a, known) and name == "Ann" and {x[1] for x in some} == {looks, small} and all(0.5 <= x[3] < 0.9 for x in some)
     said.append((known, looks))
     assert [x[1] for x in people.maybe(pipe, among)[0][2]] == [small]
     assert people.maybe(pipe, {(a, known), (a, twin)}) == []
+    asked.append((a, known, a, small))
+    assert people.maybe(pipe, among) == [], "what waits for an answer is not offered again"
 
 
 def test_a_link_by_hand_puts_nobody_on_a_trip(two):
@@ -272,3 +274,110 @@ def test_a_link_by_hand_puts_nobody_on_a_trip(two):
     assert set(libraries) == {world.a, world.b} and not pipe.met(libraries)
     c.execute('UPDATE public.person SET name=%s WHERE "personGroupId"=%s', (of_a, leo))  # b says so too
     assert {k for k, _ in pipe.met(libraries)} == {frozenset((world.a, world.b))}
+
+
+@pytest.fixture
+def asking(two):
+    """The same, on a server where people are asked before others join faces in their photos."""
+    world, mine, theirs, leo = two
+    world.pipe.settings = replace(world.pipe.settings, join_faces=False)
+    people.refresh(world.pipe)
+    who = lambda: {p: w for p, w in world.conn.execute("SELECT person, who FROM almanac.face_name")}
+    return world, (world.a, mine), (world.b, leo), lambda: who().get(mine) == who().get(leo) is not None
+
+
+def test_whose_photos_they_are_is_asked_first(asking):
+    world, mine, leo, one = asking
+    pipe = world.pipe
+    assert people.link(pipe, world.a, mine, leo) == {world.b} and not one()
+    assert people.link(pipe, world.a, mine, leo) == {world.b}, "asking twice is no yes"
+    ask, = people.asks(pipe, world.b)
+    assert ask["mine"] and [f["owner"] for f in ask["faces"]] == [str(world.b), str(world.a)]
+    assert not people.asks(pipe, world.a)[0]["mine"] and not people.asks(pipe, world.stranger)
+    for other in (world.a, world.stranger):  # nobody else says yes for them
+        with pytest.raises(ValueError):
+            people.answer(pipe, other, [(mine, leo)], True)
+    people.answer(pipe, world.b, [(leo, mine)], True)
+    assert one() and not people.asks(pipe, world.b)
+
+
+def test_a_no_stands_until_they_say_otherwise(asking):
+    world, mine, leo, one = asking
+    people.link(world.pipe, world.a, mine, leo)
+    people.answer(world.pipe, world.b, [(leo, mine)], False)
+    with pytest.raises(ValueError):
+        people.link(world.pipe, world.a, mine, leo)
+    assert not one() and not people.asks(world.pipe, world.b)
+    assert people.link(world.pipe, world.b, leo, mine) == {world.a}, "now the other one is asked"
+    assert people.link(world.pipe, world.a, mine, leo) == set() and one(), "saying the same is a yes"
+
+
+def test_each_person_chooses_for_their_own_library(asking):
+    world, mine, leo, one = asking
+    pipe = world.pipe
+    people.link(pipe, world.a, mine, leo)
+    Site(pipe, world.b).post("profile", {"join_faces": True})
+    assert one() and not people.asks(pipe, world.b), "what waited counts now"
+    people.undo(pipe, world.a, mine, [leo])
+    pipe.settings = replace(pipe.settings, join_faces=True)
+    Site(pipe, world.b).post("profile", {"join_faces": False})
+    assert people.link(pipe, world.a, mine, leo) == {world.b} and not one(), "their choice stands above the server's"
+    people.undo(pipe, world.a, mine, [leo])
+    assert not people.asks(pipe, world.b)
+
+
+def test_nobody_else_parts_faces_of_people_who_are_asked(asking):
+    world, mine, leo, one = asking
+    pipe = world.pipe
+    people.link(pipe, world.a, mine, leo)
+    people.answer(pipe, world.b, [(leo, mine)], True)
+    for change in (people.undo, people.unlink):
+        with pytest.raises(ValueError):
+            change(pipe, world.stranger, mine, [leo])
+    assert one()
+    people.unlink(pipe, world.b, leo, [mine])
+    assert not one(), "one's own can always be parted"
+
+
+def test_who_asks_shows_their_face_and_no_other(asking):
+    world, mine, leo, _ = asking
+    c = world.conn
+    assert people.asked_face(c, world.b, mine[1]) is None
+    people.link(world.pipe, world.a, mine, leo)
+    Site(world.pipe, world.b).picture(f"seen/{mine[1]}.jpg"), Site(world.pipe, world.stranger).picture(f"seen/{mine[1]}.jpg")  # no picture in this test, and no error
+    assert people.asked_face(c, world.b, mine[1]) == world.a and people.asked_face(c, world.b, leo[1]) is None and people.asked_face(c, world.stranger, mine[1]) is None
+    people.answer(world.pipe, world.b, [(leo, mine)], True)
+    assert people.asked_face(c, world.b, mine[1]) is None
+
+
+def test_only_an_admin_says_that_nobody_is_asked(asking):
+    world, *_ = asking
+    site = Site(world.pipe, world.b)
+    everyone = {k: v for k, v in site.state()["everyone"].items()}
+    assert everyone["join_faces"] is False
+    if not world.pipe.db.is_admin(world.b):
+        with pytest.raises(ValueError):
+            site.post("everyone", everyone | {"join_faces": True})
+
+
+def test_the_page_passes_the_answer_on(asking):
+    world, mine, leo, one = asking
+    pipe, plain = world.pipe, lambda f: [str(x) for x in f]
+    people.link(pipe, world.a, mine, leo)
+    with pytest.raises(ValueError):
+        Site(pipe, world.a).post("company", {"pairs": [[plain(mine), plain(leo)]], "yes": True})
+    assert not Site(pipe, world.b).post("company", {"pairs": [[plain(leo), plain(mine)]], "yes": True})["asks"] and one()
+    people.undo(pipe, world.b, leo, [mine])
+    people.link(pipe, world.a, mine, leo)
+    assert not Site(pipe, world.b).post("company", {"pairs": [[plain(leo), plain(mine)]], "yes": False})["asks"] and not one()
+
+
+def test_who_asked_can_take_it_back_and_a_stranger_cannot(asking):
+    world, mine, leo, _ = asking
+    pipe, plain = world.pipe, lambda f: [str(x) for x in f]
+    people.link(pipe, world.a, mine, leo)
+    back = {"faces": [plain(leo)], "with": plain(mine), "undo": True}
+    with pytest.raises(ValueError):
+        Site(pipe, world.stranger).post("company", back)
+    assert people.asks(pipe, world.b)
+    assert not Site(pipe, world.a).post("company", back)["asks"] and not people.asks(pipe, world.b)

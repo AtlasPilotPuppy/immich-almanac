@@ -14,12 +14,13 @@ import { Loading, Nothing, Photo } from "@/components/bits";
 import { One } from "@/components/faces";
 import { Add, FaceButton, type Contact } from "@/components/readers";
 import { post, tell } from "@/lib/api";
-import { count, num } from "@/lib/format";
+import { count, list, num } from "@/lib/format";
 import { useMe } from "@/lib/site";
 
 type Piece = { owner: string; person: string; of: string; name: string; photos?: number; sure?: boolean };
 type Row = { person: string; owner: string; name: string; photos: number; also: Piece[]; trips: { id: string; title: string; day: string }[]; contact?: string | null; albums?: number; user?: string };
-type Company = { people: Row[]; accounts: Row[]; unnamed: Row[]; contacts: Contact[]; same: boolean; names: { kept: number; gone: number; back: number } };
+type Company = { people: Row[]; accounts: Row[]; unnamed: Row[]; contacts: Contact[]; same: boolean; asks: Asked[]; asked: string[]; names: { kept: number; gone: number; back: number } };
+type Asked = { mine: boolean; by: string; for: string[]; faces: [Piece, Piece] };
 const SEND = [["yes", "Always chosen"], ["ask", "Ask me"], ["no", "Never"]] as const;
 
 const round = "size-14 shrink-0 rounded-full object-cover";
@@ -29,7 +30,7 @@ function Same({ x, all, put }: { x: Row; all: Row[]; put: (c: Company) => void }
   const face = [x.owner, x.person], key = ["alike", ...face, x.also.length];
   const { data, mutate } = useSWR<{ alike: Piece[] }, Error>(key, () => post<{ alike: Piece[] }>("company", { face }), { revalidateOnFocus: false });
   const [busy, setBusy] = useState(false), [find, setFind] = useState("");
-  const say = async (body: object, text: string) => { setBusy(true); const r = await tell<Company>("company", { face, ...body }); setBusy(false); if (r) { put(r); void mutate(); setFind(""); toast.success(text); } };
+  const say = async (body: object, text: string) => { setBusy(true); const r = await tell<Company>("company", { face, ...body }); setBusy(false); if (r) { put(r); void mutate(); setFind(""); toast.success(wait(r) ?? text); } };
   const typed = find.trim().toLowerCase(), hits = typed ? all.filter((r) => r.person !== x.person && r.name.toLowerCase().includes(typed)).slice(0, 8) : [];
   const line = (p: Piece, buttons: React.ReactNode, below: string) => <li key={`${p.owner}${p.person}`} className="flex items-center gap-3"><Photo src={`/api/seen/${p.person}.jpg`} alt="" className={round} /><span className="grid flex-1"><span className="font-medium">{p.name || "No name"}</span><span className="text-muted-foreground">{below}</span></span>{buttons}</li>;
   return (
@@ -46,6 +47,24 @@ function Same({ x, all, put }: { x: Row; all: Row[]; put: (c: Company) => void }
     </div>);
 }
 
+/** What to say when a join waits for somebody. */
+const wait = (r: unknown) => { const who = (r as Company).asked; return who?.length ? `${list(who)} ${who.length === 1 ? "is" : "are"} asked first. The faces are joined after a yes.` : null; };
+
+/** Joins that wait: for this person's answer, and what they asked others. */
+function Asks({ d, put }: { d: Company; put: (c: Company) => void }) {
+  const [busy, setBusy] = useState(false), mine = d.asks.filter((a) => a.mine), theirs = d.asks.filter((a) => !a.mine), pair = (a: Asked) => a.faces.map((f) => [f.owner, f.person]);
+  if (!d.asks.length) return null;
+  const say = async (body: object, text: string) => { setBusy(true); const r = await tell<Company>("company", body); setBusy(false); if (r) { put(r); toast.success(text); } };
+  const row = (a: Asked, about: string, buttons: React.ReactNode) => <li key={pair(a).join()} className="flex flex-wrap items-center gap-3 text-sm">{a.faces.map((f) => <span key={f.person} className="flex items-center gap-2"><Photo src={`/api/seen/${f.person}.jpg`} alt="" className={round} /><span className="grid"><span className="font-medium">{f.name || "No name yet"}</span><span className="text-muted-foreground">{f.of ? `${f.of}’s library` : "Your library"}</span></span></span>)}<span className="min-w-40 flex-1 text-muted-foreground">{about}</span><span className="flex gap-1">{buttons}</span></li>;
+  return (
+    <Card><CardHeader><CardTitle>{mine.length ? "Are these the same person?" : "Waiting for a yes"}</CardTitle><CardDescription className="max-w-prose">{mine.length ? "Somebody joined a face in your photos with another one. It counts once you agree." : "The faces are joined once whose photos they are agrees."}</CardDescription></CardHeader>
+      <CardContent className="grid gap-4">
+        {mine.length > 0 && <ul className="grid gap-3">{mine.map((a) => row(a, `${a.by} says so.`, <><Button size="sm" disabled={busy} onClick={() => say({ pairs: [pair(a)], yes: true }, "Joined. Both are one person now.")}><Check />Yes</Button><Button size="sm" variant="ghost" disabled={busy} onClick={() => say({ pairs: [pair(a)], yes: false }, "Kept apart from now on.")}><X />No</Button></>))}</ul>}
+        {mine.length > 1 && <Button size="sm" variant="outline" className="justify-self-start" disabled={busy} onClick={() => say({ pairs: mine.map(pair), yes: true }, `Joined ${count(mine.length, "face")}.`)}>Yes to all {num(mine.length)}</Button>}
+        {theirs.length > 0 && <ul className="grid gap-3">{theirs.map((a) => row(a, `Waiting for ${list(a.for)}.`, <Button size="sm" variant="ghost" disabled={busy} onClick={() => say({ faces: [pair(a)[1]], with: pair(a)[0], undo: true }, "Taken back.")}><Undo2 />Take back</Button>))}</ul>}
+      </CardContent></Card>);
+}
+
 type Ask = Piece & { faces: (Piece & { like: number })[] };
 
 /** Faces without a name that look like somebody known. The likely ones are ticked; one click joins them. */
@@ -57,7 +76,7 @@ function Review({ d, put }: { d: Company; put: (c: Company) => void }) {
   const say = async (a: Ask, faces: Piece[], more: object, text: string, back?: boolean) => {
     setBusy(a.person); const some = faces.map((f) => [f.owner, f.person]), r = await tell<Company>("company", { faces: some, with: [a.owner, a.person], ...more }); setBusy("");
     if (!r) return; put(r); void mutate();
-    toast.success(text, back ? { duration: 12000, action: { label: "Undo", onClick: async () => { const u = await tell<Company>("company", { faces: some, with: [a.owner, a.person], undo: true }); if (u) { put(u); void mutate(); toast.success("Taken back."); } } } } : undefined);
+    toast.success(wait(r) ?? text, back ? { duration: 12000, action: { label: "Undo", onClick: async () => { const u = await tell<Company>("company", { faces: some, with: [a.owner, a.person], undo: true }); if (u) { put(u); void mutate(); toast.success("Taken back."); } } } } : undefined);
   };
   const list = all ? data.maybe : data.maybe.slice(0, 4), n = data.maybe.reduce((s, a) => s + a.faces.length, 0);
   return (
@@ -115,6 +134,7 @@ export default function FacesPage() {
       {(d.names.gone > 0 || d.names.back > 0) && <Card><CardHeader><CardTitle className="flex items-center gap-2"><CircleAlert className="size-4 text-warn" />Names missing in Immich</CardTitle><CardDescription className="max-w-prose">
         {d.names.back > 0 && `${count(d.names.back, "name")} kept here belong to faces that have no name in Immich now. `}{d.names.gone > 0 && `${count(d.names.gone, "named person", "named people")} could not be found again yet. If Immich is still making its people anew, that gets fewer with each look.`}</CardDescription></CardHeader>
         {d.names.back > 0 && <CardContent><Button size="sm" disabled={busy} onClick={back}>{busy ? <Loader2 className="animate-spin" /> : <Undo2 />}Write {count(d.names.back, "name")} into Immich</Button></CardContent>}</Card>}
+      <Asks d={d} put={put} />
       <Review d={d} put={put} />
       <Card><CardHeader><CardTitle>People without an account</CardTitle><CardDescription className="max-w-prose">Seen on trips with you. Click somebody to add their mail address and to say whether they get albums. Nothing is sent from here.</CardDescription></CardHeader>
         <CardContent>{list.length ? <div tabIndex={0} role="group" aria-label="People without an account" className="flex max-h-[34rem] flex-wrap gap-2 overflow-y-auto overscroll-contain">{list.map((r) => <FaceButton key={r.person} person={r.person} name={r.name} below={note(r)} on={!!of(r) && of(r)!.send !== "no"} onClick={() => setOpen(r.person)} />)}</div> : <Nothing>{d.people.length ? "Nobody like that here." : "Nobody with a name yet, besides those with an account."}</Nothing>}

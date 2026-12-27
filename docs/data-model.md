@@ -38,6 +38,7 @@ Implemented in `contracts/migrations`:
 | `0044_added_later` | `late_photo`: what others added to an album after it was made; `trip_moment.late`: occasions of nothing else, which are not labelled or written about |
 | `0045_kept_faces` | `known_face`: a copy of every named face; `contact.send`: whether a guest is offered albums; `album_mail`: mails to those with an account |
 | `0046_same_face` | `same_face`: two faces somebody said are one person; the opposite of `not_same` |
+| `0047_ask_first` | `same_face.waiting`: whose yes a join still needs; empty means it counts |
 
 `moment` belongs to one owner, `trip` to a group (`members`). `answer` holds one row per moment and model, and
 `person` for a correction, which always wins. Ids are hashes of the owner or group and the first photo, so a

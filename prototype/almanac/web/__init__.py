@@ -228,7 +228,7 @@ class Site:
         route = self.pipe.route(self.user)
         return {"version": VERSION, "user": str(self.user), "names": self.names, "groups": [
                     {"source": g.source, "members": [str(m) for m in g.members]} for g in self.groups],
-                "profile": {k: getattr(p, k) for k in ("hobbies", "own", "household", "apart", "relations", "periods", "route", "places", "names", "signs", "judge_names", "graph", "score", "closeness", "share_trips", "done", "consent")}, "admin": self.pipe.db.is_admin(self.user), "adding": sorted(map(str, lend.adding(self.pipe.conn, self.pipe.settings))), "scoring": {"to": score.to(s), "what": ask.WHAT, "usd": score.usd(s) if score.judges(s) else 0, "on": score.standing(s, p), "least": score.least(replace(s, least=None)) if score.judges(s) else 0}, "everyone": instance.shown(s), "graph": graph.summary(self.pipe.conn, self.user),
+                "profile": {k: getattr(p, k) for k in ("hobbies", "own", "household", "apart", "relations", "periods", "route", "places", "names", "signs", "judge_names", "graph", "score", "closeness", "share_trips", "join_faces", "done", "consent")}, "admin": self.pipe.db.is_admin(self.user), "adding": sorted(map(str, lend.adding(self.pipe.conn, self.pipe.settings))), "scoring": {"to": score.to(s), "what": ask.WHAT, "usd": score.usd(s) if score.judges(s) else 0, "on": score.standing(s, p), "least": score.least(replace(s, least=None)) if score.judges(s) else 0}, "everyone": instance.shown(s), "graph": graph.summary(self.pipe.conn, self.user),
                 "alerts": profile.alerts(p, s, self.pipe.cloud_allowed(self.user)), "consent_default": s.consent_mode.value,
                 "activities": taxonomy.activities(own), "facets": taxonomy.facets(own, for_provider=True),
                 "routes": {k: {"about": r.about, "models": r.models, "how": r.how, "usd": s.usd_per_set(k)} for k, r in s.routes.items()},
@@ -267,7 +267,7 @@ class Site:
         if kind == "seen" and re.fullmatch(r"[0-9a-f-]{36}", key):  # a face from a trip of theirs, also from the library of somebody else on it
             if self._company[0] < time.monotonic() - 300:
                 self._company = (time.monotonic(), guests.faces_open(self.pipe, self.user))
-            person, owner = UUID(key), self._company[1].get(UUID(key)) or (self.user if self.pipe.db.face_picture(self.user, UUID(key)) is not None else None)
+            person, owner = UUID(key), self._company[1].get(UUID(key)) or (self.user if self.pipe.db.face_picture(self.user, UUID(key)) is not None else people.asked_face(self.pipe.conn, self.user, UUID(key)))
             path = owner and self.pipe.db.face_picture(owner, person)
             path = path and map_path(path, self.pipe.settings.path_map)
             if path and Path(path).is_file():
@@ -444,7 +444,7 @@ class Site:
         if path == "company":
             if body.get("back") is True:
                 people.write_back(self.pipe, self.user, self.pipe.db.is_admin(self.user))
-            if body.get("face") or body.get("faces") or body.get("maybe"):
+            if any(body.get(k) for k in ("face", "faces", "maybe", "pairs")):
                 self._company = (float("-inf"), {})
                 return guests.link(self.pipe, self.user, body)
             return guests.company(self.pipe, self.user)
@@ -482,11 +482,13 @@ class Site:
             return {"views": where.chosen(me.views)}
         if path == "profile":
             now = profile.load(self.pipe.conn, self.user)
-            p = profile.clean({"apart": now.apart, "relations": now.relations, "periods": now.periods, "names": now.names, "signs": now.signs, "judge_names": now.judge_names, "graph": now.graph, "score": now.score, "closeness": now.closeness, "share_trips": now.share_trips} | body | {"voice": now.voice, "voices": now.voices}, self.pipe.settings)
+            p = profile.clean({"apart": now.apart, "relations": now.relations, "periods": now.periods, "names": now.names, "signs": now.signs, "judge_names": now.judge_names, "graph": now.graph, "score": now.score, "closeness": now.closeness, "share_trips": now.share_trips, "join_faces": now.join_faces} | body | {"voice": now.voice, "voices": now.voices}, self.pipe.settings)
             p.stacks, p.bursts, p.views = now.stacks, now.bursts, now.views
             profile.save(self.pipe.conn, self.user, p)
             if self.user not in lend.adding(self.pipe.conn, self.pipe.settings):
                 lend.withdraw(self.pipe, self.user, no=p.share_trips is False)
+            if p.join_faces != now.join_faces:
+                people.refresh(self.pipe)
             if p.graph and not now.graph:  # from now on with every run
                 graph.update(self.pipe, self.user)
             return self.state()
@@ -543,7 +545,7 @@ class Site:
                 raise ValueError("only an admin of Immich changes who sees and sends what")
             instance.save(self.pipe.conn, self.pipe.settings, self.user, body, lambda to, what: to == score.to(self.pipe.settings) and what == ask.WHAT)
             self.pipe.settings = instance.over(self.pipe.settings, self.pipe.conn)
-            if now["same_people"] != self.pipe.settings.same_people:
+            if (now["same_people"], now["join_faces"]) != (self.pipe.settings.same_people, self.pipe.settings.join_faces):
                 people.refresh(self.pipe)
             scores.queue(self.pipe.conn, self.pipe.settings.write_back)
             return self.state()

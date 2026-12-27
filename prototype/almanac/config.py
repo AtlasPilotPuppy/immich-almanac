@@ -97,6 +97,7 @@ class Settings:
     album_else: str = "most"           # and if that person was not on the trip: "most", "taken" (of all photos of the trip) or "asked"
     auto_add: tuple[str, ...] = ()     # whose photos of a trip are added for the others who were on it, by user id, unless that person says no
     same_people: bool = False          # one person in several libraries counts as one, under one name
+    join_faces: bool = False           # what one person joins with faces of another's library counts at once; else its owner is asked, unless they chose otherwise
     near: int = 2                      # big moments at home or near it: 0 none, 1 only the clearest, 2 the usual ones, 3 many
     open_words: bool = False           # whoever sees a trip also reads what the models and the others said about its photos
     write_back: bool = False           # scores of album photos go into Immich as tags and stars

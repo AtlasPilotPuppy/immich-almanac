@@ -5,6 +5,7 @@ budget_usd = 50.0            # for all model calls together, ever
 # admins_lend = true         # an admin may say yes for somebody who was on a trip and did not share their photos of it; also on the Settings page
 # auto_add = ["user id"]    # whose photos of a trip are added for the others who were on it, unless that person says no; also on the People page
 # same_people = true         # one person in several libraries is one person, under one name; also on the Settings page
+# join_faces = true          # faces somebody joins with those in another library count at once; else the other person is asked first. Each can choose for themselves
 # open_words = true          # whoever sees a trip also reads what the models and the others said about its photos; also on the Settings page
 # write_back = true          # scores of album photos go into Immich as tags and stars; also on the Settings page
 immich_url = "http://immich-server:2283"

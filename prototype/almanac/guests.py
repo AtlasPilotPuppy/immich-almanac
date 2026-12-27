@@ -154,33 +154,37 @@ def link(pipe, user: UUID, body: dict) -> dict:
     """{"face", "with"}: one person; with "name", that is the face's name too, and with "other" it is somebody else of that name. {"face", "not": [...]}:
     somebody else. {"face"}: whom it might be. {"faces", "with"}: all of these are that person; with "undo", that is taken back, and with "none" they
     are not. {"maybe": true}: what to ask. A face is [library, person], and only one that this person can see: from their own library, or from a trip
-    they were on."""
+    they were on. {"pairs": [[face, face]], "yes": bool}: the answer to a join that waits for this person."""
     face = lambda x: (UUID(str(x[0])), UUID(str(x[1])))
     seen = {(o, p) for _, o, p in _seen(pipe, user)[1]} | {(user, UUID(p)) for p, *_ in pipe.db.people(user, own=True)}
+    if body.get("pairs"):
+        people.answer(pipe, user, [(face(a), face(b)) for a, b in body["pairs"]], body.get("yes") is True)
+        return company(pipe, user)
+    asked: set[UUID] = set()
     if body.get("maybe"):
         users = pipe.db.user_names()
         return {"maybe": [{"owner": str(o), "person": str(p), "name": n, "faces": [{"owner": str(fo), "person": str(fp), "of": "" if fo == user else users.get(fo, ""), "name": "", "photos": k, "like": s} for fo, fp, k, s in some]}
                           for (o, p), n, some in people.maybe(pipe, seen)]}
     if body.get("faces"):
         to, some = face(body["with"]), [face(x) for x in body["faces"]]
-        if not {to, *some} <= seen:
+        if not {to, *some} <= seen and not (body.get("undo") and people.joined_by(pipe, user, to, some)):
             raise ValueError("a face from your own photos, or from a trip you were on")
         if body.get("undo"):
-            people.undo(pipe, to, some)
+            people.undo(pipe, user, to, some)
         elif body.get("none"):
             people.unlink(pipe, user, some, people.held(pipe, to))
         else:
-            people.link(pipe, user, to, *some)
-        return company(pipe, user)
+            asked = people.link(pipe, user, to, *some)
+        return company(pipe, user, asked)
     one, others = face(body["face"]), [face(x) for x in ([body["with"]] if body.get("with") else body.get("not") or [])]
     if not {one, *others} <= seen:
         raise ValueError("a face from your own photos, or from a trip you were on")
     if body.get("name"):
         if one[0] != user:
             raise ValueError("a name for somebody in your own photos")
-        people.name(pipe, user, one[1], str(body["name"]), **({"apart" if body.get("other") else "same": others[0]} if others else {}))
+        asked = people.name(pipe, user, one[1], str(body["name"]), **({"apart" if body.get("other") else "same": others[0]} if others else {}))
     elif body.get("with"):
-        people.link(pipe, user, one, others[0])
+        asked = people.link(pipe, user, one, others[0])
     elif others:
         people.unlink(pipe, user, one, others)
     else:
@@ -188,11 +192,12 @@ def link(pipe, user: UUID, body: dict) -> dict:
         shared = {(o, p): n for o, p, n in pipe.conn.execute("SELECT owner_id, person, name FROM almanac.face_name")}
         users = pipe.db.user_names()
         return {"alike": [{"owner": str(o), "person": str(p), "name": shared.get((o, p)) or names[o, p], "of": users.get(o, ""), "sure": s >= people.SAME} for o, p, s in people.alike(pipe, one, seen)]}
-    return company(pipe, user)
+    return company(pipe, user, asked)
 
 
-def company(pipe, user: UUID) -> dict:
-    """Everybody recognised on this person's trips: who has an account, who has an address here, and who is still without a name."""
+def company(pipe, user: UUID, asked: set[UUID] = frozenset()) -> dict:
+    """Everybody recognised on this person's trips: who has an account, who has an address here, and who is still without a name. asked: who has
+    to agree to what was joined just now."""
     trips, faces = _seen(pipe, user)
     c, users, given, known = pipe.conn, pipe.db.user_names(), people.own_names(pipe), readers.accounts(pipe)
     same = {(o, p): (w, n) for o, p, w, n in c.execute("SELECT owner_id, person, who, name FROM almanac.face_name")}
@@ -232,7 +237,7 @@ def company(pipe, user: UUID) -> dict:
             out["unnamed"].append(row)
     for v in out.values():
         v.sort(key=lambda r: (-len(r["trips"]), -r["photos"]))
-    return {"people": out["people"], "accounts": out["accounts"], "unnamed": out["unnamed"][:120], "contacts": kept, "names": people.kept(pipe, user, pipe.db.is_admin(user)), "same": pipe.settings.same_people}
+    return {"people": out["people"], "accounts": out["accounts"], "unnamed": out["unnamed"][:120], "contacts": kept, "names": people.kept(pipe, user, pipe.db.is_admin(user)), "same": pipe.settings.same_people, "asks": people.asks(pipe, user), "asked": sorted(users.get(o, "") for o in asked)}
 
 
 # --- the worker's part -------------------------------------------------------------------------------------------

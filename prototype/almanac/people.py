@@ -10,7 +10,7 @@ from uuid import UUID
 import httpx
 import numpy as np
 
-from almanac import taxonomy
+from almanac import profile, taxonomy
 from almanac.jobs import Queue
 from almanac.source.api import ImmichAPI
 from almanac.source.paths import map_path
@@ -170,8 +170,8 @@ def _move(c, owner: UUID, old: UUID, new: UUID, name: str, named: bool) -> None:
         if not named:  # counts here at once; into Immich only when somebody asks for it
             c.execute("INSERT INTO almanac.person_name (owner_id, person, name, state) VALUES (%s,%s,%s,'here') ON CONFLICT DO NOTHING", (owner, new, name))
         c.execute("UPDATE almanac.contact SET person=%s WHERE person_owner=%s AND person=%s", (new, owner, old))
-        for ao, a, bo, b, by in c.execute("DELETE FROM almanac.same_face WHERE (a_owner, a) = (%(o)s, %(p)s) OR (b_owner, b) = (%(o)s, %(p)s) RETURNING a_owner, a, b_owner, b, said_by", {"o": owner, "p": old}).fetchall():
-            _say_same(c, (owner, new), (bo, b) if (ao, a) == (owner, old) else (ao, a), by)
+        for ao, a, bo, b, by, wait in c.execute("DELETE FROM almanac.same_face WHERE (a_owner, a) = (%(o)s, %(p)s) OR (b_owner, b) = (%(o)s, %(p)s) RETURNING a_owner, a, b_owner, b, said_by, waiting", {"o": owner, "p": old}).fetchall():
+            _say_same(c, (owner, new), (bo, b) if (ao, a) == (owner, old) else (ao, a), by, wait)
         for a, b, by in c.execute("DELETE FROM almanac.not_same WHERE a=%s OR b=%s RETURNING a, b, said_by", (old, old)).fetchall():
             if (other := b if a == old else a) != new:
                 c.execute("INSERT INTO almanac.not_same (a, b, said_by) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING", (*sorted((new, other)), by))
@@ -204,8 +204,10 @@ def write_back(pipe, user: UUID, all_: bool) -> int:
 def refresh(pipe) -> int:
     """Work out again who is who. Free; a few seconds for a large server."""
     keep(pipe)
+    if free := [o for o, in pipe.conn.execute("SELECT DISTINCT unnest(waiting) FROM almanac.same_face").fetchall() if joins_freely(pipe, o)]:  # who need not be asked any more
+        pipe.conn.execute("UPDATE almanac.same_face SET waiting = ARRAY(SELECT unnest(waiting) EXCEPT SELECT unnest(%(f)s::uuid[])) WHERE waiting && %(f)s::uuid[]", {"f": free})
     given, users = own_names(pipe), pipe.db.user_names()
-    linked = [((ao, a), (bo, b)) for ao, a, bo, b in pipe.conn.execute("SELECT a_owner, a, b_owner, b FROM almanac.same_face")]
+    linked = [((ao, a), (bo, b)) for ao, a, bo, b in pipe.conn.execute("SELECT a_owner, a, b_owner, b FROM almanac.same_face WHERE waiting = '{}'")]
     rows = [(o, p, given.get((o, p), n), k, v) for o, p, n, k, v in pipe.db.average_faces(FACES)]
     there, said = {(r[0], r[1]) for r in rows}, {*given, *(x for two in linked for x in two)}  # what somebody said counts for a face in few photos too
     rows += [(o, p, given.get((o, p), n), k, v) for o, p, n, k, v, _ in pipe.db.named_looks([p for _, p in said]) if (o, p) in said - there]
@@ -255,50 +257,121 @@ def shown(pipe, user: UUID, most: int = 60) -> dict:
     return {"named": [x for x in out if x["name"]], "unnamed": [x for x in out if not x["name"] and x["photos"] >= FACES][:most], "same": pipe.settings.same_people}
 
 
-def name(pipe, user: UUID, person: UUID, text: str, same: tuple[UUID, UUID] | None = None, apart: tuple[UUID, UUID] | None = None) -> None:
-    """same: the face somebody already has under this name, and it is that person. apart: it is somebody else with that name."""
+def name(pipe, user: UUID, person: UUID, text: str, same: tuple[UUID, UUID] | None = None, apart: tuple[UUID, UUID] | None = None) -> set[UUID]:
+    """same: the face somebody already has under this name, and it is that person. apart: it is somebody else with that name.
+    Returns who has to agree first."""
     text = taxonomy.tidy(text)[:60]
     if not text or not pipe.db.face_picture(user, person):
         raise ValueError("a name for somebody in your own photos")
+    asked: set[UUID] = set()
     with pipe.conn.transaction():
         pipe.conn.execute("INSERT INTO almanac.person_name (owner_id, person, name, state) VALUES (%s,%s,%s,'asked') ON CONFLICT (owner_id, person) DO UPDATE SET name=excluded.name, state='asked', at=now()", (user, person, text))
         Queue(pipe.conn).enqueue("name", f"{user}:{person}", {"owner": str(user), "person": str(person)}, again=True)
         if same and same != (user, person):
-            pipe.conn.execute("DELETE FROM almanac.not_same WHERE (a, b) = (%s,%s)", tuple(sorted((person, same[1]))))
-            _say_same(pipe.conn, (user, person), same, user)
+            asked = _join(pipe, user, (user, person), same)
         if apart:
-            _apart(pipe.conn, user, [(user, person)], [x for x in held(pipe, apart) if x != (user, person)])
+            _apart(pipe, user, [(user, person)], [x for x in held(pipe, apart) if x != (user, person)])
     refresh(pipe)
+    return asked
 
 
-def _say_same(c, one: tuple[UUID, UUID], two: tuple[UUID, UUID], by: UUID) -> None:
+def joins_freely(pipe, owner: UUID) -> bool:
+    """Whether what others join with faces from this person's library counts at once. Their own choice stands above the server's."""
+    own = profile.load(pipe.conn, owner).join_faces
+    return pipe.settings.join_faces if own is None else own
+
+
+def _say_same(c, one: tuple[UUID, UUID], two: tuple[UUID, UUID], by: UUID, waiting=()) -> set[UUID]:
+    """Returns whose yes it still needs. Whoever says it too has agreed by that."""
     if one != two:
         (ao, a), (bo, b) = sorted((one, two))
-        c.execute("INSERT INTO almanac.same_face (a_owner, a, b_owner, b, said_by) VALUES (%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING", (ao, a, bo, b, by))
+        return set(c.execute("INSERT INTO almanac.same_face AS f (a_owner, a, b_owner, b, said_by, waiting) VALUES (%s,%s,%s,%s,%s,%s) "
+                             "ON CONFLICT (a_owner, a, b_owner, b) DO UPDATE SET waiting = array_remove(f.waiting, excluded.said_by) RETURNING waiting", (ao, a, bo, b, by, sorted(waiting))).fetchone()[0])
+    return set()
 
 
-def link(pipe, user: UUID, one: tuple[UUID, UUID], *others: tuple[UUID, UUID]) -> None:
-    """Somebody says these faces are one person. That stands above every likeness, and above an earlier "not the same"."""
+def _join(pipe, user: UUID, one: tuple[UUID, UUID], two: tuple[UUID, UUID]) -> set[UUID]:
+    pair, ask = sorted((one[1], two[1])), {o for o in (one[0], two[0]) if o != user and not joins_freely(pipe, o)}
+    pipe.conn.execute("DELETE FROM almanac.not_same WHERE (a, b) = (%s,%s) AND said_by=%s", (*pair, user))  # they think otherwise now
+    if pipe.conn.execute("SELECT 1 FROM almanac.not_same WHERE (a, b) = (%s,%s) AND said_by = ANY(%s)", (*pair, sorted(ask))).fetchone():
+        raise ValueError("whose photos these are has said that these are two people")
+    if not (waiting := _say_same(pipe.conn, one, two, user, ask)):
+        pipe.conn.execute("DELETE FROM almanac.not_same WHERE (a, b) = (%s,%s)", pair)
+    return waiting
+
+
+def link(pipe, user: UUID, one: tuple[UUID, UUID], *others: tuple[UUID, UUID]) -> set[UUID]:
+    """Somebody says these faces are one person. That stands above every likeness, and above an earlier "not the same". Faces from the library of
+    somebody who wants to be asked are joined once they agree: returns who has to."""
     if not others or one in others:
         raise ValueError("these are one already")
     with pipe.conn.transaction():
-        for two in others:
-            pipe.conn.execute("DELETE FROM almanac.not_same WHERE (a, b) = (%s,%s)", tuple(sorted((one[1], two[1]))))
-            _say_same(pipe.conn, one, two, user)
+        asked = set().union(*(_join(pipe, user, one, two) for two in others))
+    refresh(pipe)
+    return asked
+
+
+def answer(pipe, user: UUID, pairs: list[tuple[tuple[UUID, UUID], tuple[UUID, UUID]]], yes: bool) -> None:
+    """The owner of a face says whether what somebody else joined it with is right."""
+    with pipe.conn.transaction():
+        for one, two in pairs:
+            row = pipe.conn.execute("UPDATE almanac.same_face SET waiting = array_remove(waiting, %s) WHERE (a_owner, a, b_owner, b) = (%s,%s,%s,%s) AND %s = ANY(waiting) RETURNING waiting",
+                                    (user, *(x for k in sorted((one, two)) for x in k), user)).fetchone()
+            if not row:
+                raise ValueError("nobody asks you that any more: please load the page again")
+            if not yes:
+                _apart(pipe, user, [one], [two])
+            elif not row[0]:
+                pipe.conn.execute("DELETE FROM almanac.not_same WHERE (a, b) = (%s,%s)", tuple(sorted((one[1], two[1]))))
     refresh(pipe)
 
 
-def undo(pipe, one: tuple[UUID, UUID], others: list[tuple[UUID, UUID]]) -> None:
+def asks(pipe, user: UUID) -> list[dict]:
+    """Joins that wait for a yes: this person's, or somebody else's to one they made."""
+    rows = pipe.conn.execute("SELECT a_owner, a, b_owner, b, said_by, waiting FROM almanac.same_face WHERE waiting <> '{}' AND (%(u)s = ANY(waiting) OR said_by = %(u)s) ORDER BY at", {"u": user}).fetchall()
+    if not rows:
+        return []
+    users, shown_ = pipe.db.user_names(), {(o, p): n for o, p, n in pipe.conn.execute("SELECT owner_id, person, name FROM almanac.face_name")}
+    out = []
+    for ao, a, bo, b, by, waiting in rows:
+        mine = user in waiting
+        faces = sorted(((ao, a), (bo, b)), key=lambda f: f[0] != user)  # one's own first
+        out.append({"mine": mine, "by": users.get(by, ""), "for": [users.get(o, "") for o in waiting],
+                    "faces": [{"owner": str(o), "person": str(p), "name": shown_.get((o, p), ""), "of": "" if o == user else users.get(o, "")} for o, p in faces]})
+    return out
+
+
+def asked_face(conn, user: UUID, person: UUID) -> UUID | None:
+    """In whose library a face is that somebody shows this person with a question. Only a face of whoever asks, who shows it by that."""
+    row = conn.execute("SELECT said_by FROM almanac.same_face WHERE %(u)s = ANY(waiting) AND ((a_owner, a) = (said_by, %(p)s) OR (b_owner, b) = (said_by, %(p)s)) LIMIT 1", {"u": user, "p": person}).fetchone()
+    return row and row[0]
+
+
+def _may_part(pipe, user: UUID, one: tuple[UUID, UUID], two: tuple[UUID, UUID]) -> bool:
+    """Whether this person may part these: a face of theirs from any other, and others' where their owners let everybody join them."""
+    return user in (one[0], two[0]) or all(joins_freely(pipe, o) for o in {one[0], two[0]})
+
+
+def joined_by(pipe, user: UUID, one: tuple[UUID, UUID], others: list[tuple[UUID, UUID]]) -> bool:
+    """Whether this person made all of these joins. They can take them back also when they cannot see the other face any more."""
+    return all(pipe.conn.execute("SELECT 1 FROM almanac.same_face WHERE (a_owner, a, b_owner, b) = (%s,%s,%s,%s) AND said_by=%s", (*(x for k in sorted((one, two)) for x in k), user)).fetchone() for two in others)
+
+
+def undo(pipe, user: UUID, one: tuple[UUID, UUID], others: list[tuple[UUID, UUID]]) -> None:
     """Take back what `link` said, without saying that they are two."""
     with pipe.conn.transaction():
-        for two in others:
-            pipe.conn.execute("DELETE FROM almanac.same_face WHERE (a_owner, a, b_owner, b) = (%s,%s,%s,%s)", [x for k in sorted((one, two)) for x in k])
+        gone = [pipe.conn.execute("DELETE FROM almanac.same_face WHERE (a_owner, a, b_owner, b) = (%s,%s,%s,%s) AND (said_by=%s OR %s)", (*(x for k in sorted((one, two)) for x in k), user, _may_part(pipe, user, one, two))).rowcount for two in others]
+    if not any(gone):
+        raise ValueError("only whoever joined these, or whose photos they are, can take it back")
     refresh(pipe)
 
 
-def _apart(c, user: UUID, ones, others) -> None:
-    for one in ones:
-        for two in others:
+def _apart(pipe, user: UUID, ones, others) -> None:
+    c, some = pipe.conn, [(one, two) for one in ones for two in others]
+    if some and not (may := [x for x in some if _may_part(pipe, user, *x)]):
+        raise ValueError("only the person whose photos these are can say that")
+    if some:
+        for one, two in may:
             if two[1] == one[1]:
                 raise ValueError("Immich itself holds these for one person")
             c.execute("DELETE FROM almanac.same_face WHERE (a_owner, a, b_owner, b) = (%s,%s,%s,%s)", [x for k in sorted((one, two)) for x in k])
@@ -308,7 +381,7 @@ def _apart(c, user: UUID, ones, others) -> None:
 def unlink(pipe, user: UUID, one: tuple[UUID, UUID] | list[tuple[UUID, UUID]], others: list[tuple[UUID, UUID]]) -> None:
     """This face, or each of these, is none of these others."""
     with pipe.conn.transaction():
-        _apart(pipe.conn, user, one if isinstance(one, list) else [one], others)
+        _apart(pipe, user, one if isinstance(one, list) else [one], others)
     refresh(pipe)
 
 
@@ -327,9 +400,13 @@ def maybe(pipe, among: set[tuple[UUID, UUID]]) -> list[tuple[tuple[UUID, UUID], 
     v = np.array([r[4] for r in rows], np.float32)
     v /= np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-9)
     known, loose = defaultdict(list), []
+    asked = {k for ao, a, bo, b in pipe.conn.execute("SELECT a_owner, a, b_owner, b FROM almanac.same_face WHERE waiting <> '{}'") for k in ((ao, a), (bo, b))}
     for i, r in enumerate(rows):
         w, n = who.get((r[0], r[1]), (r[1], r[2].strip()))
-        known[w].append(i) if n else loose.append(i)
+        if n:
+            known[w].append(i)
+        elif (r[0], r[1]) not in asked:
+            loose.append(i)
     if not known or not loose:
         return []
     name = {w: next(n for i in some if (n := who.get(rows[i][:2], (0, rows[i][2].strip()))[1])) for w, some in known.items()}

@@ -12,10 +12,10 @@ export type Sheet = { id: string; sha: string; owner: string; at: string; towns:
 export type Group = { name: string | null; activities: Record<string, string> };
 export type Scoring = { to: string[]; what: string };
 export type Profile = {
-  hobbies: string[]; own: Record<string, Group>; household: string[]; apart: string[]; relations: Record<string, string>; periods: Record<string, [string | null, string | null]>; closeness: Record<string, number>; share_trips: boolean | null;
+  hobbies: string[]; own: Record<string, Group>; household: string[]; apart: string[]; relations: Record<string, string>; periods: Record<string, [string | null, string | null]>; closeness: Record<string, number>; share_trips: boolean | null; join_faces: boolean | null;
   route: string | null; places: string | null; names: string | null; signs: string | null; judge_names: string | null; graph: boolean; score: Scoring | false | null; done: boolean; consent: boolean | null;
 };
-export type Everyone = { near: number; cloud: boolean; every_hours: number; everybody: boolean; score: Scoring | null; db_write: boolean; mail_to: "guests" | "all"; gets: "there" | "ask" | "members"; guest_upload: boolean; least: number | null; longest: number; keys: number; album_owner: string; send_shared: boolean; write_back: boolean; admins_lend: boolean; open_words: boolean; auto_add: string[]; same_people: boolean; album_else: string; choices: { hours: number[]; least: (number | null)[]; longest: number[]; keys: number[] } };
+export type Everyone = { near: number; join_faces: boolean; cloud: boolean; every_hours: number; everybody: boolean; score: Scoring | null; db_write: boolean; mail_to: "guests" | "all"; gets: "there" | "ask" | "members"; guest_upload: boolean; least: number | null; longest: number; keys: number; album_owner: string; send_shared: boolean; write_back: boolean; admins_lend: boolean; open_words: boolean; auto_add: string[]; same_people: boolean; album_else: string; choices: { hours: number[]; least: (number | null)[]; longest: number[]; keys: number[] } };
 type Jobs = { queued?: number; running?: number; done?: number; dead?: number };
 export type Progress = { build: "" | "running" | "failed"; score: Jobs; detect: Jobs; publish: Jobs; caption: Jobs; budget: number; spent: number; problem: string | null };
 export type Life = { ids: string[]; name: string; partner: boolean; weeks: number; of: number };

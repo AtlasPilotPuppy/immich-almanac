@@ -22,6 +22,7 @@ class Profile:
     periods: dict[str, list] = field(default_factory=dict)   # same ids -> ["2024-07", None]: from when, until when
     closeness: dict[str, int] = field(default_factory=dict)  # same ids -> 0 to 2: how much a photo with them matters; without: by the relation
     share_trips: bool | None = None                     # whether their photos of a trip are added for the others on it. None: as an admin chose
+    join_faces: bool | None = None                      # whether what others join with faces of this library counts without asking them. None: as an admin chose
     route: str | None = None                            # which models to use; None: the instance default
     places: str | None = None                           # what a model may be told about places
     names: str | None = None                            # what writers of captions are told about people, and about signs
@@ -92,7 +93,7 @@ def clean(body: dict, settings: Settings) -> Profile:
                    relations={str(UUID(k)): v for k, x in list(dict(body.get("relations") or {}).items())[:200]
                               if (v := taxonomy.tidy(str(x)).casefold()[:30])},
                    periods={str(UUID(k)): months for k, x in list(dict(body.get("periods") or {}).items())[:200] if any(months := _months(x))}, route=route, places=places, names=names, signs=signs, judge_names=body.get("judge_names"), voice=body.get("voice"), voices=body.get("voices") or {},
-                   closeness={str(UUID(k)): n for k, n in list(dict(body.get("closeness") or {}).items())[:200] if type(n) is int and 0 <= n <= 2}, share_trips=body["share_trips"] if type(body.get("share_trips")) is bool else None,
+                   closeness={str(UUID(k)): n for k, n in list(dict(body.get("closeness") or {}).items())[:200] if type(n) is int and 0 <= n <= 2}, share_trips=body["share_trips"] if type(body.get("share_trips")) is bool else None, join_faces=body["join_faces"] if type(body.get("join_faces")) is bool else None,
                    graph=body.get("graph") is True, score=score, done=True, consent=consent)
 
 
