@@ -8,6 +8,7 @@
     python -m almanac serve   --user NAME          the page: check, setup, quick look, trips
     python -m almanac watch                        everything by itself: builds what changed in Immich, for everybody who is set up
     python -m almanac work                         the worker that holds the keys
+    python -m almanac benchmark RUN [--against FILE]  what a run did, cost and how good it was. Free
     python -m almanac undo    TRIP                 take back an album, if nobody has changed it
 """
 from __future__ import annotations
@@ -28,7 +29,7 @@ def main(argv=None) -> None:
     p = argparse.ArgumentParser(prog="almanac", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--config", default=os.environ.get("ALMANAC_CONFIG", "almanac.toml"))
     sub = p.add_subparsers(dest="command", required=True)
-    for name in ("migrate", "check", "build", "quality", "serve", "watch", "work", "undo"):
+    for name in ("migrate", "check", "build", "quality", "serve", "watch", "work", "undo", "benchmark"):
         s = sub.add_parser(name)
         if name in ("check", "build", "quality", "serve"):
             s.add_argument("--user", required=True, help="Immich user name or id")
@@ -48,6 +49,9 @@ def main(argv=None) -> None:
             s.add_argument("--once", action="store_true", help="stop when nothing is ready")
         if name == "undo":
             s.add_argument("trip")
+        if name == "benchmark":
+            s.add_argument("run", type=int, help="number of the run")
+            s.add_argument("--against", type=Path, help="what this command printed for an earlier run")
     a = p.parse_args(argv)
     settings, dsn = Settings.load(Path(a.config)), env_secret("ALMANAC_DSN")
     if a.command == "work":
@@ -62,6 +66,17 @@ def main(argv=None) -> None:
             n = conn.execute("SELECT count(*) FROM almanac.job WHERE kind='publish' AND payload->>'trip'=%s", (a.trip,)).fetchone()[0]
             Queue(conn).enqueue("publish", f"{a.trip}:{n}", {"trip": a.trip, "undo": True})
             return print("queued: the worker takes the album back, unless somebody has changed it")
+        if a.command == "benchmark":
+            import json
+
+            from almanac import benchmark
+            new = benchmark.of(conn, a.run)
+            if not a.against:
+                return print(json.dumps(new, indent=1))
+            show = lambda x: "-" if x is None else f"{x:,.4g}"
+            for name, now, before in benchmark.against(new, json.loads(a.against.read_text())):
+                print(f"{show(before):>10} {show(now):>10}  {name}")
+            return None
         from almanac import health
         from almanac.pipeline import Pipeline
         from almanac.source.db import ImmichDB

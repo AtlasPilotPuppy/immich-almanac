@@ -66,3 +66,5 @@ files at the provider for up to a day, and are deleted as soon as the answers ar
 3. The checks before sending (still shared, not held back, not refused) are made when the file is written. What is taken back later can only be ignored
    when the answer comes, not unsent: that is new, and the page has to say so.
 4. Delete input and output files at once, and note in the ledger that they are gone. A file that could not be deleted is tried again and shown.
+
+What a whole run cost in the end is in [benchmark](benchmark.md).

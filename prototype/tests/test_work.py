@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from almanac import choose, instance, profile, watch, work, worker
+from almanac import benchmark, choose, instance, profile, watch, work, worker
 from almanac.jobs import Queue
 from almanac.ledger import LIMIT, Ledger
 from almanac.models import Reply
@@ -306,3 +306,22 @@ def test_texts_from_a_sheet_that_was_drawn_anew_are_in_the_price(world, admin): 
     assert not again() and world.conn.execute("SELECT count(*) FROM almanac.caption_text").fetchone()[0]
     world.conn.execute("UPDATE almanac.caption SET sheets = (SELECT jsonb_object_agg(k, '') FROM jsonb_object_keys(sheets) k)")
     assert again()["occasion"] == world.conn.execute("SELECT count(*) FROM almanac.caption WHERE kind='occasion'").fetchone()[0]
+
+
+def test_a_run_can_be_held_against_an_earlier_one(world, admin):  # noqa: F811
+    begun(world, admin)
+    turn(world, All())
+    run = world.conn.execute("SELECT max(id) FROM almanac.work").fetchone()[0]
+    b = benchmark.of(world.conn, run)
+    count = lambda q: world.conn.execute(q).fetchone()[0]
+    assert b["cost"]["write"]["n"] == b["write"]["all"]["n"] == count("SELECT count(*) FROM almanac.caption_text") > 0
+    assert b["cost"]["label"]["n"] == count("SELECT count(DISTINCT moment_id) FROM almanac.answer WHERE source <> 'person'") > 0
+    assert b["cost"]["usd"] == pytest.approx(float(count("SELECT sum(cost_usd) FROM almanac.model_call")), abs=0.001)
+    assert sum(x["n"] for x in b["write"]["by kind"].values()) == b["write"]["all"]["n"]
+    said = json.dumps(b)
+    assert not any(str(u) in said for u in (world.a, world.b)) and json.loads(said) == b  # numbers only, and it can be kept as a file
+    changed = json.loads(said)
+    changed["cost"]["usd"] += 1
+    assert [k for k, now, before in benchmark.against(b, changed) if now != before] == ["cost / usd"]
+    with pytest.raises(ValueError):
+        benchmark.of(world.conn, run + 1)
