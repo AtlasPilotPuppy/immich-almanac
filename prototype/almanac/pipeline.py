@@ -400,12 +400,13 @@ class Pipeline:
         return libraries, others
 
     def met(self, libraries) -> set:
-        """{(two owners, day)}: one took a photo of the other, away from a home of both."""
-        users, out = self.db.user_names(), set()
+        """{(two owners, day)}: one took a photo of the other, away from a home of both. By the names the owner of the photo gave: whom somebody else
+        joined with whom must not put two people's photos together."""
+        users, out, given = self.db.user_names(), set(), people.own_names(self)
         first = {o: (users.get(o, "").split() or [""])[0].casefold() for o in libraries}
         for o, p in libraries.items():
             at = {i: n for n, i in enumerate(p.rows["id"])}
-            for asset, _, name in self.db.named_faces(o, self.settings.date_floor) if len(libraries) > 1 else ():
+            for asset, _, name in self.db.named_faces(o, self.settings.date_floor, {p: n for (x, p), n in given.items() if x == o}) if len(libraries) > 1 else ():
                 n = at.get(asset)
                 if n is None or not p.counts(n) or np.isnan(p.place[n, 0]):
                     continue

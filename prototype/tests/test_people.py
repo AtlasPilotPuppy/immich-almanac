@@ -256,3 +256,19 @@ def test_likely_faces_are_offered_until_somebody_says_no():
     said.append((known, looks))
     assert [x[1] for x in people.maybe(pipe, among)[0][2]] == [small]
     assert people.maybe(pipe, {(a, known), (a, twin)}) == []
+
+
+def test_a_link_by_hand_puts_nobody_on_a_trip(two):
+    """Who is joined with whom is for names. Whose photos go together, and who gets an album, rests on names the owner of the photo gave."""
+    world, mine, theirs, leo = two
+    c, pipe = world.conn, world.pipe
+    c.execute("UPDATE public.\"user\" SET name = CASE id WHEN %s THEN 'Ada' WHEN %s THEN 'Bo' ELSE 'Cy' END", (world.a, world.b))
+    of_a = "Ada"
+    c.execute('UPDATE public.person SET name=%s WHERE "personGroupId"=%s', (of_a, mine))  # a's own face in a's library
+    c.execute("UPDATE public.person SET name='' WHERE \"personGroupId\"=%s", (leo,))
+    people.link(pipe, world.a, (world.a, mine), (world.b, leo))  # a says: somebody in b's photos is me
+    assert people.names(c, world.b)[leo] == of_a, "the name is shown"
+    libraries = pipe.pool(world.group())[0]
+    assert set(libraries) == {world.a, world.b} and not pipe.met(libraries)
+    c.execute('UPDATE public.person SET name=%s WHERE "personGroupId"=%s', (of_a, leo))  # b says so too
+    assert {k for k, _ in pipe.met(libraries)} == {frozenset((world.a, world.b))}
