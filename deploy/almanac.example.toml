@@ -21,6 +21,7 @@ look_first = true            # a person looks at every contact sheet before it i
 share_partners = true        # partners who share both ways are one library
 share_albums = true          # photos in an album that everyone in the group is in count too
 gets = "members"             # who gets the album of a trip: "members", "there" (everybody with an account who was there) or "ask"
+mail_to = "guests"            # who is chosen for a mail when an album is shared: "guests", or "all" for those with an account in it too
 guest_upload = false         # may guests without an account add photos through their link?
 db_write = false             # names, tags and stars straight into Immich's database where a key is missing (needs almanac_rw)
 # map_url = "https://tiles.openfreemap.org"   # background of the maps, fetched by this server. Without it: a plain ground

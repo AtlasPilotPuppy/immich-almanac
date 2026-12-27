@@ -193,7 +193,7 @@ def who(conn, pipe, user: UUID, photo: UUID, owners: list[UUID]) -> list[str]:
     rows = conn.execute("SELECT m.owner_id, a.print FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.asset_id=%s", (photo,)).fetchall()
     if any(r[1] for r in rows) or not profile.judges_told([profile.load(conn, o) for o in {user, *owners, *(r[0] for r in rows)}], pipe.settings):
         return []
-    return list(dict.fromkeys(n.split()[0] for _, n, _ in pipe.db.face_boxes([photo]) if n and n.split()))
+    return list(dict.fromkeys(n.split()[0] for _, n, _ in pipe.db.face_boxes([photo], {}) if n and n.split()))
 
 
 def _tags(line: str) -> str:

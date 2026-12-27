@@ -203,6 +203,21 @@ class ImmichDB:
             WHERE NOT p."isHidden" AND f."deletedAt" IS NULL AND f."assetDeletedAt" IS NULL AND f."isVisible" AND f."assetVisibility" = 'timeline'
             GROUP BY 1, 2, 3 HAVING count(*) >= %s ORDER BY 1, 2""", (least,)).fetchall()
 
+    def named_looks(self, more: list[UUID]) -> list[tuple]:
+        """(owner, person, name or '', faces, average face, small picture) of everybody with a name in Immich, and of these."""
+        return self.conn.execute("""SELECT p."ownerId", p."personGroupId", p.name, count(*), avg(s.embedding)::real[], p."thumbnailPath"
+            FROM public.person p JOIN public.asset_face f ON f."personGroupId" = p."personGroupId" AND f."ownerId" = p."ownerId" JOIN public.face_search s ON s."faceId" = f.id
+            WHERE (p.name <> '' OR p."personGroupId" = ANY(%s)) AND f."deletedAt" IS NULL AND f."isVisible" GROUP BY 1, 2, 3, 6""", (more,)).fetchall()
+
+    def persons(self, people: list[UUID]) -> dict[tuple[UUID, UUID], str]:
+        """{(owner, person): name or ''} for those of these whom Immich still has."""
+        return {(o, p): n for o, p, n in self.conn.execute('SELECT "ownerId", "personGroupId", name FROM public.person WHERE "personGroupId" = ANY(%s)', (people,))}
+
+    def faces_on(self, photos: list) -> list[tuple[UUID, UUID, UUID]]:
+        """(photo, its owner, person) for every visible face of somebody Immich tells apart, also one without a name."""
+        return self.conn.execute("""SELECT DISTINCT f."assetId", f."ownerId", f."personGroupId" FROM public.asset_face f JOIN public.person p ON p."personGroupId" = f."personGroupId" AND p."ownerId" = f."ownerId"
+            WHERE f."assetId" = ANY(%s::uuid[]) AND f."deletedAt" IS NULL AND f."isVisible" AND NOT p."isHidden" """, (photos,)).fetchall()
+
     def face_picture(self, owner: UUID, person: UUID) -> str | None:
         row = self.conn.execute("""SELECT "thumbnailPath" FROM public.person WHERE "ownerId"=%s AND "personGroupId"=%s AND NOT "isHidden\"""", (owner, person)).fetchone()
         return row and row[0]
@@ -314,13 +329,15 @@ class ImmichDB:
                       e."exifImageWidth", e."exifImageHeight", e.latitude, e.longitude, a."fileCreatedAt"
             FROM public.asset a JOIN public.asset_exif e ON e."assetId" = a.id WHERE a.id = ANY(%s::uuid[])""", (ids,))}
 
-    def face_boxes(self, ids: list) -> list[tuple[UUID, str | None, float]]:
-        """(photo, name its owner gave or None, middle of the face from 0 at the left to 1) for every visible face."""
-        return self.conn.execute("""SELECT f."assetId", CASE WHEN p."isHidden" THEN NULL ELSE NULLIF(p.name, '') END,
+    def face_boxes(self, ids: list, said: dict | None = None) -> list[tuple[UUID, str | None, float]]:
+        """(photo, name or None, middle of the face from 0 at the left to 1) for every visible face. said: instead of the names that count for all;
+        {} for only those the photo's owner gave in Immich."""
+        said = self.called() if said is None else said
+        return self.conn.execute("""SELECT f."assetId", CASE WHEN p."isHidden" THEN NULL ELSE NULLIF(COALESCE(s.name, p.name), '') END,
               (f."boundingBoxX1" + f."boundingBoxX2") / 2.0::float8 / GREATEST(f."imageWidth", 1)
             FROM public.asset_face f JOIN public.asset a ON a.id = f."assetId" AND a."ownerId" = f."ownerId"
-            LEFT JOIN public.person p ON p."personGroupId" = f."personGroupId" AND p."ownerId" = f."ownerId"
-            WHERE f."assetId" = ANY(%s::uuid[]) AND f."deletedAt" IS NULL AND f."isVisible" ORDER BY f."assetId", f."boundingBoxX1", f.id""", (ids,)).fetchall()
+            LEFT JOIN public.person p ON p."personGroupId" = f."personGroupId" AND p."ownerId" = f."ownerId" LEFT JOIN unnest(%s::uuid[], %s::text[]) AS s(person, name) ON s.person = f."personGroupId"
+            WHERE f."assetId" = ANY(%s::uuid[]) AND f."deletedAt" IS NULL AND f."isVisible" ORDER BY f."assetId", f."boundingBoxX1", f.id""", (list(said), list(said.values()), ids)).fetchall()
 
     def face_frames(self, ids: list) -> list[tuple]:
         """(photo, left, top, right, bottom) from 0 to 1, for every visible face."""

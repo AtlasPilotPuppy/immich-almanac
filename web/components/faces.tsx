@@ -20,7 +20,7 @@ const Round = ({ x, onClick }: { x: Face; onClick: () => void }) => (
     <span className="text-muted-foreground">{count(x.photos, "photo")}</span>
   </button>);
 
-function One({ x, names, put, close }: { x: Face; names: Record<string, string>; put: (f: Faces) => void; close: () => void }) {
+export function One({ x, names, put, close }: { x: Face; names: Record<string, string>; put: (f: Faces) => void; close: () => void }) {
   const { data } = useSWR<{ photos: string[] }, Error>(["face", x.person], () => post<{ photos: string[] }>("faces", { person: x.person, photos: true }), { revalidateOnFocus: false });
   const [text, setText] = useState(x.name), [busy, setBusy] = useState(false), ideas = [...new Set([x.called, ...x.others.map((o) => o.name)])].filter((n) => n && n !== text);
   const say = async (body: object, done: string, stay = false) => { setBusy(true); const f = await tell<Faces>("faces", { person: x.person, ...body }); setBusy(false); if (f) { put(f); toast.success(done); if (!stay) close(); } };

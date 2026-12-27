@@ -297,7 +297,7 @@ def test_judges_know_first_names_only_if_everybody_concerned_agreed(world):  # n
         world.pipe.build(g, 0)
     photo, owner = world.conn.execute("SELECT a.asset_id, m.owner_id FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.left_out IS NULL AND NOT a.print LIMIT 1").fetchone()
     other = world.b if owner == world.a else world.a
-    world.pipe.db = SimpleNamespace(face_boxes=lambda ids: [(ids[0], "Zoe Miller", 0.2), (ids[0], None, 0.4), (ids[0], "Zoe Miller", 0.6), (ids[0], "Ben", 0.8)])
+    world.pipe.db = SimpleNamespace(face_boxes=lambda ids, said=None: [(ids[0], "Zoe Miller", 0.2), (ids[0], None, 0.4), (ids[0], "Zoe Miller", 0.6), (ids[0], "Ben", 0.8)])
     who = lambda user=owner: ask.who(world.conn, world.pipe, user, photo, [owner])
     def level(person, x):
         p = profile.load(world.conn, person)

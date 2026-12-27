@@ -6,11 +6,12 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections import Counter, defaultdict
 from uuid import UUID
 
 import httpx
 
-from almanac import late, lend, mail, readers, taxonomy, vault
+from almanac import late, lend, mail, people, readers, taxonomy, vault
 from almanac.jobs import NotReady, Queue
 from almanac.publish import albums
 from almanac.source.api import ImmichAPI
@@ -24,12 +25,17 @@ def contacts(pipe) -> list[dict]:
     """For everybody who may use this page, and for nobody else."""
     c, names = pipe.conn, pipe.db.user_names()
     who = {(o, p): w for o, p, w in c.execute("SELECT owner_id, person, who FROM almanac.face_name").fetchall()}
-    return [{"id": str(i), "name": n, "email": e, "owner": o and str(o), "person": p and str(p), "same": str(who.get((o, p), p)) if p else None, "by": names.get(b, "")}
-            for i, n, e, o, p, b in c.execute("SELECT id, name, email, person_owner, person, said_by FROM almanac.contact ORDER BY lower(name), at")]
+    return [{"id": str(i), "name": n, "email": e, "owner": o and str(o), "person": p and str(p), "same": str(who.get((o, p), p)) if p else None, "by": names.get(b, ""), "send": s}
+            for i, n, e, o, p, b, s in c.execute("SELECT id, name, email, person_owner, person, said_by, send FROM almanac.contact ORDER BY lower(name), at")]
 
 
 def keep(pipe, user: UUID, body: dict) -> str:
-    """A new contact, or another name, address or face for one that is there."""
+    """A new contact, or another name, address or face for one that is there. send alone: whether they are offered albums."""
+    if "send" in body:
+        if body["send"] not in ("yes", "ask", "no"):
+            raise ValueError("unknown choice")
+        pipe.conn.execute("UPDATE almanac.contact SET send=%s WHERE id=%s", (body["send"], UUID(str(body["id"]))))
+        return str(body["id"])
     name, email = taxonomy.tidy(str(body.get("name") or ""))[:80], str(body.get("email") or "").strip()
     if not name or not ADDRESS.fullmatch(email):
         raise ValueError("a name and a mail address, please")
@@ -59,11 +65,19 @@ def letter(pipe, user: UUID, trip: str, upload: bool) -> dict:
     title, me = pipe.trip(trip, viewer=user)["title"], pipe.db.user_names().get(user, "").strip()
     first = me.split()[0] if me else ""
     more = "\n\nYou can also add your own photos there: open the link and use the upload button at the top." if upload else ""
-    return {"subject": f"Photos: {title}", "body": f"Hello {{name}},\n\n{first or 'Somebody'} shares the album “{title}” with you:\n{HERE}{more}\n\nThis link is yours. Whoever has it can open the album, so please do not pass it on.\n"}
+    return {"subject": f"Photos: {title}", "body": f"Hello {{name}},\n\n{first or 'Somebody'} shares the album “{title}” with you:\n{HERE}{more}\n\nThis link is yours. Whoever has it can open the album, so please do not pass it on.\n",
+            "inside": f"Hello {{name}},\n\nthe album “{title}” is ready in Immich:\n{HERE}\n"}
 
 
-def invite(pipe, user: UUID, trip: str, contacts_: list[UUID], upload: bool, send: dict | None) -> int:
-    """A link for each of these. send: {"subject", "body"} exactly as it was shown; None: no mail, the links are passed on by hand."""
+def inside(pipe, trip: str) -> set[UUID]:
+    """Those with an account who have the album of this trip, or get it."""
+    members, more = pipe.conn.execute("SELECT members, readers FROM almanac.trip WHERE id=%s", (trip,)).fetchone()
+    return {*members, *more}
+
+
+def invite(pipe, user: UUID, trip: str, contacts_: list[UUID], upload: bool, send: dict | None, tell: list[UUID] = ()) -> int:
+    """A link for each of these. send: {"subject", "body", "inside"} exactly as it was shown; None: no mail, the links are passed on by hand.
+    tell: those with an account who get a mail about the album they have; "inside" is their text."""
     if no := readers.against(pipe, trip):
         raise ValueError(f"{' and '.join(pipe.db.user_names().get(o, 'somebody') for o in no)} said no to sharing their photos of trips, and has photos in this one")
     if upload and not pipe.settings.guest_upload:
@@ -73,7 +87,17 @@ def invite(pipe, user: UUID, trip: str, contacts_: list[UUID], upload: bool, sen
     subject, body = (" ".join(str(send["subject"]).split())[:200], str(send["body"])[:5000]) if send else (None, None)
     if send and (not subject or HERE not in body):
         raise ValueError(f"the text needs {HERE} where the link goes")
+    if tell and (not send or HERE not in (words := str(send.get("inside", ""))[:5000])):
+        raise ValueError(f"the text for those with an account needs {HERE} where the address of the album goes")
+    if not set(tell) <= inside(pipe, trip):
+        raise ValueError("only those who have the album are told about it")
     n = 0
+    for u in dict.fromkeys(tell):
+        name = pipe.db.user_names().get(u, "").strip()
+        pipe.conn.execute("INSERT INTO almanac.album_mail (trip_id, user_id, subject, body, said_by) VALUES (%s,%s,%s,%s,%s) ON CONFLICT (trip_id, user_id) DO UPDATE SET subject=excluded.subject, body=excluded.body, "
+                          "said_by=excluded.said_by, sent_at=NULL, at=now()", (trip, u, subject, words.replace("{name}", name.split()[0] if name else ""), user))
+        Queue(pipe.conn).enqueue("mail", f"{trip}:{u}", {"trip": trip, "member": str(u)}, again=True)
+        n += 1
     for c in contacts_:
         row = pipe.conn.execute("INSERT INTO almanac.guest_link (trip_id, contact, name, email, upload, subject, body, said_by) SELECT %s, id, name, email, %s, %s, replace(%s, '{name}', split_part(name, ' ', 1)), %s FROM almanac.contact WHERE id=%s "
                                 "ON CONFLICT (trip_id, contact) WHERE state <> 'ended' DO UPDATE SET subject=excluded.subject, body=excluded.body, email=excluded.email, name=excluded.name, sent_at=NULL, said_by=excluded.said_by "
@@ -105,11 +129,64 @@ def shown(pipe, user: UUID, trip: str) -> dict:
     for x in strangers:
         same = who.get((x["owner"], x["person"]), x["person"])
         x["contact"] = next((k["id"] for k in kept if k["person"] == x["person"] or k["same"] == same), None) or next((k["id"] for k in kept if k["name"].casefold() == x["name"].casefold()), None)
-    return {**late.shown(pipe, trip), "gets": s.gets, "status": status, "upload": s.guest_upload, "mail": bool(does and does[0].get("mail")), "no": [names.get(o, "") for o in readers.against(pipe, trip)],
+    return {**late.shown(pipe, trip), "gets": s.gets, "status": status, "upload": s.guest_upload, "mail_to": s.mail_to, "told": {str(u): at and at.isoformat() for u, at in c.execute("SELECT user_id, sent_at FROM almanac.album_mail WHERE trip_id=%s", (trip,))}, "mail": bool(does and does[0].get("mail")), "no": [names.get(o, "") for o in readers.against(pipe, trip)],
             "people": [{"id": str(u), "name": n, "of": u in members, "gets": u in members or u in now, "photos": there.get(u, 0), "said": said.get(u)} for u, n in sorted(names.items(), key=lambda x: x[1].casefold())],
             "seen": strangers, "contacts": kept, "letter": letter(pipe, user, trip, s.guest_upload),
             "guests": [{"id": str(i), "contact": k and str(k), "name": n, "email": e, "upload": up, "made": st == "made", "mail": b, "sent": at and at.isoformat(), "url": vault.unseal(s, sealed) if sealed else None, "problem": jobs.get(str(i))}
                        for i, k, n, e, up, st, b, at, sealed in c.execute("SELECT id, contact, name, email, upload, state, body IS NOT NULL, sent_at, sealed FROM almanac.guest_link WHERE trip_id=%s AND state <> 'ended' ORDER BY at", (trip,))]}
+
+
+def _seen(pipe, user: UUID) -> tuple[dict, list]:
+    """({trip: (title, first day, photos)}, faces on them), of this person's trips and only from photos they can open."""
+    trips = {t: (title, day, set()) for t, title, day in pipe.conn.execute("SELECT id, title, first_day FROM almanac.trip WHERE %s = ANY(members) AND parent IS NULL AND status <> 'refused'", (user,))}
+    for t, a in pipe.conn.execute("SELECT x.trip_id, a.asset_id FROM almanac.trip_moment x JOIN almanac.moment_asset a ON a.moment_id = x.moment_id WHERE x.trip_id = ANY(%s) AND a.left_out IS NULL", (list(trips),)):
+        trips[t][2].add(a)
+    open_ = pipe.db.visible_to(user, list(set().union(*(p for *_, p in trips.values()))))
+    return trips, [x for x in pipe.db.faces_on(list(open_))]
+
+
+def faces_open(pipe, user: UUID) -> dict[UUID, UUID]:
+    """{person: in whose library} of every face this person may see a picture of: from trips they were on."""
+    return {p: o for _, o, p in _seen(pipe, user)[1]}
+
+
+def company(pipe, user: UUID) -> dict:
+    """Everybody recognised on this person's trips: who has an account, who has an address here, and who is still without a name."""
+    trips, faces = _seen(pipe, user)
+    c, users, given, known = pipe.conn, pipe.db.user_names(), people.own_names(pipe), readers.accounts(pipe)
+    same = {(o, p): (w, n) for o, p, w, n in c.execute("SELECT owner_id, person, who, name FROM almanac.face_name")}
+    own = pipe.db.person_names(list({p for *_, p in faces}))
+    where, them = defaultdict(set), {}
+    for t, (_, _, photos) in trips.items():
+        for a in photos:
+            where[a].add(t)
+    for a, o, p in faces:
+        who, name = same.get((o, p), (p, own.get((o, p), "")))
+        x = them.setdefault(who, {"name": "", "faces": {}, "photos": set(), "trips": set()})
+        x["name"] = x["name"] or name.strip()
+        x["faces"][o, p] = x["faces"].get((o, p), 0) + 1
+        x["photos"].add(a)
+        x["trips"] |= where[a]
+    kept, out = contacts(pipe), {"people": [], "accounts": [], "unnamed": []}
+    links = Counter(k for k, in c.execute("SELECT contact FROM almanac.guest_link WHERE state <> 'ended' AND contact IS NOT NULL"))
+    for who, x in them.items():
+        # The face to show, and to keep an address with: one that has the name in its own library, before one that only looks like it.
+        o, p = max(x["faces"], key=lambda k: (k in given or k in own, k[0] == user, x["faces"][k]))
+        account = who if who in users else known.get(people._first(x["name"])) if x["name"] else None
+        row = {"person": str(p), "owner": str(o), "name": x["name"], "photos": len(x["photos"]), "trips": [{"id": t, "title": trips[t][0], "day": trips[t][1].isoformat()} for t in sorted(x["trips"], key=lambda t: trips[t][1], reverse=True)]}
+        if account:
+            out["accounts"].append({**row, "user": str(account)})
+        elif x["name"]:
+            k = next((k for k in kept if k["same"] in (str(who), str(p))), None) or next((k for k in kept if k["name"].casefold() == x["name"].casefold()), None)
+            out["people"].append({**row, "contact": k and k["id"], "albums": links[UUID(k["id"])] if k else 0})
+        elif o == user and len(x["photos"]) >= readers.SEEN:  # only its owner can name it
+            out["unnamed"].append(row)
+    for v in out.values():
+        v.sort(key=lambda r: (-len(r["trips"]), -r["photos"]))
+    accounts = {}
+    for r in out["accounts"]:  # one account, though its faces were not joined
+        accounts.setdefault(r["user"], r)
+    return {"people": out["people"], "accounts": list(accounts.values()), "unnamed": out["unnamed"][:24], "contacts": kept, "names": people.kept(pipe, user, pipe.db.is_admin(user)), "same": pipe.settings.same_people}
 
 
 # --- the worker's part -------------------------------------------------------------------------------------------
@@ -127,6 +204,8 @@ def do(conn, settings, key_of, payload: dict) -> None:
         if not key or not account:
             raise NotReady("there is no Immich key of this person yet" if account else "no mail account is set up yet")
         return mail.send(account, ImmichAPI(settings.immich_url, key).email(), "A test from Almanac", "Mail to guests works.\n")
+    if payload.get("member"):
+        return _tell(conn, settings, key_of, payload["trip"], UUID(payload["member"]))
     i = UUID(payload["link"])
     trip, name, email, upload, album, link, sealed, state, subject, body, sent = conn.execute(
         "SELECT trip_id, name, email, upload, album_id::text, link_id::text, sealed, state, subject, body, sent_at FROM almanac.guest_link WHERE id=%s", (i,)).fetchone()
@@ -168,6 +247,30 @@ def do(conn, settings, key_of, payload: dict) -> None:
             except mail.NotSent:
                 conn.execute("UPDATE almanac.guest_link SET sent_at=NULL WHERE id=%s", (i,))
                 raise
+
+
+def _tell(conn, settings, key_of, trip: str, user: UUID) -> None:
+    """A mail to somebody with an account about an album they have. Immich says to which address."""
+    subject, body, sent = conn.execute("SELECT subject, body, sent_at FROM almanac.album_mail WHERE trip_id=%s AND user_id=%s", (trip, user)).fetchone()
+    if sent:
+        return
+    if not (made := albums._made(conn, trip)):
+        raise NotReady("the album is made first")
+    if not (account := post()):
+        raise NotReady("no mail account is set up yet")
+    api = ImmichAPI(settings.immich_url, key_of(made[1]) or _none())
+    album = made[2]["album_id"]
+    to = next((x["user"].get("email") for x in api.album(album)["albumUsers"] if x["user"]["id"] == str(user)), None)
+    if not to:
+        raise NotReady("this person is not in the album yet")
+    if not (base := api.address()):
+        raise NotReady("Immich does not say under which address it is reached from outside (its settings, Server, External domain); that comes first")
+    if conn.execute("UPDATE almanac.album_mail SET sent_at=now() WHERE trip_id=%s AND user_id=%s AND sent_at IS NULL", (trip, user)).rowcount:
+        try:
+            mail.send(account, to, subject, body.replace(HERE, f"{base}/albums/{album}"))
+        except mail.NotSent:
+            conn.execute("UPDATE almanac.album_mail SET sent_at=NULL WHERE trip_id=%s AND user_id=%s", (trip, user))
+            raise
 
 
 def _none():

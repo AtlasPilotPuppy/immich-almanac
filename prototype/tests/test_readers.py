@@ -184,3 +184,70 @@ def test_a_password_never_goes_out_in_the_clear():
         mail.send(account, "b@example.org", "Grüße", "Täxt\n")
         assert "rcpt to:<b@example.org>" in map(str.lower, server.got) and any(re.match("Subject: =\\?utf-8", x) for x in server.got)
         server.shutdown()
+
+
+def test_an_address_is_kept_with_the_face_that_has_the_name(there, monkeypatch):  # noqa: F811
+    """A guest is named in one library and only recognised in the other: the page offers the face with the name, whichever comes first."""
+    world, *_ = there
+    pipe, named, other = world.pipe, uuid4(), uuid4()
+    photos = {o: [str(a) for a, in world.conn.execute("SELECT a.asset_id FROM almanac.trip_moment x JOIN almanac.moment m ON m.id=x.moment_id JOIN almanac.moment_asset a ON a.moment_id=m.id WHERE x.trip_id=%s AND m.owner_id=%s", (world.trip, o))] for o in (world.a, world.b)}
+    assert all(photos.values()), "both libraries have photos on this trip"
+    for who in {world.a: named, world.b: other}, {world.a: other, world.b: named}:
+        holder = next(o for o, p in who.items() if p == named)
+        monkeypatch.setattr(pipe.db, "named_faces", lambda o, since, said=None: [(a, str(who[o]), "Guest One") for a in photos.get(o, [])] if said is None else [])
+        monkeypatch.setattr(pipe.db, "person_names", lambda ps: {(holder, named): "Guest One"} if named in ps else {})
+        x, = readers.seen(pipe, world.trip)[1]
+        assert (x["owner"], x["person"]) == (str(holder), str(named))
+        assert guests.keep(pipe, world.a, {"name": "Guest One", "email": "one@example.org", "owner": x["owner"], "person": x["person"]})
+
+
+def test_everybody_in_the_album_can_be_told_too(there, monkeypatch):  # noqa: F811
+    world, guest, near, _ = there
+    pipe, site, sent = world.pipe, Site(world.pipe, world.a), []
+    api, album = published(world, world.a, near)
+    monkeypatch.setattr(guests, "ImmichAPI", lambda *_: api)
+    monkeypatch.setattr(guests.mail, "send", lambda *a: sent.append(a[1:]))
+    monkeypatch.setattr(Immich, "album", lambda self, a: {"albumName": "T", "albumUsers": [{"user": {"id": u, "email": f"{u[:4]}@example.org"}, "role": "editor"} for u in [str(world.a), str(world.b)]]})
+    letter = site.post("guests", {"trip": world.trip})["letter"]
+    with pytest.raises(ValueError, match="only those"):
+        site.post("guests", {"trip": world.trip, "tell": [str(world.stranger)], "letter": letter})
+    with pytest.raises(ValueError, match="account"):
+        site.post("guests", {"trip": world.trip, "tell": [str(world.b)], "letter": {**letter, "inside": "no address"}})
+    assert site.post("guests", {"trip": world.trip, "tell": [str(world.b)], "letter": letter})["told"] == {str(world.b): None}
+    monkeypatch.setenv("ALMANAC_SMTP", json.dumps({"host": "h", "port": 1, "from": "a@example.org"}))
+    job = Queue(world.conn).claim("mail")
+    guests.do(world.conn, pipe.settings, lambda u: "key", job.payload), guests.do(world.conn, pipe.settings, lambda u: "key", job.payload)
+    (to, _, body), = sent
+    assert to == f"{str(world.b)[:4]}@example.org" and f"https://photos.example.org/albums/{album}" in body and "/share/" not in body
+    assert "example" not in str(world.conn.execute("SELECT * FROM almanac.album_mail").fetchall()), "their address is not kept"
+
+
+def test_faces_from_trips_only_for_those_who_were_there(there, monkeypatch):  # noqa: F811
+    world, *_ = there
+    pipe, person = world.pipe, uuid4()
+    photo, owner = world.conn.execute("SELECT a.asset_id, m.owner_id FROM almanac.trip_moment x JOIN almanac.moment m ON m.id=x.moment_id JOIN almanac.moment_asset a ON a.moment_id=m.id WHERE x.trip_id=%s AND a.left_out IS NULL LIMIT 1", (world.trip,)).fetchone()
+    monkeypatch.setattr(pipe.db, "faces_on", lambda ids: [(photo, owner, person)] if photo in ids else [])
+    monkeypatch.setattr(pipe.db, "person_names", lambda ps: {(owner, person): "Vera Q"} if person in ps else {})
+    site = Site(pipe, world.a)
+    row, = site.post("company", {})["people"]
+    assert (row["name"], row["person"], [t["id"] for t in row["trips"]]) == ("Vera Q", str(person), [world.trip])
+    c = guests.keep(pipe, world.a, {"name": "Vera Q", "email": "v@example.org", "owner": str(owner), "person": str(person)})
+    site.post("contact", {"id": c, "send": "yes"})
+    now = site.post("company", {})
+    assert now["people"][0]["contact"] == c and now["contacts"][0]["send"] == "yes" and not world.conn.execute("SELECT 1 FROM almanac.job WHERE kind='mail'").fetchone()
+    world.conn.execute("INSERT INTO almanac.known_face (owner_id, person, name, look, photos, picture) VALUES (%s,%s,'Vera Q','{1}',1,'\\x01')", (owner, person))
+    assert site.picture(f"seen/{person}.jpg") == b"\x01" and Site(pipe, world.stranger).picture(f"seen/{person}.jpg") is None
+    assert Site(pipe, world.stranger).post("company", {})["people"] == []
+
+
+def test_the_server_takes_everything_the_pages_ask_for():
+    import inspect
+    from pathlib import Path
+
+    from almanac import web
+    handled = set(re.findall(r'"([a-z]+)"', " ".join(re.findall(r"if path (?:==|in) [^:]+", inspect.getsource(web.Site.post)))))
+    assert handled <= set(web.SAID), "handled, but refused before it gets there"
+    pages = Path(web.__file__).parents[3] / "web"
+    asked = {w for d in ("app", "components", "lib") for f in (pages / d).rglob("*.ts*") for w in re.findall(r'\b(?:tell|post)(?:<[^(]*>)?\("([a-z]+)"', f.read_text())}
+    server = inspect.getsource(web) + inspect.getsource(web.Admin)
+    assert asked and not {w for w in asked if w not in web.SAID and f'"{w}"' not in server.replace(inspect.getsource(web.Site), "")}

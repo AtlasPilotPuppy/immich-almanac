@@ -71,6 +71,7 @@ The new pages are in `web/`: Next.js, exported as plain files, with shadcn/ui, R
 | Held back | what looks private, and what is no memory: screenshots, documents, photos of a screen or of film |
 | Tags | what the models saw, and what a person says instead |
 | Queue | what waits, for whom or for what, what failed and why, and "Try again" |
+| Faces | who was on trips with somebody: guests, their address and whether they get albums; people with an account; faces still to name |
 | Map | every photo somebody can open and whose place is known, by person and year |
 | Who, when, where | trips on a timeline with a row for each person, and on a map; "all together" or "any of them" |
 | Settings | where to begin, money, defaults for everybody |

@@ -45,8 +45,11 @@ once, and nobody is asked into an album that holds photos of somebody who said n
 **What people say about a trip.** Albums linked to a trip give their names to the caption writers, and so does what somebody says a day was. Both are only sent where names may be.
 
 **One person in several libraries.** Immich recognises faces for each account alone. With `same_people` (off by default) the average faces are compared on this server, so a
-name one person gave is used for the same face in another library: in titles, in captions, and so in what goes to a caption writer if that is allowed. Nothing about faces
-leaves the server. Anybody can say "not the same" for somebody in their own photos. Names given on the page are written into Immich only for the person who gave them.
+name one person gave is used for the same face in another library: in titles, in captions, for who was on a trip, and for guests. Accounts that share faces in Immich itself (a cluster group) count that way without the setting.
+A new name is a new fact: the next run writes the texts it belongs to again, and its price says so. Photo judges hear only names the photo's owner gave. Nothing about faces leaves the server.
+
+**Kept faces.** Every named face is also in `almanac.known_face`: name, average face and small picture. "Regenerate people" in Immich deletes all its people with their names; whoever is
+clearly the same face afterwards gets the name back here at once, and in Immich when somebody presses the button on the Faces page. A name taken away in Immich is forgotten here too. Anybody can say "not the same" for somebody in their own photos. Names given on the page are written into Immich only for the person who gave them.
 
 **Who reads what the models said.** Only the people on a trip, and about a guest's photo only the guest, unless `open_words` is on (off by default): then everybody who can see the trip.
 
@@ -55,7 +58,8 @@ under a name the photo's owner gave, or with photos of their own from the same t
 nobody is added.
 
 **Guests without an account.** Names and mail addresses are kept in Almanac's database (`contact`), because Immich has no place for them. They never go to a model, and can be deleted. Each guest gets a link of their own; ending one leaves the others. **Whoever has a link can open
-the album**, so the page says so, and shows addresses and text before anything is sent. Links are kept encrypted. Mail goes only over an encrypted connection if there is a password. With `guest_upload` a guest may add photos; Immich
+the album**, so the page says so, and shows addresses and text before anything is sent. Links are kept encrypted. With `mail_to = "all"` those with an account in the album are chosen for a mail as well; Immich says to which address, and it is not kept.
+Faces from trips are shown only to those who were on them and can open the photos. "Always chosen" for a guest sends nothing by itself. Mail goes only over an encrypted connection if there is a password. With `guest_upload` a guest may add photos; Immich
 puts them into the library of the album's owner, so they count as the owner's, also for what may be sent to a model. They are recognised by arriving in the album in the same moment as in Immich. They say nothing about where the owner was.
 
 **The map** shows somebody only photos they can open in Immich, without those held back, and looks each up again before showing it. Its background comes from an online service only if `map_url` is set. This server asks for it, without anybody's name,

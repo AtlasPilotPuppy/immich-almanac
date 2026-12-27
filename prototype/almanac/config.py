@@ -101,6 +101,7 @@ class Settings:
     write_back: bool = False           # scores of album photos go into Immich as tags and stars
     gets: str = "members"              # who gets the album of a trip: "there" (everybody with an account who was there), "ask" (the page asks) or "members" (whose trip it is)
     map_url: str = ""                  # an online map service in the OpenMapTiles layout, asked by this server only: "https://tiles.openfreemap.org". Empty: none
+    mail_to: str = "guests"            # who hears of an album by mail when it is shared: "guests", or "all" for those with an account in it too
     guest_upload: bool = False         # guests without an account may add photos through their link
     db_write: bool = False             # where a key is missing or may not: names, tags and stars go straight into Immich's database, with a login that can do nothing else
     least: int | None = None           # new photos of all people together that a run by itself needs; None: worked out from the prices

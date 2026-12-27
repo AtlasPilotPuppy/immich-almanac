@@ -40,6 +40,9 @@ def seen(pipe, trip: str) -> tuple[dict[UUID, int], list[dict]]:
     for o, near in lend.near(pipe, trip).items():
         if o not in members and o in users and len(near) >= lend.FEWEST:
             out[o] = max(out.get(o, 0), len(near))
+    mine = {k for k, n in pipe.db.person_names([UUID(p) for f in faces.values() for _, p in f]).items() if n.strip()} | set(given)
+    for f in faces.values():  # an address is kept with the face that was given this name, not with one that only looks like it
+        f.sort(key=lambda x: (x[0], UUID(x[1])) not in mine)
     return out, [{"name": n, "photos": len(x), "owner": str(faces[n][0][0]), "person": faces[n][0][1]} for n, x in sorted(others.items(), key=lambda x: -len(x[1])) if len(x) >= SEEN]
 
 

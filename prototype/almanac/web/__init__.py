@@ -49,6 +49,7 @@ class Site:
         self._chose = 0.0
         self._listed: dict[UUID, float] = {}  # photos the tags page has just shown, and when
         self._library: where.Library | None = None
+        self._company: tuple[float, dict[UUID, UUID]] = (float("-inf"), {})  # faces from trips of theirs, and when that was looked up
         self._covers: dict[str, tuple[float, set[UUID]]] = {}  # the same for the pictures of a trip
         self.health_file = pipe.settings.data_dir / f"health-{user}.json"
 
@@ -262,6 +263,16 @@ class Site:
             path = self.pipe.db.face_picture(self.user, UUID(key)) if kind == "face" else self.pipe.db.thumbnails([UUID(key)])[0] if self.pipe.db.owners_of([UUID(key)]) == {self.user} and self.pipe.db.visible_to(self.user, [UUID(key)]) else None
             path = path and map_path(path, self.pipe.settings.path_map)
             return Path(path).read_bytes() if path and Path(path).is_file() else None
+        if kind == "seen" and re.fullmatch(r"[0-9a-f-]{36}", key):  # a face from a trip of theirs, also from the library of somebody else on it
+            if self._company[0] < time.monotonic() - 300:
+                self._company = (time.monotonic(), guests.faces_open(self.pipe, self.user))
+            person, owner = UUID(key), self._company[1].get(UUID(key))
+            path = owner and self.pipe.db.face_picture(owner, person)
+            path = path and map_path(path, self.pipe.settings.path_map)
+            if path and Path(path).is_file():
+                return Path(path).read_bytes()
+            row = owner and self.pipe.conn.execute("SELECT picture FROM almanac.known_face WHERE owner_id=%s AND person=%s", (owner, person)).fetchone()
+            return bytes(row[0]) if row and row[0] else None
         if kind == "people":
             h = self.health() or {"people": {"name_next": []}}
             path = next((x["picture"] for x in h["people"]["name_next"] if x["person"] == key), None)
@@ -332,8 +343,8 @@ class Site:
             if not self.pipe.conn.execute("SELECT 1 FROM almanac.guest_link WHERE id=%s AND trip_id=%s", (UUID(str(i)), trip)).fetchone():
                 raise ValueError("not a link of this trip")
             guests.end(self.pipe, UUID(str(i)))
-        elif body.get("contacts"):
-            guests.invite(self.pipe, self.user, trip, [UUID(str(x)) for x in body["contacts"][:50]], body.get("upload") is True, body.get("letter"))
+        elif body.get("contacts") or body.get("tell"):
+            guests.invite(self.pipe, self.user, trip, [UUID(str(x)) for x in body.get("contacts", [])[:50]], body.get("upload") is True, body.get("letter"), [UUID(str(x)) for x in body.get("tell", [])[:50]])
         return guests.shown(self.pipe, self.user, trip)
 
     def _tag_set(self, moment: str, change: bool = True) -> UUID | None:
@@ -420,6 +431,10 @@ class Site:
             else:
                 guests.keep(self.pipe, self.user, body)
             return {"contacts": guests.contacts(self.pipe)}
+        if path == "company":
+            if body.get("back") is True:
+                people.write_back(self.pipe, self.user, self.pipe.db.is_admin(self.user))
+            return guests.company(self.pipe, self.user)
         if path == "spots":
             return {**where.spots(self._where(), body), "names": {str(u): n for u, n in self.pipe.db.user_names().items()}, "map": bool(self.pipe.settings.map_url)}
         if path == "photos":
@@ -613,7 +628,7 @@ class People:
 
 
 SHOWN = ("journeys", "state", "progress", "trips", "sets", "captions", "quality", "stacks")
-SAID = ("spots", "photos", "profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "why", "lend", "faces", "words", "albums", "adding", "day", "score",
+SAID = ("company", "readers", "guests", "contact", "testmail", "spots", "photos", "profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "why", "lend", "faces", "words", "albums", "adding", "day", "score",
         "everyone", "costs", "keys", "size", "immich")
 COOKIE, MARK = "almanac", "almanac_away"
 WEB = Path(os.environ.get("ALMANAC_WEB") or Path(__file__).parents[3] / "web" / "out")  # the built pages: cd web && npm ci && npm run build

@@ -112,3 +112,65 @@ def test_a_name_goes_into_immich_with_a_key_that_may(two, monkeypatch):
 def test_how_much_somebody_matters_follows_from_who_they_are_unless_one_says():
     p = profile.Profile(relations={"a": "partner", "b": "aunt", "c": "friend"}, closeness={"b": 2})
     assert [profile.close(p, x) for x in "abc"] == [2, 2, 0]
+
+
+def test_whom_immich_holds_for_one_person_is_one_here_too(two):
+    """Accounts that share faces in Immich have the same person in each library. No setting is needed for that."""
+    world, mine, theirs, _ = two
+    world.pipe.settings = replace(world.pipe.settings, same_people=False)
+    people.refresh(world.pipe)
+    assert "Aunt Mia" not in {n for *_, n in world.pipe.db.named_faces(world.b, world.pipe.settings.date_floor)}
+    world.conn.execute('INSERT INTO public.person ("ownerId", "personGroupId", name, "thumbnailPath") VALUES (%s,%s,%s,%s)', (world.b, mine, "", "/x.jpg"))
+    world.conn.execute('UPDATE public.asset_face SET "personGroupId"=%s WHERE "personGroupId"=%s', (mine, theirs))
+    people.refresh(world.pipe)
+    assert "Aunt Mia" in {n for *_, n in world.pipe.db.named_faces(world.b, world.pipe.settings.date_floor)}
+
+
+def faces_anew(world, owner, old):  # noqa: F811
+    """What Immich does when its people are made anew: the person is gone, with the name, and the same faces belong to a new one."""
+    new = uuid4()
+    world.conn.execute('INSERT INTO public.person_group (id, "clusterGroupId") SELECT %s, "clusterGroupId" FROM public."user" WHERE id=%s', (new, owner))
+    world.conn.execute('INSERT INTO public.person ("ownerId", "personGroupId", name, "thumbnailPath") VALUES (%s,%s,\'\',\'/y.jpg\')', (owner, new))
+    world.conn.execute('UPDATE public.asset_face SET "personGroupId"=%s WHERE "personGroupId"=%s AND "ownerId"=%s', (new, old, owner))
+    world.conn.execute('DELETE FROM public.person WHERE "personGroupId"=%s AND "ownerId"=%s', (old, owner))
+    return new
+
+
+def test_no_name_is_lost_when_immich_makes_its_people_anew(two):
+    world, mine, theirs, leo = two
+    from almanac import guests
+    c, pipe = world.conn, world.pipe
+    pipe.settings = replace(pipe.settings, same_people=False)
+    people.refresh(pipe)
+    assert {n for n, in c.execute("SELECT name FROM almanac.known_face")} == {"Aunt Mia", "Leo"}
+    guests.keep(pipe, world.a, {"name": "Aunt Mia", "email": "mia@example.org", "owner": str(world.a), "person": str(mine)})
+    # In between nobody has any faces. That is no reason to forget a name.
+    held = c.execute('SELECT id, "personGroupId" FROM public.asset_face').fetchall()
+    c.execute('UPDATE public.asset_face SET "personGroupId"=NULL')
+    people.refresh(pipe)
+    assert c.execute("SELECT count(*) FROM almanac.known_face").fetchone()[0] == 2
+    for f, p in held:
+        c.execute('UPDATE public.asset_face SET "personGroupId"=%s WHERE id=%s', (p, f))
+    new, leo2 = faces_anew(world, world.a, mine), faces_anew(world, world.b, leo)
+    people.refresh(pipe)
+    names = lambda o: {(p, n) for _, p, n in pipe.db.named_faces(o, pipe.settings.date_floor)}
+    assert names(world.a) == {(str(new), "Aunt Mia")} and names(world.b) == {(str(leo2), "Leo")}
+    assert c.execute("SELECT person FROM almanac.contact").fetchone()[0] == new
+    # Into Immich only when somebody asks, and each in their own library.
+    assert people.kept(pipe, world.a, False) == {"kept": 1, "gone": 0, "back": 1} and people.kept(pipe, world.a, True)["back"] == 2
+    assert c.execute("SELECT count(*) FROM almanac.job WHERE kind='name'").fetchone()[0] == 0
+    assert people.write_back(pipe, world.a, False) == 1 and c.execute("SELECT payload FROM almanac.job WHERE kind='name'").fetchall() == [({"owner": str(world.a), "person": str(new)},)]
+
+
+def test_a_kept_name_goes_to_nobody_else(two):
+    world, mine, theirs, leo = two
+    c, pipe = world.conn, world.pipe
+    pipe.settings = replace(pipe.settings, same_people=False)
+    people.refresh(pipe)
+    c.execute('DELETE FROM public.asset_face WHERE "personGroupId"=%s', (leo,))
+    c.execute('DELETE FROM public.person WHERE "personGroupId"=%s', (leo,))
+    people.refresh(pipe)  # the other one in that library looks different
+    assert c.execute("SELECT name FROM almanac.known_face WHERE gone").fetchall() == [("Leo",)] and not c.execute("SELECT 1 FROM almanac.person_name").fetchone()
+    c.execute("UPDATE public.person SET name='' WHERE \"personGroupId\"=%s", (mine,))  # its owner took the name away
+    people.refresh(pipe)
+    assert c.execute("SELECT name FROM almanac.known_face").fetchall() == [("Leo",)]
