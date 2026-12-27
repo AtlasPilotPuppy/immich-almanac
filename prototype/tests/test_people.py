@@ -381,3 +381,23 @@ def test_who_asked_can_take_it_back_and_a_stranger_cannot(asking):
         Site(pipe, world.stranger).post("company", back)
     assert people.asks(pipe, world.b)
     assert not Site(pipe, world.a).post("company", back)["asks"] and not people.asks(pipe, world.b)
+
+
+def test_a_question_tells_nothing_of_a_face_one_cannot_see(asking):
+    world, mine, leo, _ = asking
+    pipe = world.pipe
+    assert people.link(pipe, world.stranger, mine, leo) == {world.a, world.b}  # somebody else joins two other people's faces
+    ask, = people.asks(pipe, world.b)
+    own, other = ask["faces"]
+    assert not own["hidden"] and own["name"] and other["hidden"] and not other["name"] and not other["of"] and len(ask["for"]) == 1
+    ask, = people.asks(pipe, world.b, {mine})
+    assert ask["faces"][1]["name"] and not ask["faces"][1]["hidden"] and len(ask["for"]) == 2
+    assert all(f["hidden"] and not f["name"] for f in people.asks(pipe, world.stranger)[0]["faces"]), "also for who asked, once they cannot see them"
+    assert people.asked_face(world.conn, world.b, mine[1]) is None
+    pipe.settings = replace(pipe.settings, join_faces=True)  # names are open there
+    assert people.asks(pipe, world.b)[0]["faces"][1]["name"] and people.asked_face(world.conn, world.b, mine[1], True) == world.a
+    assert people.asked_face(world.conn, world.stranger, mine[1], True) is None
+    pipe.settings = replace(pipe.settings, join_faces=False)
+    people.undo(pipe, world.stranger, mine, [leo])
+    people.link(pipe, world.a, mine, leo)
+    assert people.asks(pipe, world.b)[0]["faces"][1]["name"], "who asks shows their own face"

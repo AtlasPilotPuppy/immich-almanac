@@ -19,8 +19,8 @@ import { useMe } from "@/lib/site";
 
 type Piece = { owner: string; person: string; of: string; name: string; photos?: number; sure?: boolean };
 type Row = { person: string; owner: string; name: string; photos: number; also: Piece[]; trips: { id: string; title: string; day: string }[]; contact?: string | null; albums?: number; user?: string };
-type Company = { people: Row[]; accounts: Row[]; unnamed: Row[]; contacts: Contact[]; same: boolean; asks: Asked[]; asked: string[]; names: { kept: number; gone: number; back: number } };
-type Asked = { mine: boolean; by: string; for: string[]; faces: [Piece, Piece] };
+type Company = { people: Row[]; accounts: Row[]; unnamed: Row[]; contacts: Contact[]; same: boolean; asks: Asked[]; open: boolean; asked: string[]; names: { kept: number; gone: number; back: number } };
+type Asked = { mine: boolean; by: string; for: string[]; faces: (Piece & { hidden: boolean })[] };
 const SEND = [["yes", "Always chosen"], ["ask", "Ask me"], ["no", "Never"]] as const;
 
 const round = "size-14 shrink-0 rounded-full object-cover";
@@ -55,13 +55,13 @@ function Asks({ d, put }: { d: Company; put: (c: Company) => void }) {
   const [busy, setBusy] = useState(false), mine = d.asks.filter((a) => a.mine), theirs = d.asks.filter((a) => !a.mine), pair = (a: Asked) => a.faces.map((f) => [f.owner, f.person]);
   if (!d.asks.length) return null;
   const say = async (body: object, text: string) => { setBusy(true); const r = await tell<Company>("company", body); setBusy(false); if (r) { put(r); toast.success(text); } };
-  const row = (a: Asked, about: string, buttons: React.ReactNode) => <li key={pair(a).join()} className="flex flex-wrap items-center gap-3 text-sm">{a.faces.map((f) => <span key={f.person} className="flex items-center gap-2"><Photo src={`/api/seen/${f.person}.jpg`} alt="" className={round} /><span className="grid"><span className="font-medium">{f.name || "No name yet"}</span><span className="text-muted-foreground">{f.of ? `${f.of}’s library` : "Your library"}</span></span></span>)}<span className="min-w-40 flex-1 text-muted-foreground">{about}</span><span className="flex gap-1">{buttons}</span></li>;
+  const row = (a: Asked, about: string, buttons: React.ReactNode) => <li key={pair(a).join()} className="flex flex-wrap items-center gap-3 text-sm">{a.faces.map((f) => <span key={f.person} className="flex items-center gap-2"><Photo src={`/api/seen/${f.person}.jpg`} alt="" className={round} /><span className="grid"><span className="font-medium">{f.hidden ? "A face you cannot see" : f.name || "No name yet"}</span><span className="text-muted-foreground">{f.hidden ? "In another library" : f.of ? `${f.of}’s library` : "Your library"}</span></span></span>)}<span className="min-w-40 flex-1 text-muted-foreground">{about}</span><span className="flex gap-1">{buttons}</span></li>;
   return (
-    <Card><CardHeader><CardTitle>{mine.length ? "Are these the same person?" : "Waiting for a yes"}</CardTitle><CardDescription className="max-w-prose">{mine.length ? "Somebody joined a face in your photos with another one. It counts once you agree." : "The faces are joined once whose photos they are agrees."}</CardDescription></CardHeader>
+    <Card><CardHeader><CardTitle>{mine.length ? "Are these the same person?" : "Waiting for a yes"}</CardTitle><CardDescription className="max-w-prose">{mine.length ? "Somebody joined a face in your photos with another one. It counts once you agree." : "The faces are joined once whose photos they are agrees."}{d.open && " On this server, faces and their names are visible to everybody a join concerns."}</CardDescription></CardHeader>
       <CardContent className="grid gap-4">
         {mine.length > 0 && <ul className="grid gap-3">{mine.map((a) => row(a, `${a.by} says so.`, <><Button size="sm" disabled={busy} onClick={() => say({ pairs: [pair(a)], yes: true }, "Joined. Both are one person now.")}><Check />Yes</Button><Button size="sm" variant="ghost" disabled={busy} onClick={() => say({ pairs: [pair(a)], yes: false }, "Kept apart from now on.")}><X />No</Button></>))}</ul>}
         {mine.length > 1 && <Button size="sm" variant="outline" className="justify-self-start" disabled={busy} onClick={() => say({ pairs: mine.map(pair), yes: true }, `Joined ${count(mine.length, "face")}.`)}>Yes to all {num(mine.length)}</Button>}
-        {theirs.length > 0 && <ul className="grid gap-3">{theirs.map((a) => row(a, `Waiting for ${list(a.for)}.`, <Button size="sm" variant="ghost" disabled={busy} onClick={() => say({ faces: [pair(a)[1]], with: pair(a)[0], undo: true }, "Taken back.")}><Undo2 />Take back</Button>))}</ul>}
+        {theirs.length > 0 && <ul className="grid gap-3">{theirs.map((a) => row(a, a.for.length ? `Waiting for ${list(a.for)}.` : "Waiting for a yes.", <Button size="sm" variant="ghost" disabled={busy} onClick={() => say({ faces: [pair(a)[1]], with: pair(a)[0], undo: true }, "Taken back.")}><Undo2 />Take back</Button>))}</ul>}
       </CardContent></Card>);
 }
 

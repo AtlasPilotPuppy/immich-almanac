@@ -237,7 +237,7 @@ def company(pipe, user: UUID, asked: set[UUID] = frozenset()) -> dict:
             out["unnamed"].append(row)
     for v in out.values():
         v.sort(key=lambda r: (-len(r["trips"]), -r["photos"]))
-    return {"people": out["people"], "accounts": out["accounts"], "unnamed": out["unnamed"][:120], "contacts": kept, "names": people.kept(pipe, user, pipe.db.is_admin(user)), "same": pipe.settings.same_people, "asks": people.asks(pipe, user), "asked": sorted(users.get(o, "") for o in asked)}
+    return {"people": out["people"], "accounts": out["accounts"], "unnamed": out["unnamed"][:120], "contacts": kept, "names": people.kept(pipe, user, pipe.db.is_admin(user)), "same": pipe.settings.same_people, "asks": people.asks(pipe, user, {(o, p) for _, o, p in faces}), "open": pipe.settings.join_faces, "asked": sorted(users.get(o, "") for o in asked)}
 
 
 # --- the worker's part -------------------------------------------------------------------------------------------

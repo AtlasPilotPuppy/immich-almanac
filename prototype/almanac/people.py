@@ -326,8 +326,9 @@ def answer(pipe, user: UUID, pairs: list[tuple[tuple[UUID, UUID], tuple[UUID, UU
     refresh(pipe)
 
 
-def asks(pipe, user: UUID) -> list[dict]:
-    """Joins that wait for a yes: this person's, or somebody else's to one they made."""
+def asks(pipe, user: UUID, seen: set[tuple[UUID, UUID]] = frozenset()) -> list[dict]:
+    """Joins that wait for a yes: this person's, or somebody else's to one they made. seen: the faces of others they can see. Of any other face
+    they learn neither name nor library, unless its owner shows it to them by asking, or the server lets everybody join faces: names are open there."""
     rows = pipe.conn.execute("SELECT a_owner, a, b_owner, b, said_by, waiting FROM almanac.same_face WHERE waiting <> '{}' AND (%(u)s = ANY(waiting) OR said_by = %(u)s) ORDER BY at", {"u": user}).fetchall()
     if not rows:
         return []
@@ -336,13 +337,17 @@ def asks(pipe, user: UUID) -> list[dict]:
     for ao, a, bo, b, by, waiting in rows:
         mine = user in waiting
         faces = sorted(((ao, a), (bo, b)), key=lambda f: f[0] != user)  # one's own first
-        out.append({"mine": mine, "by": users.get(by, ""), "for": [users.get(o, "") for o in waiting],
-                    "faces": [{"owner": str(o), "person": str(p), "name": shown_.get((o, p), ""), "of": "" if o == user else users.get(o, "")} for o, p in faces]})
+        open_ = [pipe.settings.join_faces or f[0] == user or f in seen or mine and f[0] == by for f in faces]
+        out.append({"mine": mine, "by": users.get(by, ""), "for": [users.get(o, "") for o in waiting if o == user or any(ok and f[0] == o for f, ok in zip(faces, open_))],
+                    "faces": [{"owner": str(o), "person": str(p), "name": shown_.get((o, p), "") if ok else "", "of": users.get(o, "") if ok and o != user else "", "hidden": not ok} for (o, p), ok in zip(faces, open_)]})
     return out
 
 
-def asked_face(conn, user: UUID, person: UUID) -> UUID | None:
-    """In whose library a face is that somebody shows this person with a question. Only a face of whoever asks, who shows it by that."""
+def asked_face(conn, user: UUID, person: UUID, open_: bool = False) -> UUID | None:
+    """In whose library a face is that somebody shows this person with a question. Only a face of whoever asks, who shows it by that; open_: any."""
+    if open_:
+        row = conn.execute("SELECT CASE WHEN a=%(p)s THEN a_owner ELSE b_owner END FROM almanac.same_face WHERE %(u)s = ANY(waiting) AND %(p)s IN (a, b) LIMIT 1", {"u": user, "p": person}).fetchone()
+        return row and row[0]
     row = conn.execute("SELECT said_by FROM almanac.same_face WHERE %(u)s = ANY(waiting) AND ((a_owner, a) = (said_by, %(p)s) OR (b_owner, b) = (said_by, %(p)s)) LIMIT 1", {"u": user, "p": person}).fetchone()
     return row and row[0]
 

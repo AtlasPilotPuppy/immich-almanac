@@ -267,7 +267,7 @@ class Site:
         if kind == "seen" and re.fullmatch(r"[0-9a-f-]{36}", key):  # a face from a trip of theirs, also from the library of somebody else on it
             if self._company[0] < time.monotonic() - 300:
                 self._company = (time.monotonic(), guests.faces_open(self.pipe, self.user))
-            person, owner = UUID(key), self._company[1].get(UUID(key)) or (self.user if self.pipe.db.face_picture(self.user, UUID(key)) is not None else people.asked_face(self.pipe.conn, self.user, UUID(key)))
+            person, owner = UUID(key), self._company[1].get(UUID(key)) or (self.user if self.pipe.db.face_picture(self.user, UUID(key)) is not None else people.asked_face(self.pipe.conn, self.user, UUID(key), self.pipe.settings.join_faces))
             path = owner and self.pipe.db.face_picture(owner, person)
             path = path and map_path(path, self.pipe.settings.path_map)
             if path and Path(path).is_file():
