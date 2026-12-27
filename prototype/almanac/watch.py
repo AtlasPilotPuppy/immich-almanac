@@ -17,7 +17,7 @@ from almanac.publish import scores
 from almanac.source.direct import Direct
 from almanac.quality import score
 
-RULES = "4:"  # another number sorts every library once more: what a photo needs to count has changed
+RULES = "5:"  # another number sorts every library once more: what a photo needs to count has changed
 LOOK, STEP = 60, 3  # seconds between looks at what waits for the worker and at new scores; and at what the page asks for
 
 
@@ -43,7 +43,7 @@ def build(pipe, report=print, who=None, since=None, step=lambda n, of, name: Tru
     for u in people(pipe) if who is None else who:
         ours = pipe.groups_of(u)
         owners = sorted({u, *(o for g in ours for o in g.contributors)})
-        now = f"{RULES}{','.join(sorted(str(u)[:8] for u in lend.adding(pipe.conn, pipe.settings)))}:" + pipe.db.state(owners, pipe.settings.date_floor) + "|" + said(pipe.conn, owners)
+        now = f"{RULES}near{pipe.settings.near}:{','.join(sorted(str(u)[:8] for u in lend.adding(pipe.conn, pipe.settings)))}:" + pipe.db.state(owners, pipe.settings.date_floor) + "|" + said(pipe.conn, owners)
         row = pipe.conn.execute("SELECT state, since FROM almanac.watched WHERE user_id=%s", (u,)).fetchone()
         if not row or row[0] != now or who is not None and (row[1] is None or row[1] > since):
             state[u] = (now, [(g.source, g.members, g.pool) for g in ours])

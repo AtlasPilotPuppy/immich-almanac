@@ -12,6 +12,7 @@ from almanac.moments.timeline import AWAY_KM, DAY, NIGHT, fill, from_home, homes
 from almanac.similarity import raw
 from almanac.source.db import LIBRARY
 
+AT_HOME_KM = 5     # nearer to a home than this is at home; and two people this close within an hour were together
 SAME_DAY_KM = 200  # people on one trip may be this far apart for part of a day
 ALIKE, BURST = 0.95, 10  # near-identical shots within ten seconds: one is enough for an album
 AGAIN = 300       # so are nearly identical ones when somebody tries the same picture again within five minutes
@@ -105,6 +106,7 @@ class Trip:
     last: int
     travellers: dict   # owner -> (first day, last day)
     photos: list       # (owner, index), in time order
+    signs: dict = field(default_factory=dict)  # why a day at home or near it counts, see almanac.moments.nearby
 
 
 def own_trips(p: Photos):
@@ -139,6 +141,49 @@ def beside(p, q, first, last):
         a, b = (x.place[(x.day == d) & ~np.isnan(x.place[:, 0])] for x in (p, q))
         near += len(a) > 0 and len(b) > 0 and bool((km(a[:, None], b[None]) <= AWAY_KM).any())
     return near * 2 >= last - first + 1
+
+
+def day_trips(libraries: dict, taken: set, seen=frozenset(), others: Photos | None = None) -> list[Trip]:
+    """Days out without a night away: a flight, a day in the desert. One that led far from every home, for those who were on it together, which
+    means photos close in time and place, or one in the other's photo. taken: (owner, day) that belong to a longer trip.
+    seen: {(frozenset of two owners, day)}: one took a photo of the other, away from a home of both."""
+    out, by_day = [], defaultdict(dict)
+    for o, p in libraries.items():
+        known = ~np.isnan(p.place[:, 0]) if len(p) else ()
+        for d in np.unique(p.day):
+            base = p.bases().get(int(d // 182))
+            if (o, int(d)) in taken or base is None:
+                continue
+            ix = [i for i in np.flatnonzero((p.day == d) & known) if p.counts(i)]
+            far = from_home(p.place[ix], base) if ix else np.zeros(0)
+            if (far > AT_HOME_KM).any():
+                by_day[int(d)][o] = [i for i, k in zip(ix, far) if k > AT_HOME_KM], bool((far > AWAY_KM).any())
+    for d, them in by_day.items():
+        left = set(them)
+        while start := next((o for o in sorted(left, key=str) if them[o][1]), None):
+            on, more = {start}, [start]
+            left.discard(start)
+            while more:
+                a = more.pop()
+                for b in sorted(left, key=str):
+                    if (frozenset((a, b)), d) in seen or _met(libraries[a], them[a][0], libraries[b], them[b][0]):
+                        on.add(b), more.append(b), left.discard(b)
+            photos = {}
+            for o in on:
+                p, away = libraries[o], them[o][0]
+                inside = (p.when >= p.when[away[0]]) & (p.when <= p.when[away[-1]]) & np.isnan(p.place[:, 0])
+                photos |= {(o, int(i)): p.when[i] for i in [*away, *(i for i in np.flatnonzero(inside) if p.counts(i))]}
+            for i in np.flatnonzero((others.day == d) & ~np.isnan(others.place[:, 0])) if others is not None and len(others) else ():
+                if any(_met(others, [i], libraries[o], them[o][0]) for o in on):
+                    photos["", int(i)] = others.when[i]
+            out.append(Trip(d, d, {o: (d, d) for o in on}, sorted(photos, key=lambda k: (photos[k], str(k[0]), k[1]))))
+    return out
+
+
+def _met(p, some, q, others) -> bool:
+    """Whether two people took photos close to each other, within the hour."""
+    near = km(p.place[some][:, None], q.place[others][None]) <= AT_HOME_KM
+    return bool((near & (np.abs(p.when[some][:, None] - q.when[others][None]) <= 3600)).any())
 
 
 def where(p: Photos, first, last):

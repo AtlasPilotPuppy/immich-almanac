@@ -6,7 +6,7 @@ export type Trip = {
   id: string; kind: "trip" | "journey" | "chapter" | "day"; parent: string | null; beside: string | null; members: string[]; source: "own" | "partners" | "album";
   status: "proposed" | "approved" | "published" | "refused"; dates: string; first: string; last: string; title: string; typed: boolean; description: string; flags: string[];
   people: string[]; maybe: string[]; titled: string[]; ideas: [string, string][]; by: Record<string, number>; photos: number; left_out: number; held: number; looked_at: number; activities: string[];
-  chosen: number; prints: number; guests: Record<string, number>; size: { good: number; auto: number; wish: number | null }; owner: string | null; behind: boolean; wait: string | null; album: { name: string; share: number } | null; keys: Keys | null; weight: number | null; written: boolean; cover: string[];
+  near: string[] | null; chosen: number; prints: number; guests: Record<string, number>; size: { good: number; auto: number; wish: number | null }; owner: string | null; behind: boolean; wait: string | null; album: { name: string; share: number } | null; keys: Keys | null; weight: number | null; written: boolean; cover: string[];
 };
 export type Sheet = { id: string; sha: string; owner: string; at: string; towns: string[]; allowed: boolean; trip: string | null };
 export type Group = { name: string | null; activities: Record<string, string> };
@@ -15,7 +15,7 @@ export type Profile = {
   hobbies: string[]; own: Record<string, Group>; household: string[]; apart: string[]; relations: Record<string, string>; periods: Record<string, [string | null, string | null]>; closeness: Record<string, number>; share_trips: boolean | null;
   route: string | null; places: string | null; names: string | null; signs: string | null; judge_names: string | null; graph: boolean; score: Scoring | false | null; done: boolean; consent: boolean | null;
 };
-export type Everyone = { cloud: boolean; every_hours: number; everybody: boolean; score: Scoring | null; db_write: boolean; mail_to: "guests" | "all"; gets: "there" | "ask" | "members"; guest_upload: boolean; least: number | null; longest: number; keys: number; album_owner: string; send_shared: boolean; write_back: boolean; admins_lend: boolean; open_words: boolean; auto_add: string[]; same_people: boolean; album_else: string; choices: { hours: number[]; least: (number | null)[]; longest: number[]; keys: number[] } };
+export type Everyone = { near: number; cloud: boolean; every_hours: number; everybody: boolean; score: Scoring | null; db_write: boolean; mail_to: "guests" | "all"; gets: "there" | "ask" | "members"; guest_upload: boolean; least: number | null; longest: number; keys: number; album_owner: string; send_shared: boolean; write_back: boolean; admins_lend: boolean; open_words: boolean; auto_add: string[]; same_people: boolean; album_else: string; choices: { hours: number[]; least: (number | null)[]; longest: number[]; keys: number[] } };
 type Jobs = { queued?: number; running?: number; done?: number; dead?: number };
 export type Progress = { build: "" | "running" | "failed"; score: Jobs; detect: Jobs; publish: Jobs; caption: Jobs; budget: number; spent: number; problem: string | null };
 export type Life = { ids: string[]; name: string; partner: boolean; weeks: number; of: number };

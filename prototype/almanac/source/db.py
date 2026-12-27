@@ -218,6 +218,12 @@ class ImmichDB:
         return self.conn.execute("""SELECT DISTINCT f."assetId", f."ownerId", f."personGroupId" FROM public.asset_face f JOIN public.person p ON p."personGroupId" = f."personGroupId" AND p."ownerId" = f."ownerId"
             WHERE f."assetId" = ANY(%s::uuid[]) AND f."deletedAt" IS NULL AND f."isVisible" AND NOT p."isHidden" """, (photos,)).fetchall()
 
+    def largest_faces(self, owner: UUID, person: UUID) -> list[tuple]:
+        """(photo, left, top, right, bottom) from 0 to 1, of the largest faces of somebody."""
+        return self.conn.execute("""SELECT f."assetId", f."boundingBoxX1"::float8 / f."imageWidth", f."boundingBoxY1"::float8 / f."imageHeight", f."boundingBoxX2"::float8 / f."imageWidth", f."boundingBoxY2"::float8 / f."imageHeight"
+            FROM public.asset_face f JOIN public.asset a ON a.id = f."assetId" WHERE f."ownerId"=%s AND f."personGroupId"=%s AND f."deletedAt" IS NULL AND f."isVisible" AND f."imageWidth" > 0 AND f."imageHeight" > 0
+              AND a."deletedAt" IS NULL AND a.visibility='timeline' ORDER BY (f."boundingBoxX2" - f."boundingBoxX1")::float8 * (f."boundingBoxY2" - f."boundingBoxY1") / f."imageWidth" / f."imageHeight" DESC LIMIT 5""", (owner, person)).fetchall()
+
     def face_picture(self, owner: UUID, person: UUID) -> str | None:
         row = self.conn.execute("""SELECT "thumbnailPath" FROM public.person WHERE "ownerId"=%s AND "personGroupId"=%s AND NOT "isHidden\"""", (owner, person)).fetchone()
         return row and row[0]
@@ -387,10 +393,13 @@ class ImmichDB:
         """The nearest town to each of these, from the list Immich itself looks places up in. Immich names only what is close to one."""
         if not spots:
             return []
-        found = dict(self.conn.execute("""SELECT s.n, t.name FROM unnest(%s::float8[], %s::float8[]) WITH ORDINALITY s(lat, lon, n), LATERAL (
+        try:
+            found = dict(self.conn.execute("""SELECT s.n, t.name FROM unnest(%s::float8[], %s::float8[]) WITH ORDINALITY s(lat, lon, n), LATERAL (
               SELECT g.name, ll_to_earth_public(g.latitude, g.longitude) AS at FROM public.geodata_places g
               ORDER BY ll_to_earth_public(g.latitude, g.longitude) <-> ll_to_earth_public(s.lat, s.lon) LIMIT 1) t
             WHERE earth_distance(t.at, ll_to_earth_public(s.lat, s.lon)) <= %s""", ([a for a, _ in spots], [b for _, b in spots], within_km * 1000)).fetchall())
+        except (psycopg.errors.InsufficientPrivilege, psycopg.errors.UndefinedTable):  # Immich makes this table anew with each new list of places, and our right to read it is gone
+            return [None] * len(spots)
         return [found.get(n + 1) for n in range(len(spots))]
 
     def upload_links(self, albums: list[UUID]) -> dict[UUID, datetime]:

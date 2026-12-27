@@ -129,6 +129,28 @@ def title(f):
     return way or name
 
 
+def near(why, people, f, names):
+    """Of a big moment at home: only what is certain, so not what it merely looks like."""
+    if why.get("birthday"):
+        return f"{listed(n.title() for n in why['birthday'])}’s birthday"
+    if why.get("kept"):
+        return why["kept"]
+    town = next((n for _, n in f["towns"]), None)
+    return f"With {listed(people[:3])}" if people else f"A big day in {town}" if town else "A big day at home"
+
+
+def signs(why, names, guest=False) -> list[str]:
+    """Why a day at home counts, in words. A guest is not told whose birthday it was."""
+    out = [f"{listed(n.title() for n in why['birthday'])}’s birthday"] if why.get("birthday") and not guest else ["a birthday"] if why.get("birthday") else []
+    out += [why["kept"]] if why.get("kept") else []
+    out += [f"looks like: {short(why['feast'])}"] if why.get("feast") else []
+    out += [f"{why['company']} people"] if why.get("company") else []
+    out += ["rare visitors"] if why.get("visitors") else []
+    out += ["far more photos than usual"] if why.get("many") else []
+    out += ["several of you took photos"] if why.get("both") else []
+    return out + (["somebody made an album of it"] if why.get("album") else [])
+
+
 def when(first, last):
     a, b = (date(1970, 1, 1) + timedelta(days=int(d)) for d in (first, last))
     if a == b:

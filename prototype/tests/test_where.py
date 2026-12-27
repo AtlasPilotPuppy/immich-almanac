@@ -126,3 +126,27 @@ def test_a_trip_gives_away_no_place_of_a_photo_somebody_cannot_open(world):  # n
     ids = [a for a, in world.conn.execute("SELECT asset_id FROM almanac.trip_asset WHERE trip_id=%s", (tid,))]
     world.conn.execute("UPDATE almanac.moment_asset SET left_out='maybe private' WHERE asset_id = ANY(%s)", (ids,))
     assert not [s for t in site.journeys()["trips"] if t["id"] == tid for s in t["stops"]]
+
+
+def test_everybody_chooses_their_own_views(world):  # noqa: F811
+    a, b = Site(world.pipe, world.a), Site(world.pipe, world.b)
+    usual = a.journeys()["views"]
+    assert "lines" in usual and "rows" not in usual
+    assert a.post("views", {"views": ["rows", "weeks"]})["views"] == ["weeks", "rows"] == a.journeys()["views"] and b.journeys()["views"] == usual
+    a.post("profile", {})
+    assert a.journeys()["views"] == ["weeks", "rows"], "saving the page about oneself keeps them"
+    assert a.post("views", {"views": []})["views"] == [] and a.post("views", {"views": None})["views"] == usual
+    with pytest.raises(ValueError):
+        a.post("views", {"views": ["else"]})
+
+
+def test_without_the_right_to_read_the_list_of_places_only_the_names_are_missing():
+    from types import SimpleNamespace as Fake
+
+    import psycopg
+
+    from almanac.source.db import ImmichDB
+
+    def refuse(*_):
+        raise psycopg.errors.InsufficientPrivilege("permission denied for table geodata_places")
+    assert ImmichDB.towns(Fake(conn=Fake(execute=refuse)), [(1.0, 2.0), (3.0, 4.0)]) == [None, None]

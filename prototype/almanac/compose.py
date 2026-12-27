@@ -534,7 +534,7 @@ class Composer:
         day, first, last = o[0]["start"].date(), part[2], part[3]
         same = [g for g in groups if g[0]["start"].date() == day]
         n = (last - first).days + 1
-        said = f"day {(day - first).days + 1} of {n} of " + ("the trip" if part[0] == root else "this part of a longer journey") if n > 1 else "a trip of one day"
+        said = f"day {(day - first).days + 1} of {n} of " + ("the trip" if part[0] == root else "this part of a longer journey") if n > 1 else "a day at home or near it, not a trip" if parts and next((p[4] for p in parts if p[0] == root), {}).get("near") else "a trip of one day"
         return said + (f", occasion {same.index(o) + 1} of {len(same)} that day" if len(same) > 1 else "")
 
     def _photo_card(self, base, a, on, texts, shots, who, level) -> dict:
@@ -552,7 +552,7 @@ class Composer:
 
     def _album_card(self, kind, first, last, saved, inside, who, title, sets, moments, own, whole) -> dict:
         days = (last - first).days + 1
-        said = {"journey": "a journey in several parts", "chapter": "one part of a longer journey", "day": "one big day of a longer journey"}.get(kind, "a trip")
+        said = {"journey": "a journey in several parts", "chapter": "one part of a longer journey", "day": "one big day of a longer journey"}.get(kind, "a day at home or near it, not a trip" if saved.get("near") else "a trip")
         measured = [f"{said}, {days} day{'s' if days > 1 else ''}, in {first:%B}" + (f" and {last:%B}" if last.month != first.month else "")]
         mine = [s for s in sets if s["id"] in moments]
         if any(a in self.prints for s in mine for a in s["photos"]):

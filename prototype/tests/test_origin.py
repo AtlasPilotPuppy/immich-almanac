@@ -2,7 +2,7 @@ import numpy as np
 
 from almanac.moments import origin
 from almanac.moments.timeline import DAY, NIGHT, fill
-from almanac.moments.trips import Photos, own_trips
+from almanac.moments.trips import Photos, day_trips, own_trips
 
 HOME, FAR, NONE = (40.0, -100.0), (30.0, 31.0), (np.nan, np.nan)
 MINE, THEIRS = "Apple iPhone 17 Pro", "Apple iPhone 13"
@@ -90,3 +90,16 @@ def test_a_picture_from_the_same_camera_model_cannot_move_somebody_impossibly_fa
     there = [(d, h, FAR, "IMG_1.HEIC", MINE) for d in (50, 51, 52) for h in (2, 5, 8)]
     p = library(*there, (51, 6, HOME, "IMG_7.HEIC", MINE))
     assert [p.rows["file"][i] for i in np.flatnonzero(p.guest == origin.ELSEWHERE)] == ["IMG_7.HEIC"]
+
+
+def test_a_day_far_away_is_a_trip_without_a_night():
+    near, out = (40.1, -100.0), (40.7, -100.0)
+    flight = [(45, 2, near, "IMG_2.HEIC", MINE), (45, 3, out, "IMG_3.HEIC", MINE), (45, 4, near, "IMG_4.HEIC", MINE)]
+    a, b, c = library(*flight), library((45, 2, near, "IMG_2.HEIC", MINE)), library((45, 8, near, "IMG_2.HEIC", MINE), (47, 3, near, "IMG_2.HEIC", MINE))
+    assert own_trips(a)[0] == []
+    trip, = day_trips({"a": a, "b": b, "c": c}, set())
+    assert (trip.first, trip.last, set(trip.travellers), len(trip.photos)) == (45, 45, {"a", "b"}, 4), "c was at the same place at another hour"
+    assert day_trips({"a": a}, {("a", 45)}) == [], "that day is of a longer trip"
+    assert day_trips({"c": c}, set()) == [], "nobody went far"
+    trip, = day_trips({"a": a, "c": c}, set(), {(frozenset("ac"), 45)})
+    assert set(trip.travellers) == {"a", "c"}, "one is in the other's photo"

@@ -29,6 +29,7 @@ from almanac.ledger import Ledger
 from almanac.pipeline import Pipeline
 from almanac.publish import scores
 from almanac.quality import DIMENSIONS, FEELING, KINDS, QUESTIONS, SCALE, ask, score
+from almanac.sheets import cut_out
 from almanac.source.paths import map_path
 from almanac.web.access import DAYS, Access, NoAccess
 from almanac.web.admin import Admin
@@ -116,7 +117,7 @@ class Site:
         return self._library
 
     def journeys(self) -> dict:
-        return {**where.journeys(self.pipe, self.user, self.trips(), self.pipe.db.user_names()), "map": bool(self.pipe.settings.map_url)}
+        return {**where.journeys(self.pipe, self.user, self.trips(), self.pipe.db.user_names()), "map": bool(self.pipe.settings.map_url), "views": where.chosen(profile.load(self.pipe.conn, self.user).views)}
 
     def _still_open(self, asset: UUID) -> bool:
         return bool(self.pipe.db.visible_to(self.user, [asset])) and not self.pipe.conn.execute("SELECT 1 FROM almanac.moment_asset WHERE asset_id=%s AND left_out IS NOT NULL", (asset,)).fetchone()
@@ -266,13 +267,13 @@ class Site:
         if kind == "seen" and re.fullmatch(r"[0-9a-f-]{36}", key):  # a face from a trip of theirs, also from the library of somebody else on it
             if self._company[0] < time.monotonic() - 300:
                 self._company = (time.monotonic(), guests.faces_open(self.pipe, self.user))
-            person, owner = UUID(key), self._company[1].get(UUID(key))
+            person, owner = UUID(key), self._company[1].get(UUID(key)) or (self.user if self.pipe.db.face_picture(self.user, UUID(key)) is not None else None)
             path = owner and self.pipe.db.face_picture(owner, person)
             path = path and map_path(path, self.pipe.settings.path_map)
             if path and Path(path).is_file():
                 return Path(path).read_bytes()
             row = owner and self.pipe.conn.execute("SELECT picture FROM almanac.known_face WHERE owner_id=%s AND person=%s", (owner, person)).fetchone()
-            return bytes(row[0]) if row and row[0] else None
+            return bytes(row[0]) if row and row[0] else owner and self._cut_out(owner, person)
         if kind == "people":
             h = self.health() or {"people": {"name_next": []}}
             path = next((x["picture"] for x in h["people"]["name_next"] if x["person"] == key), None)
@@ -328,6 +329,15 @@ class Site:
             ours = any((g.source, g.members) == (row[1], tuple(sorted(row[0]))) for g in self.groups)
             return ours, ours and row[1] != "album", row[0]
         return self.pipe.open_to(self.user, trip), False, row[0]
+
+    def _cut_out(self, owner: UUID, person: UUID) -> bytes | None:
+        """A face for which Immich made no picture, cut out of the photo where it is largest and that this person can open."""
+        for asset, x1, y1, x2, y2 in self.pipe.db.largest_faces(owner, person):
+            path = self.pipe.db.previews([asset])[0] if self.pipe.db.visible_to(self.user, [asset]) else None
+            path = path and map_path(path, self.pipe.settings.path_map)
+            if path and Path(path).is_file():
+                return cut_out(path, (x1, y1, x2, y2))
+        return None
 
     def _readers(self, trip: str, body: dict) -> dict:
         if body.get("user"):
@@ -434,6 +444,9 @@ class Site:
         if path == "company":
             if body.get("back") is True:
                 people.write_back(self.pipe, self.user, self.pipe.db.is_admin(self.user))
+            if body.get("face") or body.get("faces") or body.get("maybe"):
+                self._company = (float("-inf"), {})
+                return guests.link(self.pipe, self.user, body)
             return guests.company(self.pipe, self.user)
         if path == "spots":
             return {**where.spots(self._where(), body), "names": {str(u): n for u, n in self.pipe.db.user_names().items()}, "map": bool(self.pipe.settings.map_url)}
@@ -462,10 +475,15 @@ class Site:
                 raise ValueError("not a photo of yours")
             tags.mark(self.pipe, self.user, owner, asset, body["said"])
             return {"ok": True}
+        if path == "views":
+            me = profile.load(self.pipe.conn, self.user)
+            me.views = where.pick(body.get("views"))
+            profile.save(self.pipe.conn, self.user, me)
+            return {"views": where.chosen(me.views)}
         if path == "profile":
             now = profile.load(self.pipe.conn, self.user)
             p = profile.clean({"apart": now.apart, "relations": now.relations, "periods": now.periods, "names": now.names, "signs": now.signs, "judge_names": now.judge_names, "graph": now.graph, "score": now.score, "closeness": now.closeness, "share_trips": now.share_trips} | body | {"voice": now.voice, "voices": now.voices}, self.pipe.settings)
-            p.stacks, p.bursts = now.stacks, now.bursts
+            p.stacks, p.bursts, p.views = now.stacks, now.bursts, now.views
             profile.save(self.pipe.conn, self.user, p)
             if self.user not in lend.adding(self.pipe.conn, self.pipe.settings):
                 lend.withdraw(self.pipe, self.user, no=p.share_trips is False)
@@ -628,7 +646,7 @@ class People:
 
 
 SHOWN = ("journeys", "state", "progress", "trips", "sets", "captions", "quality", "stacks")
-SAID = ("company", "readers", "guests", "contact", "testmail", "spots", "photos", "profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "why", "lend", "faces", "words", "albums", "adding", "day", "score",
+SAID = ("views", "company", "readers", "guests", "contact", "testmail", "spots", "photos", "profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "why", "lend", "faces", "words", "albums", "adding", "day", "score",
         "everyone", "costs", "keys", "size", "immich")
 COOKIE, MARK = "almanac", "almanac_away"
 WEB = Path(os.environ.get("ALMANAC_WEB") or Path(__file__).parents[3] / "web" / "out")  # the built pages: cd web && npm ci && npm run build
@@ -720,7 +738,8 @@ def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str
                 self.reply(403, data=str(e).encode())
             except (ValueError, KeyError, TypeError, AttributeError) as e:
                 self.reply(400, data=str(e).encode())
-            except psycopg.Error:
+            except psycopg.Error as e:  # which one says our log, without what was asked for
+                print(f"database: {type(e).__name__} {e.sqlstate or ''} at {self.path.split('?')[0].rsplit('/', 1)[-1][:40]}", flush=True)
                 self.reply(503, data=b"The database did not answer. Please try again.")
 
         def do_GET(self):

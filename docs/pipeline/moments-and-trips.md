@@ -10,6 +10,8 @@
 | Moment | minutes to an hour or two | time, scene, place | launching the paraglider |
 | Outing | part of a day, one area | moments, pauses <= 3 h, jumps <= 25 km, day ends at 04:00 | a flying day |
 | Trip | nights away from every home | days whose photos are > 50 km from home | a week of bush flying |
+| Day trip | one day without a night away | reached > 50 km from every home, with 10 good photos more than 5 km from it | a flight and back before noon |
+| Near home | one day in no trip | two signs that something happened | a birthday, friends for dinner |
 | Journey | several stays away | a trip with two or more chapters | a month abroad |
 | Chapter | some days of a journey | nights around one base | three days at one strip |
 | Big day | one day of a journey | far more photos than its usual day | a wedding, a first flight |
@@ -160,6 +162,26 @@ moments' answers, with no image sent.
 Dates and photo counts alone only show busy days, not why they belong together. Join neighbouring outings (at most 2 days apart) when they share an
 occasion label (wedding, festival, visit) or mostly the same recognised people beyond the household.
 Needs activity labels and faces, so it runs after detection. Use busy days only to rank what to offer.
+
+## Big moments at home or near it
+`moments/nearby.py`. Days that belong to no trip and no day trip, with at least 10 good photos. One sign is not enough, because a busy day can be
+an ordinary one and the local tagger sees festivals where there are none. Signs are counted, all on the server:
+
+| Sign | When |
+|---|---|
+| Far more than usual | 20 good photos or more, and three times what this person takes on a usual day at home |
+| Celebration or show | the first guess of the tagger, for 30% of the photos |
+| Festival | kept that day in that country, and the photos look like it, for 30% of them |
+| Birthday | of somebody named in Immich with a date, who is in at least two of the photos. Counts double |
+| Company | 4 people recognised or more |
+| Rare visitors | 2 people or more who are seen on 3% of the days at home or fewer |
+| Several took photos | two people who were together, 5 good photos each |
+| An album | somebody put half of it, and at least 5 photos, into an album of their own |
+
+Photos whose first guess is house work, gardening, papers or shopping do not count. How many signs are needed is a setting: 3 (only the clearest),
+2 (the usual ones, default), 1 (many, also doubtful ones), or off. People share a moment only if they took photos close to each other within the hour.
+It is a proposal like a trip, of one day. Its name says only what is certain (a birthday, a festival, who was there), never what it merely looks like; the page
+lists the signs. Whoever was not part of it is not told whose birthday it was.
 
 ## Family events
 

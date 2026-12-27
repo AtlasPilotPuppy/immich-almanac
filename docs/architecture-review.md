@@ -11,7 +11,7 @@ flowchart TD
   I --> M[2 Moments: pauses and scene changes, per person]
   L[Immich's CLIP vectors] --> F[Privacy filter and tag hints] --> M
   G[Open map data] --> M
-  M --> T[3 Trips: nights away from home, joined across the group]
+  M --> T[3 Trips: nights away from home or a day far out, joined across the group]
   T --> S[4 Contact sheets: up to 12 tiles of 250 px, trips first]
   S --> Q{5 Quick look: a person allows or holds each sheet}
   Q -->|allowed| W[6 Worker: up to 3 small models, two must agree]

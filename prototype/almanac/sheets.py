@@ -16,6 +16,17 @@ def jpeg(path, side=768) -> bytes:
     return out.getvalue()
 
 
+def cut_out(path, box, side=250) -> bytes:
+    """A square around a face. box: left, top, right, bottom from 0 to 1."""
+    image = Image.open(path).convert("RGB")
+    x, y = (box[0] + box[2]) / 2 * image.width, (box[1] + box[3]) / 2 * image.height
+    half = max(8, 0.75 * max((box[2] - box[0]) * image.width, (box[3] - box[1]) * image.height))
+    image = image.crop(tuple(map(round, (max(0, x - half), max(0, y - half), min(image.width, x + half), min(image.height, y + half)))))
+    out = io.BytesIO()
+    ImageOps.fit(image, (side, side)).save(out, "JPEG", quality=85)
+    return out.getvalue()
+
+
 def readable(paths) -> list[bool]:
     """Whether there is a file with something in it at each path. Immich can know a picture of which the file is gone."""
     def there(path):

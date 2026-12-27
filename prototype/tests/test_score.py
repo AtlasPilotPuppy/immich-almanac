@@ -326,7 +326,7 @@ def test_costs_count_what_is_sent_and_not_the_whole_library(world):  # noqa: F81
 def test_a_run_waits_for_enough_photos_of_all_people(world):  # noqa: F811
     site, _, _ = ready(world)
     yes = {"cloud": True, "everybody": True, "every_hours": 12, "least": None, "longest": 14, "score": {"to": ["p"], "what": ask.WHAT}}
-    for bad in ({**yes, "least": 3}, {**yes, "least": True}, {**yes, "longest": 0}):
+    for bad in ({**yes, "near": 4}, {**yes, "near": True}, {**yes, "least": 3}, {**yes, "least": True}, {**yes, "longest": 0}):
         with pytest.raises(ValueError):
             site.post("everyone", bad)
     site.post("everyone", yes)

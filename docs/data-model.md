@@ -37,6 +37,7 @@ Implemented in `contracts/migrations`:
 | `0043_who_gets_it` | `trip.readers` and `trip_reader`: who gets the album besides the trip's people; `contact` and `guest_link`: guests without an account |
 | `0044_added_later` | `late_photo`: what others added to an album after it was made; `trip_moment.late`: occasions of nothing else, which are not labelled or written about |
 | `0045_kept_faces` | `known_face`: a copy of every named face; `contact.send`: whether a guest is offered albums; `album_mail`: mails to those with an account |
+| `0046_same_face` | `same_face`: two faces somebody said are one person; the opposite of `not_same` |
 
 `moment` belongs to one owner, `trip` to a group (`members`). `answer` holds one row per moment and model, and
 `person` for a correction, which always wins. Ids are hashes of the owner or group and the first photo, so a

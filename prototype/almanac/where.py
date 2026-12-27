@@ -19,6 +19,20 @@ ASKED = {"kept": "SELECT asset_id FROM almanac.moment_asset WHERE left_out IS NU
          "out": "SELECT asset_id FROM almanac.moment_asset WHERE left_out IS NOT NULL"}
 
 
+VIEWS = {"lines": True, "replay": True, "pairs": True, "places": True, "weeks": True, "facts": True, "rows": False}  # and whether it is shown until somebody chooses
+
+
+def chosen(views: list[str] | None) -> list[str]:
+    return [v for v, usual in VIEWS.items() if (usual if views is None else v in views)]
+
+
+def pick(views) -> list[str] | None:
+    """What somebody wants to see. None: the usual ones again."""
+    if views is not None and not (isinstance(views, list) and all(v in VIEWS for v in views)):
+        raise ValueError("unknown view")
+    return views
+
+
 class Library:
     """Every photo this person may open, as columns. Held back ones are not in it."""
 
@@ -116,7 +130,7 @@ def journeys(pipe, user: UUID, trips: list[dict], names: dict[UUID, str]) -> dic
         people |= there
         stops = _stops(sorted((where[a] for a in ids[t["id"]] if a in where), key=lambda r: r[0]))
         nameless += [s for s in stops if not s["name"]]
-        out.append({"id": t["id"], "title": t["title"], "first": t["first"], "last": t["last"], "people": sorted(there), "photos": t["photos"], "status": t["status"], "stops": stops})
+        out.append({"id": t["id"], "title": t["title"], "first": t["first"], "last": t["last"], "people": sorted(there), "photos": t["photos"], "status": t["status"], "near": bool(t["near"]), "stops": stops})
     for s, town in zip(nameless, pipe.db.towns([(s["lat"], s["lon"]) for s in nameless])):
         s["name"] = town and f"near {town}"
     n = Counter(p for t in out for p in t["people"])
@@ -139,6 +153,6 @@ def _stops(rows: list[tuple]) -> list[dict]:
         if out and float(km(np.array([[lat, lon]]), np.array([out[-1]["lat"], out[-1]["lon"]]))[0]) <= STOP_KM:
             out[-1] |= {"last": p[-1][0].date().isoformat(), "photos": out[-1]["photos"] + len(p)}
             continue
-        out.append({"lat": round(float(lat), 4), "lon": round(float(lon), 4), "name": city and ", ".join(filter(None, city[0][0])) or None,
+        out.append({"lat": round(float(lat), 4), "lon": round(float(lon), 4), "name": city and ", ".join(filter(None, city[0][0])) or None, "country": city[0][0][1] if city else None,
                     "first": p[0][0].date().isoformat(), "last": p[-1][0].date().isoformat(), "photos": len(p)})
     return out

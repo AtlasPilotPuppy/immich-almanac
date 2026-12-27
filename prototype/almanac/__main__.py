@@ -54,11 +54,13 @@ def main(argv=None) -> None:
             s.add_argument("--against", type=Path, help="what this command printed for an earlier run")
     a = p.parse_args(argv)
     settings, dsn = Settings.load(Path(a.config)), env_secret("ALMANAC_DSN")
+    if a.command in ("work", "watch", "serve"):
+        store.ready(dsn)
     if a.command == "work":
         from almanac import worker
         from almanac.models.chat import connect
         return worker.run(settings, dsn, connect(settings), a.workers, a.once)
-    with psycopg.connect(dsn, autocommit=True) as conn:
+    with store.connected(dsn) as conn:
         if a.command == "migrate":
             return print("applied:", ", ".join(store.migrate(conn)) or "nothing new")
         if a.command == "undo":

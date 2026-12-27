@@ -150,6 +150,47 @@ def faces_open(pipe, user: UUID) -> dict[UUID, UUID]:
     return {p: o for _, o, p in _seen(pipe, user)[1]}
 
 
+def link(pipe, user: UUID, body: dict) -> dict:
+    """{"face", "with"}: one person; with "name", that is the face's name too, and with "other" it is somebody else of that name. {"face", "not": [...]}:
+    somebody else. {"face"}: whom it might be. {"faces", "with"}: all of these are that person; with "undo", that is taken back, and with "none" they
+    are not. {"maybe": true}: what to ask. A face is [library, person], and only one that this person can see: from their own library, or from a trip
+    they were on."""
+    face = lambda x: (UUID(str(x[0])), UUID(str(x[1])))
+    seen = {(o, p) for _, o, p in _seen(pipe, user)[1]} | {(user, UUID(p)) for p, *_ in pipe.db.people(user, own=True)}
+    if body.get("maybe"):
+        users = pipe.db.user_names()
+        return {"maybe": [{"owner": str(o), "person": str(p), "name": n, "faces": [{"owner": str(fo), "person": str(fp), "of": "" if fo == user else users.get(fo, ""), "name": "", "photos": k, "like": s} for fo, fp, k, s in some]}
+                          for (o, p), n, some in people.maybe(pipe, seen)]}
+    if body.get("faces"):
+        to, some = face(body["with"]), [face(x) for x in body["faces"]]
+        if not {to, *some} <= seen:
+            raise ValueError("a face from your own photos, or from a trip you were on")
+        if body.get("undo"):
+            people.undo(pipe, to, some)
+        elif body.get("none"):
+            people.unlink(pipe, user, some, people.held(pipe, to))
+        else:
+            people.link(pipe, user, to, *some)
+        return company(pipe, user)
+    one, others = face(body["face"]), [face(x) for x in ([body["with"]] if body.get("with") else body.get("not") or [])]
+    if not {one, *others} <= seen:
+        raise ValueError("a face from your own photos, or from a trip you were on")
+    if body.get("name"):
+        if one[0] != user:
+            raise ValueError("a name for somebody in your own photos")
+        people.name(pipe, user, one[1], str(body["name"]), **({"apart" if body.get("other") else "same": others[0]} if others else {}))
+    elif body.get("with"):
+        people.link(pipe, user, one, others[0])
+    elif others:
+        people.unlink(pipe, user, one, others)
+    else:
+        names = {(o, p): n for o, p, n in pipe.conn.execute("SELECT owner_id, person, name FROM almanac.known_face")}
+        shared = {(o, p): n for o, p, n in pipe.conn.execute("SELECT owner_id, person, name FROM almanac.face_name")}
+        users = pipe.db.user_names()
+        return {"alike": [{"owner": str(o), "person": str(p), "name": shared.get((o, p)) or names[o, p], "of": users.get(o, ""), "sure": s >= people.SAME} for o, p, s in people.alike(pipe, one, seen)]}
+    return company(pipe, user)
+
+
 def company(pipe, user: UUID) -> dict:
     """Everybody recognised on this person's trips: who has an account, who has an address here, and who is still without a name."""
     trips, faces = _seen(pipe, user)
@@ -167,13 +208,21 @@ def company(pipe, user: UUID) -> dict:
         x["faces"][o, p] = x["faces"].get((o, p), 0) + 1
         x["photos"].add(a)
         x["trips"] |= where[a]
+    for who, x in list(them.items()):  # whoever has the name of an account is that person, also where the faces were not joined
+        if who not in users and x["name"] and (account := known.get(people._first(x["name"]))):
+            y = them.setdefault(account, {"name": x["name"], "faces": {}, "photos": set(), "trips": set()})
+            y["faces"] |= x["faces"]
+            y["photos"] |= x["photos"]
+            y["trips"] |= x["trips"]
+            del them[who]
     kept, out = contacts(pipe), {"people": [], "accounts": [], "unnamed": []}
     links = Counter(k for k, in c.execute("SELECT contact FROM almanac.guest_link WHERE state <> 'ended' AND contact IS NOT NULL"))
     for who, x in them.items():
         # The face to show, and to keep an address with: one that has the name in its own library, before one that only looks like it.
         o, p = max(x["faces"], key=lambda k: (k in given or k in own, k[0] == user, x["faces"][k]))
         account = who if who in users else known.get(people._first(x["name"])) if x["name"] else None
-        row = {"person": str(p), "owner": str(o), "name": x["name"], "photos": len(x["photos"]), "trips": [{"id": t, "title": trips[t][0], "day": trips[t][1].isoformat()} for t in sorted(x["trips"], key=lambda t: trips[t][1], reverse=True)]}
+        also = [{"owner": str(fo), "person": str(fp), "of": users.get(fo, ""), "name": (given.get((fo, fp)) or own.get((fo, fp), "")).strip(), "photos": n} for (fo, fp), n in sorted(x["faces"].items(), key=lambda f: -f[1])]
+        row = {"person": str(p), "owner": str(o), "also": also if len(also) > 1 else [], "name": x["name"], "photos": len(x["photos"]), "trips": [{"id": t, "title": trips[t][0], "day": trips[t][1].isoformat()} for t in sorted(x["trips"], key=lambda t: trips[t][1], reverse=True)]}
         if account:
             out["accounts"].append({**row, "user": str(account)})
         elif x["name"]:
@@ -183,10 +232,7 @@ def company(pipe, user: UUID) -> dict:
             out["unnamed"].append(row)
     for v in out.values():
         v.sort(key=lambda r: (-len(r["trips"]), -r["photos"]))
-    accounts = {}
-    for r in out["accounts"]:  # one account, though its faces were not joined
-        accounts.setdefault(r["user"], r)
-    return {"people": out["people"], "accounts": list(accounts.values()), "unnamed": out["unnamed"][:24], "contacts": kept, "names": people.kept(pipe, user, pipe.db.is_admin(user)), "same": pipe.settings.same_people}
+    return {"people": out["people"], "accounts": out["accounts"], "unnamed": out["unnamed"][:120], "contacts": kept, "names": people.kept(pipe, user, pipe.db.is_admin(user)), "same": pipe.settings.same_people}
 
 
 # --- the worker's part -------------------------------------------------------------------------------------------

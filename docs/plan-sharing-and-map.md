@@ -58,7 +58,7 @@ another takes the job. Failed jobs are tried 5 times, then kept as `dead` with t
 - For a guest's link: a password, an end date, whether photos may be downloaded, a picture in the mail, and mails by themselves.
 - Which guest took a photo. The page says "guests"; the album's owner can say it was no guest.
 - Overview by month and weekday. Trips as lines on the map of all photos, and filters by activity there.
-- Dragging over the timeline, and playing a trip stop by stop.
+- Dragging over the timeline. Replay goes from trip to trip, not from stop to stop.
 - `trip_stop` turned out not to be needed: the stops are worked out when somebody looks, in a third of a second for 84 trips.
 - A home as an area on the map: everybody sees there only photos they can open in Immich, whose own map shows the same points.
 - The nearest town is told to caption writers only for occasions without a text. A new fact would have had hundreds of texts written again.

@@ -1,6 +1,7 @@
 """Schema migrations for the `almanac` schema."""
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import psycopg
@@ -33,6 +34,29 @@ def migrate(conn: psycopg.Connection, directory: Path = MIGRATIONS) -> list[str]
             conn.execute("INSERT INTO almanac.schema_migration (name) VALUES (%s)", (name,))
             done.append(name)
     return done
+
+
+def connected(dsn: str, patience: float = 120) -> psycopg.Connection:
+    """Our database may still be starting."""
+    end = time.monotonic() + patience
+    while True:
+        try:
+            return psycopg.connect(dsn, autocommit=True)
+        except psycopg.OperationalError:
+            if time.monotonic() > end:
+                raise
+            time.sleep(2)
+
+
+def ready(dsn: str, directory: Path = MIGRATIONS, pause: float = 2) -> None:
+    """Wait until the database answers and has the tables this version needs: `migrate` makes them, in a program of its own."""
+    need, said = {p.name.removesuffix(".up.sql") for p in directory.glob("*.up.sql")}, False
+    with connected(dsn) as conn:
+        while missing := need - _applied(conn):
+            if not said:
+                print(f"waiting for {len(missing)} change(s) to the tables: python -m almanac migrate", flush=True)
+                said = True
+            time.sleep(pause)
 
 
 def rollback(conn: psycopg.Connection, directory: Path = MIGRATIONS) -> str | None:

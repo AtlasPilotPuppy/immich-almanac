@@ -10,7 +10,7 @@ What the code does today, in order. "Leaves" says what leaves the server. Rules 
 | 4 | Stack | the same view from one camera within five minutes, at least 95% alike; RAW with its JPEG | one frame stands for each picture: the marked one, else the clearly sharper one where this kind of photo has to be sharp, else the first (`moment_asset.behind`) | nothing |
 | 5 | Moments | pauses of 30 minutes, or 10 with a change of scene | `moment`, `moment_asset` | nothing |
 | 6 | Regional knowledge | the country of a moment | the kept day it was, eves included, and whether the photos look like it; well-known dishes if something looks like a meal, customs | nothing |
-| 7 | Trips | nights away from home, joined for people who were really together; chapters and big days | `trip`, `trip_asset` | nothing |
+| 7 | Trips | nights away from home, and days that led more than 50 km away, joined for people who were really together; chapters and big days | `trip`, `trip_asset` | nothing |
 | 8 | Knowledge graph | for whoever ticked it on the setup page: towns, named people, festivals, agreed labels | `node`, `edge`; only new and changed occasions are written | nothing |
 | 9 | Contact sheets | up to 12 tiles of 250 px, one frame of each picture, for each moment of four different pictures or more | one JPEG and its hash | nothing |
 | 10 | Quick look | a person allows exactly that sheet | go-ahead with the hash | nothing |

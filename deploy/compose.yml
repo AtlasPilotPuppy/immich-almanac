@@ -4,17 +4,19 @@
 #   worker   holds the keys of the providers and of Immich. Never sees Immich's tables
 #   backup   a dump every night, restored once to see that it can be
 # Everything comes back by itself after a restart of the machine.
+# To run it as part of Immich's own stack instead, see with-immich.yml.
 name: almanac
 x-program: &program
   build: .
   image: almanac:local
+  pull_policy: missing  # it is built here
   init: true
   read_only: true
   tmpfs: [/tmp]
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
   restart: unless-stopped
-  depends_on: {almanac-db: {condition: service_healthy}, prepare: {condition: service_completed_successfully}}
+  depends_on: [almanac-db]  # they wait for the tables themselves: a trouble here never holds up a stack this file is part of
 x-code: [&code_prototype "../prototype:/almanac/prototype:ro", &code_contracts "../contracts:/almanac/contracts:ro"]
 x-own: &own "host=almanac-db user=almanac_app dbname=almanac password=${ALMANAC_DB_PASSWORD:?set by the secrets manager}"
 x-immich: &immich
@@ -34,6 +36,7 @@ x-photos: &photos
   - ${IMMICH_FILES:?the folder Immich mounts as its upload folder}:${IMMICH_FILES}:ro  # previews only are read; path_map in almanac.toml names this folder
 services:
   almanac-db:
+    container_name: almanac-db
     image: postgres:19
     environment:
       POSTGRES_PASSWORD: ${ALMANAC_DB_ADMIN_PASSWORD:?set by the secrets manager}
@@ -45,24 +48,26 @@ services:
     stop_grace_period: 1m
     restart: unless-stopped
     networks: [data]
-  prepare:  # brings the tables up to date, then ends
+  almanac-prepare:  # brings the tables up to date, then ends
     <<: *program
+    container_name: almanac-prepare
     command: [migrate]
-    restart: "no"
-    depends_on: {almanac-db: {condition: service_healthy}}
+    restart: on-failure
     environment: {ALMANAC_DSN: *own}
     volumes: [*code_prototype, *code_contracts, "../local/almanac.toml:/almanac/local/almanac.toml:ro"]
     networks: [data]
-  page:
+  almanac-page:
     <<: *program
+    container_name: almanac-page
     command: [serve, --user, "${ALMANAC_FIRST:?the Immich name of the person who lets others in}", --host, 0.0.0.0]
     environment: *immich
     volumes: *photos
     ports: ["${ALMANAC_PAGE:-127.0.0.1:8766}:8766"]
     mem_limit: 3g
     networks: [data, immich]
-  runner:
+  almanac-runner:
     <<: *program
+    container_name: almanac-runner
     command: [watch]
     environment:
       <<: *immich
@@ -71,7 +76,7 @@ services:
     mem_limit: 6g
     cpus: 6
     networks: [data, immich]
-  worker:
+  almanac-worker:
     <<: *program
     container_name: almanac-worker
     command: [work]
@@ -91,14 +96,15 @@ services:
       - ../local/almanac-data/score:/almanac/local/almanac-data/score:ro
     mem_limit: 2g
     networks: [data, worker]
-  backup:
+  almanac-backup:
+    container_name: almanac-backup
     image: postgres:19
     init: true
     entrypoint: [bash, /backup.sh]
     environment: {PGHOST: almanac-db, PGUSER: postgres, PGPASSWORD: "${ALMANAC_DB_ADMIN_PASSWORD}", KEEP: "${ALMANAC_BACKUPS_KEPT:-14}"}
     volumes: ["./backup.sh:/backup.sh:ro", "${ALMANAC_BACKUPS:-../local/backup/nightly}:/backups"]
     user: "1000:1000"
-    depends_on: {almanac-db: {condition: service_healthy}}
+    depends_on: [almanac-db]
     mem_limit: 512m
     restart: unless-stopped
     networks: [data]

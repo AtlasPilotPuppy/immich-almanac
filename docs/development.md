@@ -40,7 +40,7 @@ python -m almanac check --user NAME                            # free
 python -m almanac build --user NAME                            # free
 python -m almanac serve --user NAME                            # prints the page's address
 ```
-For everyday use, `deploy/compose.yml` runs everything with a database of its own: see its first lines. `python -m almanac work --once` runs the worker by
+For everyday use, `deploy/compose.yml` runs everything with a database of its own: see its first lines. `deploy/with-immich.yml` makes it a part of Immich's stack. `python -m almanac work --once` runs the worker by
 hand. `deploy/testbed/probe_albums.sh` recreates the throwaway Immich and checks publishing, crash recovery and undo; with the name of another
 probe it runs that one: `probe_links`, `probe_guests`, `probe_direct`.
 

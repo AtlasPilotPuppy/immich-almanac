@@ -33,6 +33,7 @@ class Profile:
     bursts: bool = False                                # and the frames of a burst, or of one view tried again
     graph: bool = False                                 # build a knowledge graph and keep it up to date, see almanac.graph
     score: dict | bool | None = None                    # {"to": providers, "what": extent}: have one's new trip photos scored without asking again. False: no. None: the instance default
+    views: list[str] | None = None                      # what "Who, when, where" shows them, see almanac.where. None: the usual ones
     done: bool = False                                  # the person has been through the setup page
     consent: bool | None = None                         # stored in its own column, which the gateway checks
 

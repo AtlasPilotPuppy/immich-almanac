@@ -65,15 +65,15 @@ The new pages are in `web/`: Next.js, exported as plain files, with shadcn/ui, R
 |---|---|
 | Overview, Runs, Costs, People | the work: what is going on, what it costs, who may come in |
 | Rate photos | a slider for the quality, one for what a photo expresses, one for each detail |
-| Trips | proposals for albums: name, text, photos, prints, number of key pictures |
+| Trips | proposals for albums, big moments near home under a tab of their own: name, text, photos, prints, number of key pictures |
 | Captions | what was written, and who writes |
 | Quick look | contact sheets before they are sent |
 | Held back | what looks private, and what is no memory: screenshots, documents, photos of a screen or of film |
 | Tags | what the models saw, and what a person says instead |
 | Queue | what waits, for whom or for what, what failed and why, and "Try again" |
-| Faces | who was on trips with somebody: guests, their address and whether they get albums; people with an account; faces still to name |
+| Faces | who was on trips with somebody, to search and sort: guests, their address and whether they get albums; people with an account; faces still to name; which faces are one person, with a list of faces that may be somebody known, joined with one click and undone with another; a name somebody has already joins the two, or keeps them apart if it is somebody else |
 | Map | every photo somebody can open and whose place is known, by person and year |
-| Who, when, where | trips on a timeline with a row for each person, and on a map; "all together" or "any of them" |
+| Who, when, where | the trips on a map, with "all together" or "any of them", and views that each person chooses for themselves: life lines, replay, companions, people and places, weeks together, what stands out, timeline |
 | Settings | where to begin, money, defaults for everybody |
 | About you | what one person tells about themselves, and what may be sent |
 | Library check | what is missing in the library, people to name, stacks |

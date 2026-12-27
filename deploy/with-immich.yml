@@ -1,0 +1,18 @@
+# Almanac as a part of Immich's own stack: one thing to start, stop and update. In Immich's docker-compose.yml, at the top:
+#
+#   include:
+#     - path: [/path/to/almanac/deploy/compose.yml, /path/to/almanac/deploy/with-immich.yml]
+#       project_directory: /path/to/almanac/deploy
+#
+# Immich's services are not changed by it. The secrets then come from where Immich's come from; deploy/.env is still read for the rest.
+services:
+  almanac-page:
+    networks: !override [data, default]
+  almanac-runner:
+    networks: !override [data, default]
+volumes:
+  db: {name: immich_almanac-db}
+networks:
+  data: {name: immich_almanac-data}
+  worker: {name: immich_almanac-worker}
+  immich: !reset null
