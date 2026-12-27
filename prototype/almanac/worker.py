@@ -15,7 +15,7 @@ import httpx
 import psycopg
 from psycopg.types.json import Jsonb
 
-from almanac import captions, detect, instance, judge, lend, people, places, profile, taxonomy, vault, work
+from almanac import captions, detect, guests, instance, judge, lend, people, places, profile, taxonomy, vault, work
 from almanac.config import Settings, cloud_allowed
 from almanac.jobs import Job, NotReady, Queue
 from almanac.ledger import BudgetExceeded
@@ -207,19 +207,20 @@ def do_publish(conn: psycopg.Connection, settings: Settings, payload: dict) -> N
     if not row:
         return
     # Never somebody else's key: the album is of whoever said yes, and only its owner can take it back.
-    whose = row[4] if payload.get("undo") or payload.get("update") else row[3]
+    whose = row[4] if any(payload.get(k) for k in ("undo", "update", "readers")) else row[3]
     key = next((k for m in ([whose] if whose else row[0]) if (k := vault.key(conn, settings, m))), None)
     if key is None:
         raise NotReady("whoever asked for this album has no Immich key yet" if whose else "nobody on this trip has added an Immich key")
     # A guest sees the whole album. So only somebody whose photos are added by themselves, or when an admin asked for
     # this very album and may say yes for others. Never against the no of somebody whose photos are in it.
-    whose_photos = [o for o, in conn.execute("SELECT m.owner_id FROM almanac.trip_asset a JOIN almanac.moment_asset x ON x.asset_id = a.asset_id JOIN almanac.moment m ON m.id = x.moment_id WHERE a.trip_id=%s "
-                                                  "UNION SELECT unnest(members) FROM almanac.trip WHERE id=%s", (payload["trip"], payload["trip"]))]
     asked, adds = settings.admins_lend and payload.get("guests"), lend.adding(conn, settings)
-    refused = any(profile.load(conn, o).share_trips is False for o in whose_photos)
+    refused = lend.refusing(conn, payload["trip"])
     guest = (lambda o: ImmichAPI(settings.immich_url, k) if (asked or o in adds) and (k := vault.key(conn, settings, o)) else None) if not refused and (asked or adds) else None
     if payload.get("undo"):
         albums.take_back(conn, ImmichAPI(settings.immich_url, key), payload["trip"])
+    elif payload.get("readers"):
+        if not refused:
+            invited(conn, settings, key, payload["trip"])
     elif (row[1] == "approved" or payload.get("update")) and not row[2]:
         # This process cannot read who shares with whom. The page can, and does while it is open.
         raise NotReady("who may see these photos is checked once more first, which happens while this page is open")
@@ -228,6 +229,15 @@ def do_publish(conn: psycopg.Connection, settings: Settings, payload: dict) -> N
     else:
         albums.make(conn, ImmichAPI(settings.immich_url, key), payload["trip"], guest)
     scores.queue(conn, settings.write_back)
+
+
+def invited(conn, settings, key, trip) -> None:
+    try:
+        albums.invite(conn, ImmichAPI(settings.immich_url, key), trip)
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code == 403:
+            raise NotReady("the album owner's Immich key may not take people off an album yet") from None
+        raise
 
 
 def do_stack(conn: psycopg.Connection, settings: Settings, payload: dict) -> None:
@@ -265,6 +275,8 @@ def handle(conn, settings, providers, queue: Queue, job: Job) -> None:
         elif job.kind == "name":
             owner = UUID(job.payload["owner"])
             people.do(conn, settings, vault.key(conn, settings, owner), owner, UUID(job.payload["person"]))
+        elif job.kind == "mail":
+            guests.do(conn, settings, lambda u: vault.key(conn, settings, u), job.payload)
         elif job.kind == "note":
             owner = UUID(job.payload["owner"])
             scores.do(conn, settings, vault.key(conn, settings, owner), owner, lambda: queue.renew(job, LEASE))
@@ -317,12 +329,12 @@ def run(settings: Settings, dsn: str, providers, workers: int = 12, once: bool =
             try:
                 with psycopg.connect(dsn, autocommit=True) as conn:
                     while not stop.is_set():
-                        work.alive(conn, "worker", {"providers": sorted(providers), "workers": workers, "does": ["lend", "name", "note", "publish", "stack"], "albums": vault.people(conn)})
+                        work.alive(conn, "worker", {"providers": sorted(providers), "workers": workers, "mail": bool(guests.post()), "does": ["lend", "mail", "name", "note", "publish", "stack"], "albums": vault.people(conn)})
                         stop.wait(10)
             except psycopg.Error:
                 stop.wait(5)
     # Albums one at a time: they must not wait behind hundreds of detections, nor race each other.
-    threads = [threading.Thread(target=loop, args=(["lend", "publish", "stack", "note", "name"],))]
+    threads = [threading.Thread(target=loop, args=(["lend", "publish", "mail", "stack", "note", "name"],))]
     threads += [threading.Thread(target=loop, args=(["detect", "caption", "weigh", "score"],)) for _ in range(workers)]
     threads.append(threading.Thread(target=beat, daemon=True))
     for t in threads:

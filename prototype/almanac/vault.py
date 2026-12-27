@@ -14,6 +14,7 @@ from almanac.config import Settings, immich_key, immich_people
 ALBUMS = {"user.read", "album.create", "album.read", "album.update", "album.delete", "albumAsset.create", "albumAsset.delete", "albumUser.create", "asset.read", "asset.share", "activity.statistics"}
 SCORES = {"tag.create", "tag.read", "tag.asset", "asset.update"}
 NAMES = {"person.update"}  # names given on the page
+LINKS = {"albumUser.delete", "sharedLink.create", "sharedLink.read", "sharedLink.delete"}  # links for guests, and taking somebody off an album again
 STACKS = {"stack.create", "stack.read", "stack.delete", "asset.update"}
 
 
@@ -30,6 +31,18 @@ def _box(settings: Settings) -> Fernet:
     except FileExistsError:
         pass
     return Fernet(path.read_bytes())
+
+
+def seal(settings: Settings, text: str) -> bytes:
+    return _box(settings).encrypt(text.encode())
+
+
+def unseal(settings: Settings, sealed: bytes) -> str | None:
+    """None if it was sealed with another secret."""
+    try:
+        return _box(settings).decrypt(bytes(sealed)).decode()
+    except InvalidToken:
+        return None
 
 
 def check(url: str | None, key: str, user: UUID, transport: httpx.BaseTransport | None = None) -> list[str]:
@@ -51,7 +64,7 @@ def check(url: str | None, key: str, user: UUID, transport: httpx.BaseTransport 
         raise ValueError("Immich did not answer") from None
     if who != user:
         raise ValueError("this key belongs to somebody else")
-    if too := may - ALBUMS - STACKS - SCORES - NAMES:
+    if too := may - ALBUMS - STACKS - SCORES - NAMES - LINKS:
         raise ValueError(f"this key may do more than Almanac needs: make one without {', '.join(sorted(too)[:5])}")
     if missing := ALBUMS - may:
         raise ValueError(f"this key also needs: {', '.join(sorted(missing))}")

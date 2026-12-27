@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useTheme } from "next-themes";
-import { BookImage, CircleDollarSign, EyeOff, Gauge, Images, LayoutDashboard, LogOut, Map as MapIcon, MoonStar, Play, ScanEye, Settings, SlidersHorizontal, Stethoscope, Sun, Tags, TextQuote, UserRound, Users } from "lucide-react";
+import { BookImage, CircleDollarSign, EyeOff, Gauge, Images, LayoutDashboard, ListTodo, LogOut, Luggage, Map as MapIcon, MoonStar, Play, Route, ScanEye, Settings, SlidersHorizontal, Stethoscope, Sun, Tags, TextQuote, UserRound, Users } from "lucide-react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -12,8 +12,8 @@ import { leave, openRun, tell, useHome } from "@/lib/api";
 import { usd } from "@/lib/format";
 
 const PAGES = [
-  { group: "Work", items: [{ to: "/", name: "Overview", icon: LayoutDashboard }, { to: "/runs", name: "Runs", icon: Play }, { to: "/costs", name: "Costs", icon: CircleDollarSign }, { to: "/people", name: "People", icon: Users }] },
-  { group: "Photos", items: [{ to: "/rate", name: "Rate photos", icon: SlidersHorizontal }, { to: "/trips", name: "Trips", icon: MapIcon }, { to: "/captions", name: "Captions", icon: TextQuote }, { to: "/look", name: "Quick look", icon: ScanEye }, { to: "/held", name: "Held back", icon: EyeOff }, { to: "/tags", name: "Tags", icon: Tags }] },
+  { group: "Work", items: [{ to: "/", name: "Overview", icon: LayoutDashboard }, { to: "/runs", name: "Runs", icon: Play }, { to: "/queue", name: "Queue", icon: ListTodo }, { to: "/costs", name: "Costs", icon: CircleDollarSign }, { to: "/people", name: "People", icon: Users }] },
+  { group: "Photos", items: [{ to: "/rate", name: "Rate photos", icon: SlidersHorizontal }, { to: "/trips", name: "Trips", icon: Luggage }, { to: "/map", name: "Map", icon: MapIcon }, { to: "/when", name: "Who, when, where", icon: Route }, { to: "/captions", name: "Captions", icon: TextQuote }, { to: "/look", name: "Quick look", icon: ScanEye }, { to: "/held", name: "Held back", icon: EyeOff }, { to: "/tags", name: "Tags", icon: Tags }] },
   { group: "Setup", items: [{ to: "/settings", name: "Settings", icon: Settings }, { to: "/you", name: "About you", icon: UserRound }, { to: "/check", name: "Library check", icon: Stethoscope }] },
 ];
 const STATE = { sorting: "Sorting", ready: "Waiting for your yes", sending: "Running", paused: "Paused", done: "", stopped: "" };

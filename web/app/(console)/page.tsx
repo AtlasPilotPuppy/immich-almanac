@@ -5,11 +5,12 @@ import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Columns, Daily } from "@/components/charts";
+import { Daily } from "@/components/charts";
+import { Crowd } from "@/components/crowd";
 import { PlanOne, RunCard } from "@/components/run";
 import { openRun, useApi, useHome, type Person, type Usage } from "@/lib/api";
 import { tops, useSheets, useTrips, waiting } from "@/lib/site";
-import { always, count, from, list, nice, num, short, usd } from "@/lib/format";
+import { count, list, nice, num, short, usd } from "@/lib/format";
 
 const Tile = ({ name, value, more }: { name: string; value?: string; more?: string }) => (
   <Card size="sm"><CardHeader><CardDescription>{name}</CardDescription><div className="text-2xl font-semibold">{value ?? <Skeleton className="h-8 w-24" />}</div>{more && <p className="text-xs text-muted-foreground">{more}</p>}</CardHeader></Card>);
@@ -18,9 +19,7 @@ export default function Overview() {
   const { data: home } = useHome(), { data: crowd } = useApi<Person[]>("people"), { data: usage } = useApi<Usage>("usage"), { data: trip } = useTrips(), { data: sets } = useSheets();
   if (!home) return <div className="grid gap-4"><Skeleton className="h-40" /><Skeleton className="h-64" /></div>;
   const run = openRun(home), sum = (k: "images" | "kept" | "trips" | "scored") => crowd?.reduce((a, c) => a + c[k], 0), miss = home.needed.filter((p) => !home.services.worker.providers?.includes(p));
-  const years = new Map<string, number>(); crowd?.forEach((c) => Object.entries(c.taken).forEach(([y, n]) => years.set(y, (years.get(y) ?? 0) + n)));
   const copied = crowd?.reduce((a, c) => a + c.copied, 0) ?? 0, undated = crowd?.reduce((a, c) => a + c.undated, 0) ?? 0;
-  const all = [...years].sort(), first = Number(all.find(([, n]) => n > 500)?.[0] ?? 0), last = Number(all.at(-1)?.[0] ?? 0);
   const trips = tops(trip ?? []).filter((t) => t.status === "proposed" && !t.album).length, sheets = waiting(sets).length;
   const todo = [{ n: trips, say: `${count(trips, "trip")} to decide on`, to: "/trips" }, { n: sheets, say: `${count(sheets, "contact sheet")} nobody has looked at`, to: "/look" }].filter((t) => t.n);
   const process = [{ name: "Runner", ok: home.services.runner.ok, say: home.services.runner.ok ? "Sorts libraries and plans what a run sends." : "Until it is started, a run does not move: almanac watch" },
@@ -40,8 +39,8 @@ export default function Overview() {
           <Card><CardHeader><CardTitle>Behind this page</CardTitle></CardHeader><CardContent className="grid gap-3">{process.map((x) => <div key={x.name} className="flex gap-3 text-sm">{x.ok ? <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-good" /> : <CircleX className="mt-0.5 size-4 shrink-0 text-destructive" />}<div><b className="font-medium">{x.name}</b> {x.ok ? "is running" : "needs attention"}<p className="text-muted-foreground">{x.say}</p></div></div>)}</CardContent></Card>
         </div>
       </div>
-      <Card><CardHeader><CardTitle>Images by year</CardTitle><CardDescription>Everybody together.{!always(home.recent) && ` The colour marks the photos since ${from(home.recent)}, which come first.`}</CardDescription></CardHeader>
-        <CardContent>{crowd ? <Columns label="images" strong={(y) => y >= home.recent.slice(0, 4)} data={Array.from({ length: Math.max(0, last - first + 1) }, (_, i) => ({ x: String(first + i), n: years.get(String(first + i)) ?? 0 }))} /> : <Skeleton className="h-52" />}
+      <Card><CardHeader><CardTitle>Images by year</CardTitle><CardDescription>Each person has a colour of their own. Switch people on and off, or count something else.</CardDescription></CardHeader>
+        <CardContent>{crowd ? <Crowd crowd={crowd} /> : <Skeleton className="h-52" />}
           {!!copied && <p className="mt-3 max-w-prose text-sm text-muted-foreground">{num(copied)} photos have the wrong date in Immich: the day their file was copied. Here {num(copied - undated)} of them count in the year their name or folder gives; for {num(undated)} nothing tells. None of them is in a trip until the date is right.</p>}</CardContent></Card>
     </div>
   );

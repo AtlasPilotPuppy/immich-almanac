@@ -16,6 +16,7 @@ from almanac.source.api import ImmichAPI
 from almanac.source.db import SUPPORTED_VERSIONS, UnsupportedImmichVersion
 
 AT_ONCE = 100
+NO_KEY, MAY_NOT = "there is no Immich key of this person yet", "this person's Immich key may not write tags and stars yet"
 ROOT = "Almanac/"
 
 
@@ -129,10 +130,10 @@ def _some(conn, api, owner, due, want, had) -> int:
 def do(conn, settings, key, owner: UUID, going) -> None:
     """The worker's part."""
     if key is None:
-        raise NotReady("there is no Immich key of this person yet")
+        raise NotReady(NO_KEY)
     try:
         write(conn, ImmichAPI(settings.immich_url, key), owner, settings.write_back, going)
     except httpx.HTTPStatusError as e:
         if e.response.status_code == 403:
-            raise NotReady("this person's Immich key may not write tags and stars yet") from None
+            raise NotReady(MAY_NOT) from None
         raise

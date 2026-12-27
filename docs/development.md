@@ -40,8 +40,9 @@ python -m almanac check --user NAME                            # free
 python -m almanac build --user NAME                            # free
 python -m almanac serve --user NAME                            # prints the page's address
 ```
-The worker holds the keys and runs in `deploy/bench/compose.yml`; `python -m almanac work --once` runs it by
-hand. `deploy/testbed/probe_albums.sh` recreates the throwaway Immich and checks publishing, crash recovery and undo.
+For everyday use, `deploy/compose.yml` runs everything with a database of its own: see its first lines. `python -m almanac work --once` runs the worker by
+hand. `deploy/testbed/probe_albums.sh` recreates the throwaway Immich and checks publishing, crash recovery and undo; with the name of another
+probe it runs that one: `probe_links`, `probe_guests`, `probe_direct`.
 
 ## Probing a new Immich version
 Set `IMMICH_VERSION`, recreate the testbed, run `deploy/testbed/probe_sql_writes.py` and `probe_albums.sh`, check the web

@@ -1,25 +1,24 @@
--- Run once as a superuser against the Immich database:
---   psql -v ro_password=... -v app_password=... -d immich -f roles.sql
--- almanac_ro reads Immich. almanac_app owns the almanac schema and cannot touch public.
--- The SQL write backend will get its own narrowly granted role when it exists.
-CREATE ROLE almanac_ro LOGIN PASSWORD :'ro_password';
-GRANT USAGE ON SCHEMA public TO almanac_ro;
--- Column-level on "user": password hashes and PIN codes stay unreadable.
-GRANT SELECT (id, name, "deletedAt", "isAdmin", "clusterGroupId") ON public."user" TO almanac_ro;
-GRANT SELECT ON public.asset, public.asset_exif, public.asset_file, public.asset_face,
-  public.face_search, public.smart_search, public.asset_ocr, public.person,
-  public.stack, public.album, public.album_asset, public.album_user,
-  public.memory, public.memory_asset, public.partner, public.version_history TO almanac_ro;
+-- Two logins in Immich's database. Run once as its superuser, after a look at the Immich version (this is for 4.0):
+--   psql -v ON_ERROR_STOP=1 -v read=... -v write=... -d immich -f roles.sql
+-- Almanac's own tables are in a database of their own, see compose.yml and init-db.sh.
+-- A dump of Immich's database names these logins in its GRANTs: create them before restoring one elsewhere, or ignore those errors.
+
+-- almanac_ro reads. No password hashes, PIN codes, mail addresses, API keys or keys of shared links.
+CREATE ROLE almanac_ro LOGIN PASSWORD :'read';
 ALTER ROLE almanac_ro SET default_transaction_read_only = on;
+-- almanac_rw also names faces and gives stars and tags (db_write in the settings). It cannot change, add or delete a photo, album or person.
+-- Leave it out if you do not want that.
+CREATE ROLE almanac_rw LOGIN PASSWORD :'write';
 
-CREATE ROLE almanac_app LOGIN PASSWORD :'app_password';
-CREATE SCHEMA IF NOT EXISTS almanac AUTHORIZATION almanac_app;
-ALTER ROLE almanac_app SET search_path = almanac;
+GRANT USAGE ON SCHEMA public TO almanac_ro, almanac_rw;
+GRANT SELECT (id, name, "deletedAt", "isAdmin", "clusterGroupId") ON public."user" TO almanac_ro, almanac_rw;
+GRANT SELECT (id, "userId", type, "albumId", "createdAt", "expiresAt", "allowUpload") ON public.shared_link TO almanac_ro, almanac_rw;
+GRANT SELECT ON public.geodata_places, public.asset, public.asset_exif, public.asset_file, public.asset_face, public.face_search, public.smart_search, public.asset_ocr, public.person,
+  public.stack, public.album, public.album_asset, public.album_user, public.memory, public.memory_asset, public.partner, public.version_history,
+  public.tag, public.tag_asset, public.tag_closure TO almanac_ro, almanac_rw;
 
--- PostgreSQL 15+ no longer lets every role create objects in public. Fail loudly if this
--- database still does (for example one upgraded with its old grants).
-DO $$ BEGIN
-  IF has_schema_privilege('almanac_app', 'public', 'CREATE') THEN
-    RAISE EXCEPTION 'almanac_app can create in public: REVOKE CREATE ON SCHEMA public FROM PUBLIC';
-  END IF;
-END $$;
+GRANT UPDATE (name) ON public.person TO almanac_rw;
+GRANT UPDATE (rating, tags, "lockedProperties") ON public.asset_exif TO almanac_rw;
+GRANT INSERT ("userId", value, "parentId") ON public.tag TO almanac_rw;
+GRANT INSERT ON public.tag_closure TO almanac_rw;
+GRANT INSERT, DELETE ON public.tag_asset TO almanac_rw;

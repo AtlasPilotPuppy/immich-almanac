@@ -36,6 +36,7 @@ class Photos:
     prints: set = field(default_factory=set)  # photos taken of old printed photographs: true of the day, but they show another time
     behind: dict[str, str] = field(default_factory=dict)  # frame -> the better frame of the same picture, see almanac.similarity.frames
     marks: dict[str, dict] = field(default_factory=dict)  # photo -> what a person said of it, see almanac.tags
+    guests: np.ndarray | None = None  # taken by somebody without an account, who added it through a link; see almanac.late
     kinds: dict | None = None  # photo -> kind of photo, worked out when it is first needed
     _bases: tuple | None = None
     _shots: list | None = None

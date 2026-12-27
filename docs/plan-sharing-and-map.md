@@ -1,6 +1,6 @@
 # Plan: queue, sharing with guests, map and timeline
 
-Planned and decided 2026-12-27. The order is that of the steps. What is measured or read in Immich's code (v4.0.0) says so.
+Planned and decided 2026-12-27, and built the same day, except what "Not built" at the end names. The order is that of the steps. What is measured or read in Immich's code (v4.0.0) says so.
 
 ## 1. A lasting home for the queue
 **Now.** The queue is a table in Postgres (`almanac.job`, `almanac/jobs`). A worker takes a job with a lease (`FOR UPDATE SKIP LOCKED`); if it dies, the lease ends and
@@ -10,7 +10,7 @@ another takes the job. Failed jobs are tried 5 times, then kept as `dead` with t
 - A Postgres of its own for Almanac, with a restart policy and a nightly dump of which a restore is tested. Page, runner and worker become services of one stack.
 - Immich's own database is read directly, so new photos are seen within one look. Its login may also write a few named columns, if an admin switches that on; whatever Immich's API can do goes through the API, because then its apps hear of it.
 - A Queue page: waiting, running, failed with the reason, "Try again", and what waits for a person, a key or money. Jobs set aside on purpose are not shown as failed.
-- Finished jobs are removed after 90 days; results and costs stay.
+- Finished jobs stay: earlier runs are counted from them, and a row is tiny.
 **Done when** the machine can be restarted in the middle of a run and the run goes on without a photo paid for twice.
 
 ## 2. Who gets an album
@@ -53,3 +53,12 @@ another takes the job. Failed jobs are tried 5 times, then kept as `dead` with t
 
 ## Order
 1, then 2 and 3 together, then 5 and 6 on the same data, then 4. Only step 3 costs money for models.
+
+## Not built
+- For a guest's link: a password, an end date, whether photos may be downloaded, a picture in the mail, and mails by themselves.
+- Which guest took a photo. The page says "guests"; the album's owner can say it was no guest.
+- Overview by month and weekday. Trips as lines on the map of all photos, and filters by activity there.
+- Dragging over the timeline, and playing a trip stop by stop.
+- `trip_stop` turned out not to be needed: the stops are worked out when somebody looks, in a third of a second for 84 trips.
+- A home as an area on the map: everybody sees there only photos they can open in Immich, whose own map shows the same points.
+- The nearest town is told to caption writers only for occasions without a text. A new fact would have had hundreds of texts written again.

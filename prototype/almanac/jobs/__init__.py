@@ -38,7 +38,8 @@ class Queue:
             "WHERE %s AND (j.state IN ('done','dead') OR j.state='queued' AND j.work_id IS DISTINCT FROM excluded.work_id AND excluded.work_id IS NOT NULL)", (kind, key, Jsonb(payload or {}), priority, self.work, again))
         return cur.rowcount == 1
 
-    def claim(self, kind: str, lease_seconds: float = 300) -> Job | None:
+    def claim(self, kind: str, lease_seconds: float = 300, stuck: tuple[str, ...] = ()) -> Job | None:
+        """stuck: instead one that waits for one of these reasons, whenever it was to be tried again."""
         # A job that keeps killing its worker must not be retried for ever.
         self.conn.execute(
             "UPDATE almanac.job SET state='dead', last_error='lease expired on final attempt' "
@@ -50,13 +51,13 @@ class Queue:
                    lease_token=gen_random_uuid(), lease_until=now() + make_interval(secs => %s)
             WHERE id = (
               SELECT id FROM almanac.job
-              WHERE kind=%s AND ((state='queued' AND run_after <= now())
-                              OR (state='running' AND lease_until < now()))
+              WHERE kind=%s AND CASE WHEN %s::text[] = '{}' THEN state='queued' AND run_after <= now() OR state='running' AND lease_until < now()
+                                     ELSE state='queued' AND last_error = ANY(%s) END
                 AND (work_id IS NULL OR EXISTS (SELECT 1 FROM almanac.work w WHERE w.id = work_id AND w.state='sending'))
               ORDER BY priority DESC, id
               FOR UPDATE SKIP LOCKED LIMIT 1)
             RETURNING id, kind, key, payload, attempts, lease_token, work_id
-            """, (lease_seconds, kind)).fetchone()
+            """, (lease_seconds, kind, list(stuck), list(stuck))).fetchone()
         return Job(*row) if row else None
 
     def _finish(self, job: Job, sql: str, params: tuple = ()) -> bool:

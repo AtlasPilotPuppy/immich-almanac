@@ -16,6 +16,11 @@ open map data ---------------------+      web page (one person)        model pro
 
 The page only writes decisions. The worker acts on them, and checks each one again first.
 
+**One stack** (`deploy/compose.yml`): Almanac's own Postgres (`almanac-db`, never reachable from outside), `prepare` (migrations), `page`, `runner`, `worker` and `backup` (every night,
+the dump is restored once to prove it works, 14 are kept). All start by themselves after a reboot. The queue is the table `almanac.job`: a job whose worker dies is taken by the next one.
+Two exceptions to the table above, both off by default: with `db_write` the runner writes names, tags and stars through `almanac_rw` where somebody's key is missing
+(`source/direct.py`), and with `map_url` the page's server asks an online service for the background of maps (`web/tiles.py`).
+
 ## Components
 
 | Component | Code (`prototype/almanac`) | State |
@@ -29,7 +34,10 @@ The page only writes decisions. The worker acts on them, and checks each one aga
 | Place layer from open data | `places` | built |
 | Detection: one question, several models | `detect`, `models` | built; checked live only through `eval/benchkit` so far |
 | Trip albums | `publish/albums` | built, probed on Immich 4.0.0 |
-| Web page | `web` | built, for one person on the same machine |
+| Who gets an album, guests, mail | `readers`, `guests`, `mail` | built, links and rights probed on Immich 4.0.0 |
+| Photos added to an album later | `late` | built |
+| Map, and who was where when | `where`, `web/tiles` | built |
+| Web page | `web` | built |
 | Stacks, ratings, archive | `publish`, `similarity`, `quality` | dry run or stub, see `pipeline/` |
 
 ## Steps for a user

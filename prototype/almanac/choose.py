@@ -433,7 +433,8 @@ def weigh(conn, members, source: str, known: dict[str, Photo]) -> None:
 
 
 def _beside(conn, known: dict[str, Photo], told: set) -> None:
-    """Nobody wrote about these photos, but somebody else's of the same hour were: they are of the same occasion."""
+    """Nobody wrote about these photos, but somebody else's of the same hour were: they are of the same occasion. So are those a guest added."""
+    apart = {m for m, in conn.execute("SELECT DISTINCT moment_id FROM almanac.trip_moment WHERE late AND moment_id = ANY(%s)", (sorted({p.moment for p in known.values()} - {None}),))}
     when = {m: x for m, *x in conn.execute("SELECT id, owner_id, starts_at, ends_at, context->'spot' FROM almanac.moment WHERE id = ANY(%s)", (sorted({p.moment for p in known.values()} - {None}),))}
     as_ = {p.moment: p for p in known.values() if p.moment in told}
     same = {}
@@ -442,7 +443,7 @@ def _beside(conn, known: dict[str, Photo], told: set) -> None:
             continue
         for t, p in as_.items():
             whose, a, b, there = when[t]
-            if whose != owner and start <= b + CLOSE and a <= end + CLOSE and (not spot or not there or float(km(np.array(spot, float), np.array([there], float))[0]) <= 1) and p.weight > (same[m].weight if m in same else 0):
+            if (whose != owner or m in apart) and start <= b + CLOSE and a <= end + CLOSE and (not spot or not there or float(km(np.array(spot, float), np.array([there], float))[0]) <= 1) and p.weight > (same[m].weight if m in same else 0):
                 same[m] = p
     for p in known.values():
         if p.moment in same:

@@ -1,0 +1,114 @@
+# Almanac: its own database, and three programs. Start it with your secrets manager, or with an .env file only you can read.
+#   page     what people open. Reads Immich's tables, never writes them
+#   runner   sorts, plans and looks for changes. Reads Immich's tables; writes only with IMMICH_WRITE_PASSWORD and the setting on the page
+#   worker   holds the keys of the providers and of Immich. Never sees Immich's tables
+#   backup   a dump every night, restored once to see that it can be
+# Everything comes back by itself after a restart of the machine.
+name: almanac
+x-program: &program
+  build: .
+  image: almanac:local
+  init: true
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  depends_on: {almanac-db: {condition: service_healthy}, prepare: {condition: service_completed_successfully}}
+x-code: [&code_prototype "../prototype:/almanac/prototype:ro", &code_contracts "../contracts:/almanac/contracts:ro"]
+x-own: &own "host=almanac-db user=almanac_app dbname=almanac password=${ALMANAC_DB_PASSWORD:?set by the secrets manager}"
+x-immich: &immich
+  ALMANAC_DSN: *own
+  IMMICH_DSN: "host=${IMMICH_DB_HOST:-database} user=almanac_ro dbname=${IMMICH_DB_NAME:-immich} password=${IMMICH_READ_PASSWORD:?set by the secrets manager}"
+  ALMANAC_IMMICH_URL: ${ALMANAC_IMMICH_URL:-http://immich-server:2283}
+  ALMANAC_ML_URL: ${ALMANAC_ML_URL:-http://immich-machine-learning:3003}
+  ALMANAC_SECRET: ${ALMANAC_SECRET:?opens the keys and links kept in the database}
+x-photos: &photos
+  - ../prototype:/almanac/prototype:ro
+  - ../contracts:/almanac/contracts:ro
+  - ../web/out:/almanac/web/out:ro
+  - ../local/almanac.toml:/almanac/local/almanac.toml:ro
+  - ../local/almanac-data:/almanac/local/almanac-data
+  - ../local/weather:/almanac/local/weather:ro
+  - ../eval/data/places:/almanac/eval/data/places:ro
+  - ${IMMICH_FILES:?the folder Immich mounts as its upload folder}:${IMMICH_FILES}:ro  # previews only are read; path_map in almanac.toml names this folder
+services:
+  almanac-db:
+    image: postgres:19
+    environment:
+      POSTGRES_PASSWORD: ${ALMANAC_DB_ADMIN_PASSWORD:?set by the secrets manager}
+      ALMANAC_DB_PASSWORD: ${ALMANAC_DB_PASSWORD}
+      PGDATA: /var/lib/postgresql/data
+    volumes: ["db:/var/lib/postgresql", "./init-db.sh:/docker-entrypoint-initdb.d/almanac.sh:ro"]
+    healthcheck: {test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "almanac_app", "-d", "almanac"], interval: 5s, retries: 24}
+    mem_limit: 1g
+    stop_grace_period: 1m
+    restart: unless-stopped
+    networks: [data]
+  prepare:  # brings the tables up to date, then ends
+    <<: *program
+    command: [migrate]
+    restart: "no"
+    depends_on: {almanac-db: {condition: service_healthy}}
+    environment: {ALMANAC_DSN: *own}
+    volumes: [*code_prototype, *code_contracts, "../local/almanac.toml:/almanac/local/almanac.toml:ro"]
+    networks: [data]
+  page:
+    <<: *program
+    command: [serve, --user, "${ALMANAC_FIRST:?the Immich name of the person who lets others in}", --host, 0.0.0.0]
+    environment: *immich
+    volumes: *photos
+    ports: ["${ALMANAC_PAGE:-127.0.0.1:8766}:8766"]
+    mem_limit: 3g
+    networks: [data, immich]
+  runner:
+    <<: *program
+    command: [watch]
+    environment:
+      <<: *immich
+      IMMICH_WRITE_DSN: "${IMMICH_WRITE_PASSWORD:+host=${IMMICH_DB_HOST:-database} user=almanac_rw dbname=${IMMICH_DB_NAME:-immich} password=${IMMICH_WRITE_PASSWORD}}"
+    volumes: *photos
+    mem_limit: 6g
+    cpus: 6
+    networks: [data, immich]
+  worker:
+    <<: *program
+    container_name: almanac-worker
+    command: [work]
+    environment:
+      ALMANAC_DSN: *own
+      ALMANAC_SECRET: ${ALMANAC_SECRET}
+      FIREWORKS_API_KEY: ${FIREWORKS_API_KEY-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY-}
+      IMMICH_API_KEYS: ${IMMICH_API_KEYS:-}  # {"user id": "key"}; or people add their keys on the page
+      ALMANAC_SMTP: ${ALMANAC_SMTP:-}  # {"host", "port", "username", "password", "from", "secure"}: only for mail to guests
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes:
+      - *code_prototype
+      - *code_contracts
+      - ../local/almanac.toml:/almanac/local/almanac.toml:ro
+      - ../local/almanac-data/sheets:/almanac/local/almanac-data/sheets:ro
+      - ../local/almanac-data/score:/almanac/local/almanac-data/score:ro
+    mem_limit: 2g
+    networks: [data, worker]
+  backup:
+    image: postgres:19
+    init: true
+    entrypoint: [bash, /backup.sh]
+    environment: {PGHOST: almanac-db, PGUSER: postgres, PGPASSWORD: "${ALMANAC_DB_ADMIN_PASSWORD}", KEEP: "${ALMANAC_BACKUPS_KEPT:-14}"}
+    volumes: ["./backup.sh:/backup.sh:ro", "${ALMANAC_BACKUPS:-../local/backup/nightly}:/backups"]
+    user: "1000:1000"
+    depends_on: {almanac-db: {condition: service_healthy}}
+    mem_limit: 512m
+    restart: unless-stopped
+    networks: [data]
+volumes:
+  db:
+networks:
+  data:
+    internal: true
+  worker:  # the worker's way to the providers and to Immich; pick a subnet your firewall lets reach Immich
+    ipam: {config: [{subnet: "${ALMANAC_SUBNET:-172.16.128.0/24}"}]}
+  immich:
+    external: true
+    name: ${IMMICH_NETWORK:-immich_default}

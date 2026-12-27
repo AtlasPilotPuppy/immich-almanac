@@ -12,6 +12,7 @@ from uuid import UUID
 import httpx
 import numpy as np
 
+from almanac import people, profile
 from almanac.publish import albums
 from almanac.jobs import NotReady, Queue
 from almanac.moments.describe import CITIES
@@ -32,6 +33,17 @@ def adding(conn, settings) -> set[UUID]:
     chose who did not say no."""
     said = dict(conn.execute("SELECT owner_id, (profile->>'share_trips')::boolean FROM almanac.user_setting WHERE profile->>'share_trips' IS NOT NULL").fetchall())
     return {UUID(u) for u in settings.auto_add if said.get(UUID(u)) is not False} | {u for u, yes in said.items() if yes}
+
+
+def refused(conn, owner: UUID) -> bool:
+    """Said no themselves. That stands above every yes of an admin."""
+    return profile.load(conn, owner).share_trips is False
+
+
+def refusing(conn, trip: str) -> list[UUID]:
+    """Of those whose photos are in this trip, or whose trip it is: who said no to their photos going to others."""
+    return [o for o, in conn.execute("SELECT m.owner_id FROM almanac.trip_asset a JOIN almanac.moment_asset x ON x.asset_id = a.asset_id JOIN almanac.moment m ON m.id = x.moment_id WHERE a.trip_id=%s "
+                                     "UNION SELECT unnest(members) FROM almanac.trip WHERE id=%s", (trip, trip)).fetchall() if refused(conn, o)]
 
 
 def rows(conn, settings) -> list[tuple]:
@@ -59,10 +71,10 @@ def _trip(conn, trip: str):
     return row
 
 
-def offers(pipe, trip: str) -> dict[UUID, list[UUID]]:
-    """{somebody else: their photos from this trip that not everybody on it can see}: from occasions where one of them was recognised, or close in
-    time and place to a photo of theirs."""
-    tid, members, _, first, last = _trip(pipe.conn, trip)
+def near(pipe, tid: str) -> dict[UUID, list[UUID]]:
+    """{somebody else: the photos they took on this trip, or part of one}: from occasions where one of its people was recognised, or close in time
+    and place to a photo of theirs."""
+    members, first, last = pipe.conn.execute("SELECT members, first_day, last_day FROM almanac.trip WHERE id=%s", (tid,)).fetchone()
     mine = pipe.db.shots([a for a, in pipe.conn.execute("SELECT a.asset_id FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id JOIN almanac.trip_moment x ON x.moment_id = m.id "
                                                         "WHERE x.trip_id=%s AND m.owner_id = ANY(%s)", (tid, members))])
     placed = [x for x in mine.values() if x["lat"] is not None]
@@ -79,14 +91,21 @@ def offers(pipe, trip: str) -> dict[UUID, list[UUID]]:
         far, long = IN_CITY if x["state"] in CITIES else NEAR
         k = np.abs(when - x["utc"].timestamp()) <= long.total_seconds()
         return bool(k.any()) and float(km(np.array((x["lat"], x["lon"]), float), at[k]).min()) <= far
-    users, seen = pipe.db.user_names(), set()
+    users, seen, given = pipe.db.user_names(), set(), people.own_names(pipe)
     names = {users[m].split()[0].casefold() for m in members if users.get(m, "").strip()}
-    for o in {o for o, _ in sets}:
-        seen |= {UUID(a) for a, _, name in pipe.db.named_faces(o, first) if name.split()[:1] and name.split()[0].casefold() in names}
+    for o in {o for o, _ in sets}:  # by the names they gave themselves: a name from another library decides nothing about their photos
+        seen |= {UUID(a) for a, _, name in pipe.db.named_faces(o, first, {p: n for (x, p), n in given.items() if x == o}) if name.split()[:1] and name.split()[0].casefold() in names}
     for (o, _), ids in sets.items():
         known = {a: close(shots[a]) for a in ids if a in shots and shots[a]["lat"] is not None}
         # Of one occasion all, if most of it was with them: a phone does not write down the place of every photo.
         out[o] += ids if seen & set(ids) or known and 2 * sum(known.values()) >= len(known) else [a for a, yes in known.items() if yes]
+    return dict(out)
+
+
+def offers(pipe, trip: str) -> dict[UUID, list[UUID]]:
+    """Of those, what not everybody on the trip can see."""
+    tid, members, *_ = _trip(pipe.conn, trip)
+    out = near(pipe, tid)
     for o, ids in out.items():
         seen = set(ids).intersection(*(pipe.db.visible_to(m, ids) for m in members)) if ids else set()
         out[o] = [a for a in ids if a not in seen]
@@ -106,6 +125,8 @@ def lend(pipe, user: UUID, trip: str, owner: UUID) -> str:
     """The yes: by the owner, or by an admin where the server allows that."""
     if not may(pipe, user, owner):
         raise ValueError("only the person who took them can share these" + (", or an admin of Immich" if pipe.settings.admins_lend else ""))
+    if user != owner and refused(pipe.conn, owner):
+        raise ValueError("this person said no to that under About you, and only they can change it")
     tid, members, source, first, last = _trip(pipe.conn, trip)
     # Also those that count already because they were there together: from now on in an album in Immich.
     here = {a for a, in pipe.conn.execute("SELECT DISTINCT a.asset_id FROM almanac.trip_asset a JOIN almanac.lent l ON a.asset_id = ANY(l.photos) WHERE a.trip_id=%s AND l.state='here' AND l.owner_id=%s AND l.members=%s", (tid, owner, members))}
@@ -135,9 +156,11 @@ def back(pipe, user: UUID, i: UUID) -> None:
 
 
 def _out(pipe, i: UUID) -> None:
-    """Out of every trip whose people cannot see them any more, also one whose album is in Immich: they leave that album too."""
+    """Out of every trip whose people cannot see them any more, also one whose album is in Immich: they leave that album too. That they are in an
+    album Almanac made for the trip, or in the one that is taken back, is no reason to stay."""
+    ours = [a for a, in pipe.conn.execute("SELECT (target->>'album_id')::uuid FROM almanac.change WHERE op='create_album' AND target ? 'album_id' UNION SELECT album_id FROM almanac.lent WHERE id=%s AND album_id IS NOT NULL", (i,))]
     for tid, members, status in pipe.conn.execute("SELECT DISTINCT t.id, t.members, t.status FROM almanac.trip t JOIN almanac.trip_asset a ON a.trip_id = t.id JOIN almanac.lent l ON a.asset_id = ANY(l.photos) WHERE l.id=%s", (i,)).fetchall():
-        gone = pipe.conn.execute("DELETE FROM almanac.trip_asset WHERE trip_id=%s AND asset_id = ANY(%s) AND asset_id IN (SELECT unnest(photos) FROM almanac.lent WHERE id=%s)", (tid, pipe.unseen(tid, members), i)).rowcount
+        gone = pipe.conn.execute("DELETE FROM almanac.trip_asset WHERE trip_id=%s AND asset_id = ANY(%s) AND asset_id IN (SELECT unnest(photos) FROM almanac.lent WHERE id=%s)", (tid, pipe.unseen(tid, members, ours), i)).rowcount
         if gone and status == "published":
             Queue(pipe.conn).enqueue("publish", f"{tid}:back:{i}", {"trip": tid, "update": True}, again=True)
 
@@ -173,8 +196,10 @@ def follow(pipe, trip: str) -> None:
         Queue(pipe.conn).enqueue("publish", f"{trip}:{n}", {"trip": trip, "update": True})
 
 
-def withdraw(pipe, user: UUID) -> None:
-    """This person does not want that: at once, in every trip of others."""
+def withdraw(pipe, user: UUID, no: bool = True) -> None:
+    """At once, in every trip of others. no: this person's own no, which also ends the albums somebody else said yes to for them."""
+    for i, in pipe.conn.execute("SELECT id FROM almanac.lent WHERE state IN ('asked','made') AND owner_id=%s AND asked_by <> owner_id", (user,)).fetchall() if no else ():
+        back(pipe, user, i)
     for i, in pipe.conn.execute("UPDATE almanac.lent SET state='back' WHERE state='here' AND owner_id=%s RETURNING id", (user,)).fetchall():
         _out(pipe, i)
         pipe.conn.execute("DELETE FROM almanac.lent WHERE id=%s", (i,))  # no word about these photos, only about all: they may say yes again
@@ -190,8 +215,8 @@ def _again(pipe, members, source) -> None:
 # --- the worker's part -------------------------------------------------------------------------------------------
 
 def do(conn, settings, key, i: UUID) -> None:
-    owner, members, title, photos, state, album, open_ = conn.execute("SELECT owner_id, members, title, photos::text[], state, album_id::text, "
-                                                                 f"{OPEN}::text[] FROM almanac.lent WHERE id=%s", (i,)).fetchone()
+    owner, members, title, photos, state, album, open_, asked_by = conn.execute("SELECT owner_id, members, title, photos::text[], state, album_id::text, "
+                                                                 f"{OPEN}::text[], asked_by FROM almanac.lent WHERE id=%s", (i,)).fetchone()
     if state == "here" or state == "back" and not album:
         return
     if key is None:
@@ -211,6 +236,8 @@ def do(conn, settings, key, i: UUID) -> None:
         else:  # somebody has added to it since: it is theirs now, but these photos go
             api.remove_assets(album, sorted(there & set(photos)))
         conn.execute("UPDATE almanac.lent SET album_id=NULL WHERE id=%s", (i,))
+        return
+    if asked_by != owner and refused(conn, owner):  # they said no since
         return
     photos = open_  # without what was held back since
     if not photos:

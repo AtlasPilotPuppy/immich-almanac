@@ -88,3 +88,24 @@ def test_a_person_says_what_a_day_was(trip):
     assert site.post("day", {"trip": tid, "name": " Our  feast "})["name"] == "Our feast" and other.post("day", {"trip": tid})["name"] == "Our feast"
     assert compose.named_days(world.conn, [world.stranger], [on]) == {}, "only those who were on the trip say what it was"
     assert site.post("day", {"trip": tid, "name": None})["name"] is None
+
+
+def test_somebody_who_was_not_there_reads_and_says_nothing(trip):
+    world, tid, *_ = trip
+    world.conn.execute("UPDATE almanac.trip SET last_day=first_day WHERE id=%s", (tid,))
+    other = Site(world.pipe, world.stranger)
+    assert any(world.stranger in g.members for g in other.groups), "with a library of their own"
+    for path, body in (("words", {}), ("albums", {}), ("day", {}), ("day", {"name": "Mine"})):
+        with pytest.raises(ValueError):
+            other.post(path, {"trip": tid, **body})
+
+
+def test_a_link_of_a_journey_that_is_gone_counts_for_the_same_people_only(trip):
+    world, tid, *_ = trip
+    album = uuid4()
+    members, = world.conn.execute("SELECT members FROM almanac.trip WHERE id=%s", (tid,)).fetchone()
+    say = lambda who: world.conn.execute("INSERT INTO almanac.trip_album (trip_id, album_id, linked, said_by, members) VALUES ('gone', %s, true, %s, %s) ON CONFLICT (trip_id, album_id) DO UPDATE SET members=excluded.members", (album, who[0], who))
+    say([world.stranger])
+    assert album not in linked.said(world.conn, tid)
+    say(members)
+    assert linked.said(world.conn, tid)[album]

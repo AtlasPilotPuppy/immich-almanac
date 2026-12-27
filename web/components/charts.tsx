@@ -9,10 +9,10 @@ import { model, num, short, usd } from "@/lib/format";
 
 // The colour belongs to the step, wherever it appears. Checked for colour-blind readers in this order, on both backgrounds.
 export const STEPS = { score: { label: "Scoring", color: "var(--chart-1)" }, label: { label: "Labels", color: "var(--chart-2)" }, write: { label: "Titles and captions", color: "var(--chart-3)" } } satisfies ChartConfig;
-const TICK = { fill: "var(--muted-foreground)" };
+export const TICK = { fill: "var(--muted-foreground)" };
 /** The top of an axis with four even steps in round numbers. */
-const top = (n: number) => { const p = 10 ** Math.floor(Math.log10(Math.max(n, 1e-9))); return [1, 2, 4, 8, 10].map((k) => k * p).find((k) => k >= n) ?? n; };
-const ticks = (n: number) => [0, 1, 2, 3, 4].map((i) => (i * top(n)) / 4);
+export const top = (n: number) => { const p = 10 ** Math.floor(Math.log10(Math.max(n, 1e-9))); return [1, 2, 4, 8, 10].map((k) => k * p).find((k) => k >= n) ?? n; };
+export const ticks = (n: number) => [0, 1, 2, 3, 4].map((i) => (i * top(n)) / 4);
 const KEYS = ["score", "label", "write"] as const;
 const say = (d: string) => new Date(`${d}T12:00`).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 

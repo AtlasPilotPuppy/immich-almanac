@@ -224,9 +224,9 @@ class ImmichDB:
         return {n.casefold() for p, n in self.called().items() if str(p) in people} | {r[0].casefold() for r in self.conn.execute(
             """SELECT name FROM public.person WHERE "personGroupId" = ANY(%s::uuid[]) AND name <> ''""", (sorted(people),))} if people else set()
 
-    def named_faces(self, owner: UUID, since: date) -> list[tuple[str, str, str]]:
-        """(photo, person, name) for everybody who has a name here."""
-        said = self.called(owner)
+    def named_faces(self, owner: UUID, since: date, said: dict | None = None) -> list[tuple[str, str, str]]:
+        """(photo, person, name) for everybody who has a name here. said: instead of the names that count for all."""
+        said = self.called(owner) if said is None else said
         return self.conn.execute("""SELECT f."assetId"::text, p."personGroupId"::text, COALESCE(s.name, p.name)
             FROM public.asset_face f JOIN public.person p ON p."personGroupId" = f."personGroupId" AND p."ownerId" = f."ownerId"
             JOIN public.asset a ON a.id = f."assetId" LEFT JOIN unnest(%s::uuid[], %s::text[]) AS s(person, name) ON s.person = p."personGroupId"
@@ -276,6 +276,14 @@ class ImmichDB:
         for owner, year, n in self.conn.execute("SELECT \"ownerId\", extract(year FROM \"localDateTime\")::int, count(*) FROM public.asset WHERE type='IMAGE' AND \"deletedAt\" IS NULL GROUP BY 1, 2 ORDER BY 2"):
             out.setdefault(owner, {})[year] = n
         return out
+
+    def year_facts(self) -> list[tuple]:
+        """(owner, year, photos with a place, photos with a camera)"""
+        return self.conn.execute("""SELECT a."ownerId", extract(year FROM a."localDateTime")::int, count(e.latitude), count(e.make) FROM public.asset a LEFT JOIN public.asset_exif e ON e."assetId" = a.id
+            WHERE a.type='IMAGE' AND a."deletedAt" IS NULL GROUP BY 1, 2""").fetchall()
+
+    def years_of(self, ids: list) -> list[tuple]:
+        return self.conn.execute("SELECT \"ownerId\", extract(year FROM \"localDateTime\")::int, count(*) FROM public.asset WHERE type='IMAGE' AND \"deletedAt\" IS NULL AND id = ANY(%s::uuid[]) GROUP BY 1, 2", (ids,)).fetchall()
 
     def file_dates(self, ids: list) -> list[tuple[UUID, int, str, int | None]]:
         """(owner, year Immich has, file name, year in the folder) of these photos."""
@@ -343,8 +351,43 @@ class ImmichDB:
         return self.conn.execute("""SELECT name, "birthDate" FROM public.person WHERE "ownerId" = ANY(%s::uuid[]) AND NOT "isHidden"
             AND "birthDate" IS NOT NULL AND name <> ''""", (sorted(owners),)).fetchall()
 
-    def visible_to(self, user: UUID, ids: list[UUID]) -> set[UUID]:
-        """Which of these photos this person can already open in Immich: their own, a partner's, or in an album they are in."""
+    def openable(self, user: UUID) -> list[tuple]:
+        """(photo, owner, lat, lon, days since 1970, whether a camera is known) of every photo this person can open in Immich, as visible_to has it."""
+        return self.conn.execute("""SELECT a.id, a."ownerId", e.latitude, e.longitude, a."localDateTime"::date - DATE '1970-01-01', e.make IS NOT NULL
+            FROM public.asset a LEFT JOIN public.asset_exif e ON e."assetId" = a.id WHERE a.type='IMAGE' AND a."deletedAt" IS NULL AND (
+              a.visibility IN ('timeline','archive') AND a."ownerId" = %(user)s
+              OR a.visibility = 'timeline' AND a."ownerId" IN (SELECT "sharedById" FROM public.partner WHERE "sharedWithId" = %(user)s)
+              OR a.visibility IN ('timeline','archive') AND (a.id = ANY(%(lent)s) OR a.id IN (SELECT x."assetId" FROM public.album_asset x
+                   JOIN public.album_user u ON u."albumId" = x."albumId" JOIN public.album b ON b.id = x."albumId" WHERE u."userId" = %(user)s AND b."deletedAt" IS NULL)))
+            ORDER BY a."localDateTime", a.id""", {"user": user, "lent": [p for r in self._lent() if user in r[2] for p in r[4]]}).fetchall()
+
+    def whereabouts(self, ids: list) -> list[tuple]:
+        """(photo, time, lat, lon, city, country) of those with a position."""
+        return self.conn.execute("""SELECT a.id, a."localDateTime", e.latitude, e.longitude, e.city, e.country FROM public.asset a JOIN public.asset_exif e ON e."assetId" = a.id
+            WHERE a.id = ANY(%s::uuid[]) AND a."deletedAt" IS NULL AND a.visibility IN ('timeline','archive') AND e.latitude IS NOT NULL AND e.longitude IS NOT NULL""", (ids,)).fetchall()
+
+    def towns(self, spots: list[tuple[float, float]], within_km: float = 60) -> list[str | None]:
+        """The nearest town to each of these, from the list Immich itself looks places up in. Immich names only what is close to one."""
+        if not spots:
+            return []
+        found = dict(self.conn.execute("""SELECT s.n, t.name FROM unnest(%s::float8[], %s::float8[]) WITH ORDINALITY s(lat, lon, n), LATERAL (
+              SELECT g.name, ll_to_earth_public(g.latitude, g.longitude) AS at FROM public.geodata_places g
+              ORDER BY ll_to_earth_public(g.latitude, g.longitude) <-> ll_to_earth_public(s.lat, s.lon) LIMIT 1) t
+            WHERE earth_distance(t.at, ll_to_earth_public(s.lat, s.lon)) <= %s""", ([a for a, _ in spots], [b for _, b in spots], within_km * 1000)).fetchall())
+        return [found.get(n + 1) for n in range(len(spots))]
+
+    def upload_links(self, albums: list[UUID]) -> dict[UUID, datetime]:
+        """{album: since when a link lets guests add photos to it}, of links that are there now."""
+        return dict(self.conn.execute('SELECT "albumId", min("createdAt") FROM public.shared_link WHERE "albumId" = ANY(%s) AND "allowUpload" GROUP BY 1', (albums,)).fetchall())
+
+    def album_added(self, albums: list[UUID]) -> list[tuple]:
+        """(album, photo, its owner, when Immich got it, when it was added) of all photos in these albums."""
+        return self.conn.execute("""SELECT x."albumId", a.id, a."ownerId", a."createdAt", x."createdAt" FROM public.album_asset x JOIN public.asset a ON a.id = x."assetId"
+            WHERE x."albumId" = ANY(%s) AND a.type='IMAGE' AND a."deletedAt" IS NULL AND a.visibility IN ('timeline','archive') ORDER BY x."createdAt", a.id""", (albums,)).fetchall()
+
+    def visible_to(self, user: UUID, ids: list[UUID], without=()) -> set[UUID]:
+        """Which of these photos this person can already open in Immich: their own, a partner's, or in an album they are in. without: albums that
+        do not count."""
         lent = {p for r in self._lent() if user in r[2] for p in r[4]}
         return {r[0] for r in self.conn.execute("""
             SELECT a.id FROM public.asset a WHERE a.id = ANY(%(ids)s) AND a."deletedAt" IS NULL AND (
@@ -354,7 +397,7 @@ class ImmichDB:
               OR a.visibility IN ('timeline','archive') AND a.id = ANY(%(lent)s)
               OR a.visibility IN ('timeline','archive') AND EXISTS (SELECT 1 FROM public.album_asset x
                    JOIN public.album_user u ON u."albumId" = x."albumId" JOIN public.album b ON b.id = x."albumId"
-                   WHERE x."assetId" = a.id AND u."userId" = %(user)s AND b."deletedAt" IS NULL))""", {"ids": ids, "user": user, "lent": [i for i in ids if i in lent]})}
+                   WHERE x."assetId" = a.id AND u."userId" = %(user)s AND b."deletedAt" IS NULL AND b.id <> ALL(%(without)s)))""", {"without": list(without), "ids": ids, "user": user, "lent": [i for i in ids if i in lent]})}
 
     def album_owner(self, album_id: UUID) -> UUID | None:
         row = self.conn.execute(

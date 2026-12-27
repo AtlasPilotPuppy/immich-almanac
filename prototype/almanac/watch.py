@@ -2,12 +2,19 @@
 itself and works on what is new. Nothing that costs money begins without one of the two. Albums are proposals until a person makes them."""
 from __future__ import annotations
 
+import os
 import signal
 import threading
 import time
+from uuid import UUID
 
-from almanac import instance, lend, people as faces, profile, work
+import psycopg
+
+from almanac import instance, late, lend, people as faces, profile, readers, work
+from almanac.jobs import Queue
 from almanac.pipeline import Pipeline
+from almanac.publish import scores
+from almanac.source.direct import Direct
 from almanac.quality import score
 
 RULES = "4:"  # another number sorts every library once more: what a photo needs to count has changed
@@ -22,7 +29,7 @@ def people(pipe) -> list:
 def said(conn, owners: list) -> str:
     """Changes whenever a person lets a held-back photo in or keeps one out, photos are lent to a trip, or somebody has another name: Immich
     knows nothing of that."""
-    return conn.execute("SELECT concat((SELECT md5(string_agg(asset_id::text || fine, ',' ORDER BY asset_id)) FROM almanac.reviewed_asset WHERE owner_id = ANY(%(o)s)), '|', "
+    return conn.execute("SELECT concat((SELECT md5(string_agg(asset_id::text || fine, ',' ORDER BY asset_id)) FROM almanac.reviewed_asset WHERE owner_id = ANY(%(o)s)), '|', (SELECT md5(string_agg(concat(asset_id, how, told), ',' ORDER BY asset_id)) FROM almanac.late_photo WHERE owner_id = ANY(%(o)s)), '|', "
                         "(SELECT md5(string_agg(concat(id, state = 'back', photos), ',' ORDER BY id)) FROM almanac.lent WHERE state <> 'here' AND (owner_id = ANY(%(o)s) OR members && %(o)s)), '|', (SELECT md5(string_agg(concat(person, name), ',' ORDER BY person)) FROM almanac.face_name WHERE owner_id = ANY(%(o)s)))", {"o": owners}).fetchone()[0]
 
 
@@ -31,6 +38,7 @@ def build(pipe, report=print, who=None, since=None, step=lambda n, of, name: Tru
     or if they were not sorted that far back yet. Free, and nothing leaves the server. step: told before each group; False ends it (None)."""
     due, state = {}, {}
     faces.refresh(pipe)
+    late.look(pipe)
     since = min(since or pipe.settings.date_floor, pipe.settings.date_floor)
     for u in people(pipe) if who is None else who:
         ours = pipe.groups_of(u)
@@ -68,21 +76,49 @@ def look(pipe) -> None:
         score.use(pipe, u)
 
 
+def straight(pipe, dsn: str | None) -> bool:
+    """What waits because somebody's key is missing or may not, written into Immich's database instead. True: something was done."""
+    settings, conn = pipe.settings, pipe.conn
+    if not dsn or not settings.db_write:
+        return False
+    if names := conn.execute("SELECT owner_id, person, name, at FROM almanac.person_name WHERE state='here'").fetchall():
+        counts = faces.own_names(pipe)  # not one that somebody changed in Immich since
+        names = [n for n in names if (n[0], n[1]) in counts]
+    job = (queue := Queue(conn)).claim("note", 900, stuck=(scores.NO_KEY, scores.MAY_NOT))
+    if not names and not job:
+        return False
+    with psycopg.connect(dsn, autocommit=True) as immich:
+        for owner, person, name, at in names:
+            Direct(immich, owner).name_person(str(person), name)
+            conn.execute("UPDATE almanac.person_name SET state='made' WHERE owner_id=%s AND person=%s AND at=%s", (owner, person, at))
+        if job:
+            owner = UUID(job.payload["owner"])
+            try:
+                scores.write(conn, Direct(immich, owner), owner, settings.write_back, lambda: queue.renew(job, 900))
+                queue.complete(job)
+            except psycopg.Error as e:
+                queue.fail(job, f"{type(e).__name__} while writing into Immich's database", retry_in=600)
+    return True
+
+
 def run(settings, db, conn, every: int | None = None, once: bool = False) -> None:
     """every: seconds between two looks for changes; None: as an admin chose on the page, 12 hours if nobody did."""
-    stop, built, looked = threading.Event(), None, 0.0
+    stop, built, looked, gets = threading.Event(), None, 0.0, None
     if threading.current_thread() is threading.main_thread():
         for s in (signal.SIGTERM, signal.SIGINT):
             signal.signal(s, lambda *_: stop.set())
-    pipe = Pipeline(settings, db, conn)
+    pipe, dsn = Pipeline(settings, db, conn), os.environ.get("IMMICH_WRITE_DSN")
     while not stop.is_set():
-        work.alive(conn, "runner")
+        work.alive(conn, "runner", {"writes": bool(dsn)})
         pipe.settings = instance.over(settings, conn)
-        busy = work.tick(pipe, print)
+        busy = work.tick(pipe, print) or straight(pipe, dsn)
         if pipe.settings.auto and not work.current(conn) and (built is None or time.monotonic() - built > (every or pipe.settings.every_hours * 3600)):
             pipe, built = Pipeline(settings, db, conn), time.monotonic()  # a new one each time: it remembers libraries
             build(pipe)
             busy = work.by_itself(pipe, people(pipe)) is not None
+        if gets != (now := (pipe.settings.gets, built)):  # after new photos and names, or another choice: who was there and has no album yet
+            readers.all_follow(pipe)
+            gets = now
         if time.monotonic() - looked > LOOK:
             look(pipe)
             looked = time.monotonic()

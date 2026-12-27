@@ -71,7 +71,40 @@ def behind(conn, trip: str) -> bool:
     if not row:
         return False
     title, text, ids = wanted(conn, trip)
-    return (title, text) != (row[3]["title"], row[3]["description"] or "") or set(ids) != set(row[2].get("wanted", row[2]["asset_ids"]))
+    late = {str(a) for a, in conn.execute("SELECT asset_id FROM almanac.late_photo WHERE trip_id=%s AND how <> 'mine'", (trip,))}  # these are in it already
+    return (title, text) != (row[3]["title"], row[3]["description"] or "") or set(ids) - late != set(row[2].get("wanted", row[2]["asset_ids"])) - late
+
+
+def uninvited(conn, trip: str) -> tuple[list[str], list[str]] | None:
+    """(who gets this album and was never asked in, whom somebody has taken off again since), or None if there is nobody. Each is asked in once:
+    whoever leaves the album, or is taken out of it in Immich, is not put back."""
+    row = _made(conn, trip)
+    if not row:
+        return None
+    asked = {*row[2].get("asked_in", []), *(u for u, _ in row[2]["made"]["users"])}
+    new = [str(u) for u, in conn.execute("SELECT unnest(readers) FROM almanac.trip WHERE id=%s", (trip,)) if str(u) not in asked]
+    out = [str(u) for u, in conn.execute("SELECT user_id FROM almanac.trip_reader WHERE trip_id=%s AND NOT yes AND user_id::text = ANY(%s) ORDER BY 1", (trip, row[2].get("asked_in", [])))]
+    return (new, out) if new or out else None
+
+
+def invite(conn: psycopg.Connection, api: ImmichAPI, trip: str) -> bool:
+    """Ask those into the album, as editors like the others. Nothing else about it changes."""
+    if not (due := uninvited(conn, trip)):
+        return False
+    (new, out), (change, owner, target, _) = due, _made(conn, trip)
+    if UUID(api.me()) != owner:
+        raise PermissionError("only the album's owner can change it")
+    if (before := _look(api, target["album_id"])) is None:
+        raise Changed("the album is no longer in Immich")
+    inside = {u for u, _ in before["users"]}
+    if add := [u for u in new if u not in inside]:
+        api.add_users(target["album_id"], add)
+    for u in out:
+        if u in inside and u != str(owner):
+            api.remove_user(target["album_id"], u)
+    made = {**target["made"], "users": _look(api, target["album_id"])["users"]} if before["users"] == target["made"]["users"] else target["made"]
+    conn.execute("UPDATE almanac.change SET target=%s WHERE id=%s", (Jsonb({**target, "made": made, "asked_in": sorted({*target.get("asked_in", []), *new} - set(out))}), change))
+    return True
 
 
 def _guests(conn, api, trip: str, album: str, missing: dict[str, str], guest) -> dict[str, str]:
@@ -126,6 +159,7 @@ def update(conn: psycopg.Connection, api: ImmichAPI, trip: str, guest=None) -> b
     target = {k: v for k, v in target.items() if k != "adding"} | {"asset_ids": kept, "wanted": ids, "made": made,
                                                                     "not_added": {**{a: w for a, w in dict(target.get("not_added") or {}).items() if a in kept and a not in add}, **missing}}
     conn.execute("UPDATE almanac.change SET target=%s, after=%s WHERE id=%s", (Jsonb(target), Jsonb({**words, "title": title, "description": text}), change))
+    invite(conn, api, trip)
     return True
 
 
@@ -136,10 +170,10 @@ def make(conn: psycopg.Connection, api: ImmichAPI, trip: str, guest=None) -> str
     if (version := api.version()) not in SUPPORTED_VERSIONS:
         raise UnsupportedImmichVersion(f"Immich {version} has not been tested")
     owner, ledger = UUID(api.me()), Ledger(conn)
-    row = conn.execute("SELECT title, description, members, approved_by FROM almanac.trip WHERE id=%s AND status='approved'", (trip,)).fetchone()
+    row = conn.execute("SELECT title, description, members, approved_by, readers FROM almanac.trip WHERE id=%s AND status='approved'", (trip,)).fetchone()
     if not row:
         return None
-    title, text, members, by = row
+    title, text, members, by, readers = row
     members = sorted({*members, *([by] if by else [])})  # a partner who asked for the album of a trip they were not on
     if by and owner != by:
         raise PermissionError("this key is not of the person who asked for the album")
@@ -148,6 +182,7 @@ def make(conn: psycopg.Connection, api: ImmichAPI, trip: str, guest=None) -> str
     title, text, ids = wanted(conn, trip)
     if not ids:
         return None
+    members = sorted({*members, *readers})
     after = {"title": title, "description": text, "members": sorted(map(str, members))}
     change, album = _half_made(conn, api, trip, ids)
     if change:
@@ -158,7 +193,7 @@ def make(conn: psycopg.Connection, api: ImmichAPI, trip: str, guest=None) -> str
         if not album:
             conn.execute("UPDATE almanac.change SET status='failed' WHERE id=%s", (change,))
             change = None
-    target = {"trip": trip, "asset_ids": ids}
+    target = {"trip": trip, "asset_ids": ids, "asked_in": sorted(map(str, readers))}
     if not change:
         change = ledger.record(ledger.start_run("albums", dry_run=False), Change("create_album", owner, target, after=after))
     if not album:
@@ -185,10 +220,13 @@ def take_back(conn: psycopg.Connection, api: ImmichAPI, trip: str) -> bool:
         raise PermissionError("only the album's owner can take it back")
     now = _look(api, target["album_id"])
     if now:
-        if now != target["made"] or api.album_assets(target["album_id"]) != set(target["asset_ids"]) - set(target["not_added"]):
+        # Links that were made for guests here are no change by somebody else. They go with the album.
+        ours = {"link"} if conn.execute("SELECT 1 FROM almanac.guest_link WHERE trip_id=%s AND link_id IS NOT NULL", (trip,)).fetchone() else set()
+        if any(now[k] != target["made"].get(k) for k in now.keys() - ours) or api.album_assets(target["album_id"]) != set(target["asset_ids"]) - set(target["not_added"]):
             raise Changed("the album was changed after it was made: delete it in Immich if you still want to")
         api.delete_album(target["album_id"])
     with conn.transaction():
         conn.execute("UPDATE almanac.change SET status='undone' WHERE id=%s", (change,))
         conn.execute("UPDATE almanac.trip SET status='proposed', approved_by=NULL, updated_at=now() WHERE id=%s", (trip,))
+        conn.execute("UPDATE almanac.guest_link SET state='ended' WHERE trip_id=%s", (trip,))
     return True

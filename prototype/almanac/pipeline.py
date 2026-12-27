@@ -14,7 +14,7 @@ import numpy as np
 import psycopg
 from psycopg.types.json import Jsonb
 
-from almanac import choose, compose, detect, graph, groups, health, household, instance, lend, people, places, profile, region, taxonomy
+from almanac import choose, compose, detect, graph, groups, health, household, instance, late, lend, people, places, profile, readers, region, taxonomy
 from almanac.config import Settings, cloud_allowed
 from almanac.jobs import Queue
 from almanac.context import seconds
@@ -133,7 +133,14 @@ class Pipeline:
         if owner not in self._libraries or vectors and self._libraries[owner].vecs is None:
             since = self.settings.date_floor
             self._libraries[owner] = Photos.of(self.db.library(owner, since), self.db.vectors(owner, since) if vectors else ())
-            origin.sort_out(self._libraries[owner])
+            theirs = self._libraries[owner]
+            theirs.guests = np.isin(np.array(theirs.rows["id"], object), list(late.guests(self.conn, owner)))
+            if theirs.guests.any():  # somebody else's photos say nothing about where this person was
+                theirs.own_place = theirs.own_place.copy()
+                theirs.own_place[theirs.guests] = np.nan
+            origin.sort_out(theirs)
+            if theirs.guests.any():  # but a guest put them into this very album, so they are of the trip however their file is named
+                theirs.guest[theirs.guests & np.isin(theirs.guest, (origin.UNPLACED, origin.ELSEWHERE))] = None
             self._libraries[owner].marks = self._marks(owner)
             self._libraries[owner].left_out = {str(a): why for a, why in self.conn.execute(
                 "SELECT asset_id, left_out FROM almanac.moment_asset JOIN almanac.moment m ON m.id = moment_id "
@@ -264,8 +271,14 @@ class Pipeline:
         p.behind = self._frames(owner, p, [i for i in range(len(p)) if i not in never and i not in paper and i not in lost and not private[i]])
         # A small one with a sheet can be allowed on the page, so whoever labels it or writes about it needs its place and time too.
         drawn = {m for m, in self.conn.execute("SELECT id FROM almanac.moment WHERE owner_id=%s AND sheet_sha IS NOT NULL", (owner,))}
-        rows, assets, found = [], [], {}
-        for photos, odd in segment.moments(p.when, p.vecs, list(zip(r["file"], r["make"])), never):
+        written = {m for m, in self.conn.execute("SELECT DISTINCT unnest(c.moments) FROM almanac.caption c WHERE EXISTS (SELECT 1 FROM almanac.caption_text x WHERE x.caption_id = c.id)")}
+        rows, assets, found, nowhere = [], [], {}, []
+        known = list(zip(r["file"], r["make"]))
+        sets = segment.moments(p.when, p.vecs, known, never) if p.guests is None or not p.guests.any() else [
+            # What guests added is kept apart, so that the sheets, labels and texts of the owner's own occasions stay as they are.
+            ([int(some[i]) for i in photos], {int(some[i]): why for i, why in odd.items()}) for some in (np.flatnonzero(~p.guests), np.flatnonzero(p.guests))
+            for photos, odd in segment.moments(p.when[some], p.vecs[some], [known[i] for i in some], {n: never[i] for n, i in enumerate(some) if i in never})]
+        for photos, odd in sets:
             left = {ids[i]: why for i, why in odd.items()} | {ids[i]: "kept private" if ids[i] in said else "maybe private" for i in photos if private[i]}
             left |= {ids[i]: paper[i] for i in photos if i in paper} | {ids[i]: LOST for i in photos if i in lost}
             found.update(left)
@@ -292,9 +305,16 @@ class Pipeline:
                     context["region"] = self.region.words(land, self.tagger.meal(p.vecs[good]))
                     if days := self.region.kept(land, start.date(), start.hour, context["tags"], names):
                         context["days"] = days
+                if spot is not None and not hidden and not context["towns"] and mid not in written:
+                    nowhere.append((context, spot, lands.most_common(1)[0][0] if lands else None))
             stamp = lambda t: datetime.fromtimestamp(t, timezone.utc)
-            rows.append((mid, owner, stamp(t0), stamp(t1), Jsonb(context)))
+            rows.append([mid, owner, stamp(t0), stamp(t1), context])
             assets += [(mid, ids[i], n, left.get(ids[i]), *((seen_on.get(i), float(sure[i])) if i in never or i in paper else (looks[i], float(score[i])) if private[i] else (None, None))) for n, i in enumerate(sorted([*photos, *odd]))]
+        # Immich names a place only close to a town. Texts that are written already stay as they are: a new fact would have them written again.
+        for (context, _, land), town in zip(nowhere, self.db.towns([spot for _, spot, _ in nowhere])):
+            if town:
+                context["towns"] = [", ".join(filter(None, (f"near {town}", land)))]
+        rows = [(*r[:4], Jsonb(r[4])) for r in rows]
         p.left_out = found
         p.prints = {ids[i] for i in np.flatnonzero(self.tagger.prints(p.vecs))}
         assets = [(*row, row[1] in p.prints, p.behind.get(row[1])) for row in assets]
@@ -543,6 +563,7 @@ class Pipeline:
                     cur.execute("INSERT INTO almanac.trip_asset SELECT %s, a, n FROM unnest(%s::uuid[]) WITH ORDINALITY x(a, n)", (tid, assets))
                     choose.said_first(self.conn, tid, group.members, group.source, [UUID(str(a)) for a in assets])
                     cur.execute("INSERT INTO almanac.trip_moment SELECT %s, m FROM unnest(%s::text[]) m", (tid, sorted(moments)))
+        late.apart(self.conn, [r[0] for r in rows])
         with self.conn.cursor() as cur:
             cur.executemany("UPDATE almanac.trip SET cover=%s::uuid[] WHERE id=%s", [(tiles, tid) for tid, _, _, tiles in covers if tid in open_now])
         choose.run(self, sorted(open_now))
@@ -943,6 +964,8 @@ class Pipeline:
             if action == "update":
                 self.conn.execute("UPDATE almanac.trip SET checked_at=now() WHERE id=%s", (tid,))
             whose = self.album_owner(tid, row[1], by) if action == "approve" else None
+            if action in ("approve", "update") and (by is None or by in row[1]):  # a guest who asks for an album gets one of their own
+                readers.work_out(self, tid)
             status = {"approve": "approved", "refuse": "refused", "reopen": "proposed"}.get(action)
             if status:
                 self.conn.execute("UPDATE almanac.trip SET status=%s, checked_at=CASE WHEN %s THEN now() END, approved_by=%s, asked_by=%s, updated_at=now() "
@@ -1012,7 +1035,7 @@ class Pipeline:
         photos = self.conn.execute("SELECT count(*) FROM almanac.trip_asset WHERE trip_id=%s", (tid,)).fetchone()[0]
         return photos > 0 and not self.unseen(tid, [user]) and set(moments) <= self.viewable(user, moments)
 
-    def unseen(self, tid: str, members) -> list[UUID]:
-        """Photos of a proposal that some member cannot see in Immich now."""
+    def unseen(self, tid: str, members, without=()) -> list[UUID]:
+        """Photos of a proposal that some member cannot see in Immich now. without: albums that do not count."""
         ids = [r[0] for r in self.conn.execute("SELECT asset_id FROM almanac.trip_asset WHERE trip_id=%s", (tid,))]
-        return sorted({a for m in members for a in set(ids) - self.db.visible_to(m, ids)})
+        return sorted({a for m in members for a in set(ids) - self.db.visible_to(m, ids, without)})

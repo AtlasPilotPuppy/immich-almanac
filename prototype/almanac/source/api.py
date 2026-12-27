@@ -26,6 +26,9 @@ class ImmichAPI:
     def me(self) -> str:
         return self._call("GET", "/users/me")["id"]
 
+    def email(self) -> str:
+        return self._call("GET", "/users/me")["email"]
+
     def asset(self, asset: str) -> dict:
         return self._call("GET", f"/assets/{asset}")
 
@@ -49,6 +52,23 @@ class ImmichAPI:
 
     def add_users(self, album: str, users: list[str]) -> None:
         self._call("PUT", f"/albums/{album}/users", json={"albumUsers": [{"userId": u, "role": "editor"} for u in users]})
+
+    def remove_user(self, album: str, user: str) -> None:
+        self._call("DELETE", f"/albums/{album}/user/{user}")
+
+    def address(self) -> str:
+        """Where people open this Immich from outside, as its admin set it; empty if nobody did."""
+        return (self._call("GET", "/server/config").get("externalDomain") or "").rstrip("/")
+
+    def links(self, album: str) -> list[dict]:
+        return self._call("GET", "/shared-links", params={"albumId": album})
+
+    def create_link(self, album: str, about: str, upload: bool) -> dict:
+        """Opens this album for whoever has the address, until it is deleted. about: only its owner sees that."""
+        return self._call("POST", "/shared-links", json={"type": "ALBUM", "albumId": album, "description": about, "allowUpload": upload, "allowDownload": True, "showMetadata": True})
+
+    def delete_link(self, link: str) -> None:
+        self._call("DELETE", f"/shared-links/{link}")
 
     def add_assets(self, album: str, ids: list[str]) -> dict[str, str]:
         """{asset: why} for those Immich did not add. Already being there is fine."""

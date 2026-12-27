@@ -130,7 +130,7 @@ def test_who_is_recognised_was_there_and_a_large_city_is_no_proof(there):
     world.conn.execute("UPDATE public.asset_exif SET state='Berlin', latitude=latitude + 0.02 WHERE \"assetId\" = ANY(%s)", (near,))
     assert not offered(), "two kilometres apart in a large city"
     name = world.pipe.db.user_names()[world.a].split()[0]
-    world.pipe.db.named_faces = lambda owner, since: [(str(away[2]), "p", f"{name} Q")] if owner == guest else []
+    world.pipe.db.named_faces = lambda owner, since, *_: [(str(away[2]), "p", f"{name} Q")] if owner == guest else []
     assert offered() == set(away), "the others are on it, so they were together"
 
 
@@ -330,3 +330,41 @@ def test_small_copies_go_once_no_job_needs_them(there):
         (folder / f"{a}.jpg").write_bytes(b"x")
     Queue(world.conn).enqueue("score", "k", {"photo": str(near[0])})
     assert score.tidy(world.pipe) == 1 and [f.stem for f in folder.glob("*.jpg")] == [str(near[0])]
+
+
+def test_a_persons_own_no_stands_above_an_admins_yes(there, monkeypatch):
+    world, guest, near, _ = there
+    admin(world, world.a)
+    world.pipe.settings = replace(world.pipe.settings, admins_lend=True, send_shared=True)
+    i = UUID(lend.lend(world.pipe, world.a, world.trip, guest))
+    assert world.pipe.db.visible_to(world.a, near) == set(near)
+    Site(world.pipe, guest).post("profile", {"share_trips": False})
+    assert world.conn.execute("SELECT state FROM almanac.lent WHERE id=%s", (i,)).fetchone()[0] == "back" and not world.pipe.db.visible_to(world.a, near)
+    with pytest.raises(ValueError, match="said no"):
+        lend.lend(world.pipe, world.a, world.trip, guest)
+    # The worker looks again: the no may have come after the job was made.
+    world.conn.execute("UPDATE almanac.lent SET state='asked', album_id=NULL WHERE id=%s", (i,))
+    immich, before = Immich(guest, near), dict(Immich.everything)
+    monkeypatch.setattr(lend, "ImmichAPI", lambda *_: immich)
+    lend.do(world.conn, world.pipe.settings, "key", i)
+    assert Immich.everything == before
+
+
+def test_what_is_taken_back_leaves_the_album_it_was_already_put_into(there):
+    world, guest, near, _ = there
+    world.pipe.settings = replace(world.pipe.settings, auto_add=(str(guest),), send_shared=True)
+    assert lend.auto(world.pipe, world.group())
+    world.pipe.build_trips(world.group())
+    album = uuid4()
+    world.conn.execute("INSERT INTO public.album (id, \"albumName\") VALUES (%s,'T')", (album,))
+    for u, role in ((world.a, "owner"), (world.b, "editor")):
+        world.conn.execute("INSERT INTO public.album_user (\"albumId\",\"userId\",role) VALUES (%s,%s,%s)", (album, u, role))
+    for x in near:
+        world.conn.execute("INSERT INTO public.album_asset (\"albumId\",\"assetId\") VALUES (%s,%s)", (album, x))
+    world.conn.execute("INSERT INTO almanac.run (stage, dry_run) VALUES ('albums', false)")
+    world.conn.execute("INSERT INTO almanac.change (run_id, op, owner_id, target, status) SELECT id, 'create_album', %s, %s, 'applied' FROM almanac.run", (world.a, Jsonb({"trip": world.trip, "asset_ids": [], "album_id": str(album)})))
+    world.conn.execute("UPDATE almanac.trip SET status='published' WHERE id=%s", (world.trip,))
+    assert world.pipe.db.visible_to(world.a, near) == set(near)
+    Site(world.pipe, guest).post("profile", {"share_trips": False})
+    left = world.conn.execute("SELECT count(*) FROM almanac.trip_asset WHERE trip_id=%s AND asset_id = ANY(%s)", (world.trip, near)).fetchone()[0]
+    assert not left and world.conn.execute("SELECT count(*) FROM almanac.job WHERE kind='publish'").fetchone()[0] == 1

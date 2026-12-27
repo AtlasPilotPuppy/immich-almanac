@@ -70,6 +70,9 @@ The new pages are in `web/`: Next.js, exported as plain files, with shadcn/ui, R
 | Quick look | contact sheets before they are sent |
 | Held back | what looks private, and what is no memory: screenshots, documents, photos of a screen or of film |
 | Tags | what the models saw, and what a person says instead |
+| Queue | what waits, for whom or for what, what failed and why, and "Try again" |
+| Map | every photo somebody can open and whose place is known, by person and year |
+| Who, when, where | trips on a timeline with a row for each person, and on a map; "all together" or "any of them" |
 | Settings | where to begin, money, defaults for everybody |
 | About you | what one person tells about themselves, and what may be sent |
 | Library check | what is missing in the library, people to name, stacks |
@@ -91,6 +94,5 @@ To build: `cd web && npm ci && npm run build`. Without Node on the server, copy 
 
 1. **An address with HTTPS**, since people type their Immich password. By itself the page listens on this machine only, where a secret address works as the
    first person's login (`ALMANAC_PAGE_SECRET` keeps it the same). With `--host` it listens elsewhere, and then there is no such address.
-2. **One compose file** for the three processes, with health checks from `alive`.
-3. **Answers by tomorrow** at half the price where a provider offers it: see [costs](costs.md). The page already shows what it would save.
-4. **Proposals in each person's own Immich**, and best-of sets: these need one key per person.
+2. **Answers by tomorrow** at half the price where a provider offers it: see [costs](costs.md). The page already shows what it would save.
+3. **Proposals in each person's own Immich**, and best-of sets: these need one key per person.

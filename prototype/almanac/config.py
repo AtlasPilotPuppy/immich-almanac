@@ -99,6 +99,10 @@ class Settings:
     same_people: bool = False          # one person in several libraries counts as one, under one name
     open_words: bool = False           # whoever sees a trip also reads what the models and the others said about its photos
     write_back: bool = False           # scores of album photos go into Immich as tags and stars
+    gets: str = "members"              # who gets the album of a trip: "there" (everybody with an account who was there), "ask" (the page asks) or "members" (whose trip it is)
+    map_url: str = ""                  # an online map service in the OpenMapTiles layout, asked by this server only: "https://tiles.openfreemap.org". Empty: none
+    guest_upload: bool = False         # guests without an account may add photos through their link
+    db_write: bool = False             # where a key is missing or may not: names, tags and stars go straight into Immich's database, with a login that can do nothing else
     least: int | None = None           # new photos of all people together that a run by itself needs; None: worked out from the prices
     longest: int = 14                  # days after which fewer are sent too
     auto: dict | None = None           # {"usd" a month, "to" providers, "unseen" sheets may go, "since"}: new photos are worked on without asking. None: only runs started on the page cost money
@@ -118,6 +122,10 @@ class Settings:
         for name in ("data_dir", "places_dir", "weather_dir"):
             if name in raw:
                 raw[name] = (path.parent / raw[name]).resolve()
+        # Where Immich answers depends on which network a program is in, so each may be told by itself.
+        for name in ("immich_url", "ml_url"):
+            if there := os.environ.get(f"ALMANAC_{name.upper()}"):
+                raw[name] = there
         raw["providers"] = {k: ProviderSpec(**v) for k, v in raw.get("providers", {}).items()}
         raw["models"] = {k: ModelSpec(**{**v, "typical_tokens": tuple(v.get("typical_tokens", (6000, 150)))})
                          for k, v in raw.get("models", {}).items()}

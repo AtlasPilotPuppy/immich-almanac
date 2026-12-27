@@ -1,0 +1,60 @@
+"""The queue as people see it: what is being worked on, what waits and for whom or what, and what failed, with a way to try it again. All of
+it is in the database, so it is still there after a restart. A lease tells when a program died with a job in its hands: then it is taken again."""
+from __future__ import annotations
+
+from collections import defaultdict
+from uuid import UUID
+
+WHAT = {"score": "Score photos", "detect": "Label occasions", "caption": "Write captions", "weigh": "Weigh the occasions of a trip", "publish": "Make or change albums", "lend": "Make shared albums",
+        "stack": "Stack similar photos", "note": "Write scores into Immich", "name": "Write names into Immich", "mail": "Send a link to a guest"}
+FREE = {"publish", "lend", "stack", "note", "name", "mail"}  # costs nothing, so anybody here may try it again
+ENDED = ("stopped on the page", "set aside: runs lay these out again")  # a person's choice, no failure
+
+
+def _why(state: str, error: str | None, run: str | None) -> tuple[str, str]:
+    """(what it needs, in words). needs: nothing, time, key, money, person, look (it failed)."""
+    e = error or ""
+    if state == "running":
+        return "nothing", "Being worked on now."
+    if state == "dead":
+        return "look", "Tried several times without success."
+    if run == "paused":
+        return "person", "Its run is paused."
+    if "key" in e:
+        return "key", e[:1].upper() + e[1:] + "."
+    if "budget" in e or "limit" in e:
+        return "money", "The budget is used up."
+    if "checked once more" in e:
+        return "time", "Who may see these photos is looked at once more first. That happens by itself within a minute or two."
+    if "first" in e:
+        return "time", e[:1].upper() + e[1:] + "."
+    return ("time", "It did not work and is tried again by itself.") if e else ("nothing", "Next in line.")
+
+
+def shown(pipe, admin: bool) -> dict:
+    """Counts only, never a photo or a title. The words of an error are for admins: they can name a file."""
+    c, names, groups = pipe.conn, pipe.db.user_names(), defaultdict(lambda: {"n": 0, "since": None, "who": set(), "error": None, "again": False})
+    for kind, state, error, run, n, since, who, open_ in c.execute(
+            "SELECT j.kind, j.state, j.last_error, w.state, count(*), min(j.created_at), array_agg(DISTINCT j.payload->>'owner') FILTER (WHERE j.payload ? 'owner'), COALESCE(w.state IN ('sending','paused'), false) "
+            "FROM almanac.job j LEFT JOIN almanac.work w ON w.id = j.work_id WHERE j.state <> 'done' AND NOT (j.state = 'dead' AND j.last_error = ANY(%s)) GROUP BY 1, 2, 3, 4, 8", (list(ENDED),)):
+        needs, say = _why(state, error, run)
+        g = groups[kind, "failed" if state == "dead" else "running" if state == "running" else "waiting", needs, say]
+        g["n"] += n
+        g["since"] = min(filter(None, (g["since"], since)))
+        g["who"] |= {names[UUID(u)] for u in who or () if u and UUID(u) in names}
+        g["error"] = error if admin and state == "dead" else g["error"]
+        g["again"] |= state != "running" and (kind in FREE or open_)
+    order = {"failed": 0, "waiting": 1, "running": 2}
+    backup = c.execute("SELECT about, extract(epoch FROM now() - at)::float FROM almanac.alive WHERE name='backup'").fetchone()
+    return {"groups": [{"kind": k, "what": WHAT.get(k, k), "state": s, "needs": needs, "say": say, **g, "who": sorted(g["who"]), "since": g["since"].isoformat()}
+                       for (k, s, needs, say), g in sorted(groups.items(), key=lambda x: (order[x[0][1]], x[0]))],
+            "backup": backup and {**backup[0], "hours": round(backup[1] / 3600, 1)}}
+
+
+def again(pipe, kind: str, state: str) -> int:
+    """Try these now. What costs money only as a part of a run that is open: its limit holds. Others are laid out by the next run."""
+    if kind not in WHAT or state not in ("failed", "waiting"):
+        raise ValueError("unknown kind of work")
+    return pipe.conn.execute("UPDATE almanac.job j SET state='queued', run_after=now(), attempts=CASE WHEN state='dead' THEN 0 ELSE attempts END WHERE kind=%s AND state=%s AND (last_error = ANY(%s)) IS NOT TRUE "
+                             "AND (kind = ANY(%s) OR EXISTS (SELECT 1 FROM almanac.work w WHERE w.id = j.work_id AND w.state IN ('sending','paused')))",
+                             (kind, "dead" if state == "failed" else "queued", list(ENDED), list(FREE))).rowcount

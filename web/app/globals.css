@@ -144,3 +144,9 @@
   background: var(--primary);
   color: var(--primary-foreground);
 }
+/* The map's own small parts, in the colours of the page. */
+.map-tip .maplibregl-popup-content { background: var(--popover); color: var(--popover-foreground); border-radius: 6px; padding: 6px 10px; font: inherit; font-size: 12px; box-shadow: 0 2px 8px rgb(0 0 0 / 0.2); }
+.map-tip .maplibregl-popup-tip { display: none; }
+.dark .maplibregl-ctrl-group { background: var(--card); }
+.dark .maplibregl-ctrl-group button .maplibregl-ctrl-icon { filter: invert(1); }
+.dark .maplibregl-ctrl-group button + button { border-top-color: var(--border); }

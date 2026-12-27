@@ -15,6 +15,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Intro, Large, Loading, Nothing, Photo, Suggest } from "@/components/bits";
 import { Lend } from "@/components/lend";
+import { Readers } from "@/components/readers";
 import { Back, DayName, Linked, Rename, useWords } from "@/components/words";
 import { Picks } from "@/components/picks";
 import { SortBy } from "@/components/sort";
@@ -129,6 +130,7 @@ function Detail({ t, me, all, put, reload }: { t: Trip; me: Me; all: Trip[]; put
         {days.some((d) => d.weight) && <ol className="grid gap-1.5 text-sm">{[...days].sort((a, b) => (b.weight ?? 0) - (a.weight ?? 0)).slice(0, 5).map((d) => <li key={d.id}><Link href={`/trips?id=${d.id}`} className="inline-flex items-baseline gap-2 underline-offset-4 hover:underline"><Star className="size-3.5 shrink-0 translate-y-0.5 text-chart-4" />{d.title.replace(`, ${d.dates}`, "")}<span className="text-muted-foreground">{d.dates}</span></Link></li>)}</ol>}
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{parts.map((x) => <Tile key={x.id} t={x} me={me} all={all} />)}</div></CardContent></Card>}
       {wider.length > 0 && <Card><CardHeader><CardTitle>For everyone who was there</CardTitle><CardDescription>A smaller album, with only the photos all of you can see already. Each of them can add their own photos in Immich.</CardDescription></CardHeader><CardContent className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{wider.map((x) => <Tile key={x.id} t={x} me={me} all={all} />)}</CardContent></Card>}
+      {mine && edit && t.status !== "refused" && <Readers trip={t} me={me} />}
       {mine && edit && <Lend trip={t} me={me} changed={reload} />}
       <Card><CardHeader><CardTitle>What goes in</CardTitle><CardDescription>Picked from quality, what a photo expresses, and who and what is in it. Your choice always wins.</CardDescription></CardHeader><CardContent><Picks key={`${t.id}${t.size.wish}`} trip={t} changed={(chosen, prints) => put({ id: t.id, chosen, prints, behind: there })} again={put} /></CardContent></Card>
       {t.keys && edit && <div className="lg:max-w-xl"><KeyPictures key={`${t.id}${t.keys.n}`} t={t} done={put} /></div>}

@@ -87,8 +87,8 @@ def say_day(conn, user: UUID, day, name: str) -> None:
 
 
 def named_days(conn, members, days) -> dict:
-    """{day: what those who were there say it was}, the last word of each day."""
-    return dict(conn.execute("SELECT day, name FROM almanac.day_name WHERE said_by = ANY(%s) AND day = ANY(%s) ORDER BY at", (list(members), list(days))).fetchall())
+    """{day: (what those who were there say it was, who said it)}, the last word of each day."""
+    return {d: (n, by) for d, n, by in conn.execute("SELECT day, name, said_by FROM almanac.day_name WHERE said_by = ANY(%s) AND day = ANY(%s) ORDER BY at", (list(members), list(days)))}
 
 
 def day(pipe, trip: str) -> dict:
@@ -97,7 +97,7 @@ def day(pipe, trip: str) -> dict:
     towns = [t for t, in pipe.conn.execute("SELECT DISTINCT jsonb_array_elements_text(m.context->'towns') FROM almanac.moment m JOIN almanac.trip_moment x ON x.moment_id = m.id WHERE x.trip_id=%s AND jsonb_typeof(m.context->'towns')='array'", (trip,))]
     code = next((c for t in towns if (c := pipe.region.code(t.split(", ")[-1]))), None) if pipe.region else None
     ideas = list(dict.fromkeys([*(region._on(code, on) if code else ()), *(n for n, _, _ in region.around(code, on))]))
-    return {"day": on.isoformat(), "name": named_days(pipe.conn, members, [on]).get(on), "ideas": ideas[:4]}
+    return {"day": on.isoformat(), "name": named_days(pipe.conn, members, [on]).get(on, (None,))[0], "ideas": ideas[:4]}
 
 
 def _day_was(day, name: str, who, composer) -> str:
@@ -217,7 +217,7 @@ class Composer:
         for s in sets:
             self.seen_on[s["start"].date()] += s["seen"]
         # What somebody who was there says a day was.
-        days_said = named_days(self.conn, members, {s["start"].date() for s in sets})
+        days_said = named_days(self.conn, agreed, {s["start"].date() for s in sets})
         groups = occasions(sets)
         albums, givers = self._albums(root, who)
         feasts = events(groups, albums)
@@ -237,7 +237,8 @@ class Composer:
             card["matched"] += [f"{t.split(', ')[0]}: photos show {n} earlier visit{'s' if n > 1 else ''}, the last in {last}" for t, (n, last, *_) in again.items()]
             card["hints"] += [f"the occasion {label} this one: {g[0]['day']}, {self._gist(g, own)}" for label, g in near]
             mine = next((e for e in feasts if n in e["parts"]), {"names": (), "parts": []})
-            card["confirmed"] += [self._called(x) for x in sorted(mine["names"])] + [_day_was(d, days_said[d], who, self) for d in sorted({s["start"].date() for s in o} & days_said.keys())]
+            named = sorted({s["start"].date() for s in o} & days_said.keys())
+            card["confirmed"] += [self._called(x) for x in sorted(mine["names"])] + [_day_was(d, days_said[d][0], who, self) for d in named]
             rest = [groups[k] for k in mine["parts"] if k != n]
             if rest:
                 card["matched"].append("one celebration with: " + "; ".join(f"{_clock(min(s['start'] for s in g), max(s['end'] for s in g))}, {self._gist(g, own, bool(mine['names']))}" for g in rest))
@@ -248,7 +249,7 @@ class Composer:
             sha = o[0]["sha"] if len(o) == 1 else self._draw(cid, tiles)
             basis = ms | {s["id"] for g in [*(g for _, g in near), *told, *rest] for s in g} | {m for _, _, old, _ in again.values() for m in old}
             rows.append({"basis": basis, "id": cid, "part": part[0], "kind": "occasion", "position": n, "moments": sorted(ms), "photos": tiles,
-                         "owners": sorted({s["owner"] for s in sets if s["id"] in basis}.union(*(whose for *_, whose in again.values()), *(s["givers"] for s in sets if s["id"] in basis), givers if mine["names"] else ())), "on": [], "card": card, "sha": sha, "names": names})
+                         "owners": sorted({s["owner"] for s in sets if s["id"] in basis}.union(*(whose for *_, whose in again.values()), *(s["givers"] for s in sets if s["id"] in basis), {days_said[d][1] for d in named}, givers if mine["names"] else ())), "on": [], "card": card, "sha": sha, "names": names})
             cards[cid] = card
             day = o[0]["start"].date()
             for s in o:
@@ -304,11 +305,11 @@ class Composer:
             here = [(e, [groups[k] for k in e["parts"] if {s["id"] for s in groups[k]} & in_part[tid]]) for e in feasts]
             called = sorted({x for e, g in here if g for x in e["names"]})
             card["confirmed"] += [f"the family's own albums from these days are called: {'; '.join(called)}. Where such a name says what it was about, that is the heart of it"] if called else []
-            card["confirmed"] += [_day_was(d, t, who, self) for d, t in sorted(days_said.items()) if first <= d <= last]
+            card["confirmed"] += [_day_was(d, t, who, self) for d, (t, _) in sorted(days_said.items()) if first <= d <= last]
             if kind == "day" and (heart := self._heart(here, own)):
                 card["matched"].append(heart)
             rows.append({"basis": {m for r in inside for m in r["basis"]}, "id": self._id(root, "album", [tid]), "part": tid, "kind": "album", "position": k, "photos": [], "card": card, "sha": None, "names": names,
-                         "moments": sorted({m for r in inside for m in r["moments"]}), "owners": sorted({o for r in inside for o in r["owners"]} | (set(members) if tell else set()) | (givers if called else set())), "on": [r["id"] for r in inside]})
+                         "moments": sorted({m for r in inside for m in r["moments"]}), "owners": sorted({o for r in inside for o in r["owners"]} | (set(members) if tell else set()) | {by for d, (_, by) in days_said.items() if first <= d <= last} | (givers if called else set())), "on": [r["id"] for r in inside]})
         self._save(root, rows, {m: sha for _, _, old, _ in back.values() for m, sha in old.items()} | {s["id"]: s["sha"] for s in sets}, level)
         return dict(Counter(r["kind"] for r in rows))
 

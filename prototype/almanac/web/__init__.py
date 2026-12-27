@@ -18,12 +18,12 @@ from dataclasses import replace
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 from uuid import UUID
 
 import psycopg
 
-from almanac import captions, choose, compose, costs, graph, instance, lend, linked, people, profile, tags, taxonomy, vault, work, worth
+from almanac import captions, choose, compose, costs, graph, guests, instance, late, lend, linked, people, profile, readers, tags, taxonomy, vault, where, work, worth
 from almanac.jobs import Queue
 from almanac.ledger import Ledger
 from almanac.pipeline import Pipeline
@@ -32,6 +32,7 @@ from almanac.quality import DIMENSIONS, FEELING, KINDS, QUESTIONS, SCALE, ask, s
 from almanac.source.paths import map_path
 from almanac.web.access import DAYS, Access, NoAccess
 from almanac.web.admin import Admin
+from almanac.web.tiles import Tiles
 
 VERSION = 1
 LISTED = 30  # seconds
@@ -47,6 +48,7 @@ class Site:
         self._groups, self._read, self._recalled = [], 0.0, 0.0
         self._chose = 0.0
         self._listed: dict[UUID, float] = {}  # photos the tags page has just shown, and when
+        self._library: where.Library | None = None
         self._covers: dict[str, tuple[float, set[UUID]]] = {}  # the same for the pictures of a trip
         self.health_file = pipe.settings.data_dir / f"health-{user}.json"
 
@@ -106,6 +108,15 @@ class Site:
             self._covers[trip] = (time.monotonic(), open_)
         return asset in open_ and self._still_open(asset)
 
+    def _where(self) -> where.Library:
+        """What this person may open. Counted anew every ten minutes; each photo is looked up again before it is shown."""
+        if self._library is None or time.monotonic() - self._library.at > where.KEPT:
+            self._library = where.Library(self.pipe, self.user)
+        return self._library
+
+    def journeys(self) -> dict:
+        return {**where.journeys(self.pipe, self.user, self.trips(), self.pipe.db.user_names()), "map": bool(self.pipe.settings.map_url)}
+
     def _still_open(self, asset: UUID) -> bool:
         return bool(self.pipe.db.visible_to(self.user, [asset])) and not self.pipe.conn.execute("SELECT 1 FROM almanac.moment_asset WHERE asset_id=%s AND left_out IS NOT NULL", (asset,)).fetchone()
 
@@ -116,8 +127,8 @@ class Site:
     def _may(self, group, trip: str, action: str) -> bool:
         """On a trip only a partner took, this person can ask for an album and take that back. Its owner's proposal, words and
         refusal stay the owner's."""
-        if self.user in group.members:
-            return True
+        if self.user in group.members:  # the trip has to be one of this very group: a group of one's own says nothing about the trips of others
+            return bool(self.pipe.conn.execute("SELECT 1 FROM almanac.trip WHERE id=%s AND source=%s AND members=%s", (trip, group.source, sorted(group.members))).fetchone())
         row = self.pipe.conn.execute("SELECT status, typed_by, COALESCE(asked_by, approved_by), typed FROM almanac.trip WHERE id=%s AND members=%s", (trip, list(group.members))).fetchone()
         if not row or not self._open(group, trip):
             return False
@@ -241,6 +252,12 @@ class Site:
             path = (self.pipe.db.previews if kind == "hero" else self.pipe.db.thumbnails)([asset])[0]
             path = path and map_path(path, self.pipe.settings.path_map)
             return Path(path).read_bytes() if path and Path(path).is_file() else None
+        if kind in ("spot", "spotted") and re.fullmatch(r"[0-9a-f-]{36}", key):  # from the map: small, and large
+            if not self._still_open(asset := UUID(key)):
+                return None
+            path = (self.pipe.db.previews if kind == "spotted" else self.pipe.db.thumbnails)([asset])[0]
+            path = path and map_path(path, self.pipe.settings.path_map)
+            return Path(path).read_bytes() if path and Path(path).is_file() else None
         if kind in ("face", "mine") and re.fullmatch(r"[0-9a-f-]{36}", key):  # of their own library only
             path = self.pipe.db.face_picture(self.user, UUID(key)) if kind == "face" else self.pipe.db.thumbnails([UUID(key)])[0] if self.pipe.db.owners_of([UUID(key)]) == {self.user} and self.pipe.db.visible_to(self.user, [UUID(key)]) else None
             path = path and map_path(path, self.pipe.settings.path_map)
@@ -300,6 +317,24 @@ class Site:
             ours = any((g.source, g.members) == (row[1], tuple(sorted(row[0]))) for g in self.groups)
             return ours, ours and row[1] != "album", row[0]
         return self.pipe.open_to(self.user, trip), False, row[0]
+
+    def _readers(self, trip: str, body: dict) -> dict:
+        if body.get("user"):
+            readers.choose(self.pipe, self.user, trip, UUID(str(body["user"])), body.get("yes") is True)
+        elif body.get("late") == "tell":
+            late.tell(self.pipe, trip)
+        elif body.get("late") == "mine":
+            late.mine(self.pipe, self.user, trip)
+        return guests.shown(self.pipe, self.user, trip)
+
+    def _guests(self, trip: str, body: dict) -> dict:
+        if i := body.get("end"):
+            if not self.pipe.conn.execute("SELECT 1 FROM almanac.guest_link WHERE id=%s AND trip_id=%s", (UUID(str(i)), trip)).fetchone():
+                raise ValueError("not a link of this trip")
+            guests.end(self.pipe, UUID(str(i)))
+        elif body.get("contacts"):
+            guests.invite(self.pipe, self.user, trip, [UUID(str(x)) for x in body["contacts"][:50]], body.get("upload") is True, body.get("letter"))
+        return guests.shown(self.pipe, self.user, trip)
 
     def _tag_set(self, moment: str, change: bool = True) -> UUID | None:
         """Whose set it is, if this person can open all of it and it is in a trip whose tags they may correct (or see). Correcting is
@@ -374,6 +409,24 @@ class Site:
             if not see:
                 raise ValueError("not a trip of yours")
             return choose.detail(self.pipe, self.user, str(body["trip"]), UUID(str(body["photo"])), looks=not change and not self.pipe.settings.open_words)
+        if path in ("readers", "guests"):
+            tid = str(body["trip"])
+            if not self._tagged(tid)[1]:
+                raise ValueError("not a trip of yours")
+            return self._readers(tid, body) if path == "readers" else self._guests(tid, body)
+        if path == "contact":
+            if body.get("forget"):
+                guests.forget(self.pipe, UUID(str(body["forget"])))
+            else:
+                guests.keep(self.pipe, self.user, body)
+            return {"contacts": guests.contacts(self.pipe)}
+        if path == "spots":
+            return {**where.spots(self._where(), body), "names": {str(u): n for u, n in self.pipe.db.user_names().items()}, "map": bool(self.pipe.settings.map_url)}
+        if path == "photos":
+            return where.photos(self.pipe, self.user, self._where(), body)
+        if path == "testmail":
+            guests.test(self.pipe, self.user)
+            return {"ok": True}
         if path == "lend":
             if body.get("back"):
                 lend.back(self.pipe, self.user, UUID(str(body["back"])))
@@ -400,7 +453,7 @@ class Site:
             p.stacks, p.bursts = now.stacks, now.bursts
             profile.save(self.pipe.conn, self.user, p)
             if self.user not in lend.adding(self.pipe.conn, self.pipe.settings):
-                lend.withdraw(self.pipe, self.user)
+                lend.withdraw(self.pipe, self.user, no=p.share_trips is False)
             if p.graph and not now.graph:  # from now on with every run
                 graph.update(self.pipe, self.user)
             return self.state()
@@ -440,7 +493,7 @@ class Site:
             instance.put(self.pipe.conn, self.user, auto_add=sorted(set(self.pipe.settings.auto_add) - {str(who)} | ({str(who)} if body.get("on") is True else set())))
             self.pipe.settings = instance.over(self.pipe.settings, self.pipe.conn)
             if who not in lend.adding(self.pipe.conn, self.pipe.settings):
-                lend.withdraw(self.pipe, who)
+                lend.withdraw(self.pipe, who, no=False)
             return self.state()
         if path == "day":
             tid = str(body["trip"])
@@ -540,6 +593,7 @@ class People:
     def __init__(self, pipe: Pipeline, access: Access, build: list[str] | None = None, office: Pipeline | None = None, recent=None):
         """office: for the pages about the whole server, on a connection of its own."""
         self.pipe, self.access, self.build, self.office, self.recent = pipe, access, build, office or pipe, recent
+        self.tiles = Tiles(pipe.settings.map_url, pipe.settings.data_dir / "map")
         self.lock, self.office_lock, self._made = threading.RLock(), threading.RLock(), {}
         if office is None:
             self.office_lock = self.lock
@@ -558,15 +612,15 @@ class People:
             return self._made.setdefault(("office", user), Admin(self.office, user, self.recent, self.access, self.office_lock))
 
 
-SHOWN = ("state", "progress", "trips", "sets", "captions", "quality", "stacks")
-SAID = ("profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "why", "lend", "faces", "words", "albums", "adding", "day", "score",
+SHOWN = ("journeys", "state", "progress", "trips", "sets", "captions", "quality", "stacks")
+SAID = ("spots", "photos", "profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "why", "lend", "faces", "words", "albums", "adding", "day", "score",
         "everyone", "costs", "keys", "size", "immich")
 COOKIE, MARK = "almanac", "almanac_away"
 WEB = Path(os.environ.get("ALMANAC_WEB") or Path(__file__).parents[3] / "web" / "out")  # the built pages: cd web && npm ci && npm run build
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".txt": "text/plain; charset=utf-8", ".svg": "image/svg+xml",
-         ".woff2": "font/woff2", ".ico": "image/x-icon", ".png": "image/png", ".json": "application/json"}
+         ".woff2": "font/woff2", ".ico": "image/x-icon", ".png": "image/png", ".mjs": "text/javascript; charset=utf-8", ".json": "application/json"}
 # Nothing is loaded from elsewhere, and nothing can be sent elsewhere. The built pages start with scripts of their own inside.
-RULES = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+RULES = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 
 
 def place(peer: str, told: list[str], proxy: str | None) -> str:
@@ -679,9 +733,12 @@ def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str
                 return self.built(path)
             if user is None:
                 return self.reply(401, data=b"Please sign in.")
+            if rest.startswith("map/"):  # needs nobody's data, so nobody waits for it
+                got = people.tiles.get(unquote(rest[4:]))
+                return self.reply(200, got[0], got[1]) if got else self.reply(404)
             if rest in SHOWN:
                 self.answer(lambda: getattr(people.site(user), rest)(), people.lock)
-            elif rest in ("home", "people", "usage"):
+            elif rest in ("home", "people", "counted", "usage", "queue"):
                 self.answer(lambda: getattr(people.admin(user), rest)(), people.office_lock)
             elif rest.endswith(".jpg"):
                 with people.lock:
@@ -723,7 +780,7 @@ def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str
                 return self.reply(400, data=b"This could not be read.")
             except psycopg.Error:
                 return self.reply(503, data=b"The database did not answer. Please try again.")
-            if path in ("run", "price", "spending", "start", "access"):
+            if path in ("run", "price", "spending", "start", "access", "again"):
                 self.answer(lambda: people.admin(user).post(path, json.loads(body)), people.office_lock)
             elif path in SAID:
                 self.answer(lambda: people.site(user).post(path, json.loads(body)), people.lock)

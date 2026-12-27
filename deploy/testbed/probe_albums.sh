@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Recreate the throwaway Immich database, then publish to it: see probe_albums.py.
+# Recreate the throwaway Immich database, then run a probe against it: probe_albums.py, or the one named.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 set -a; . local/testbed.env; set +a
@@ -10,4 +10,4 @@ docker start almanac-test-immich-1 >/dev/null
 url="http://$(ip almanac-test-immich-1):2283"
 for _ in $(seq 60); do curl -sf "$url/api/server/ping" >/dev/null && break; sleep 1; done
 PROBE_URL=$url PROBE_DSN="host=$(ip almanac-test-db-1) user=postgres password=$TEST_DB_PASSWORD dbname=immich_probe" \
-  PYTHONPATH=deploy/testbed PROBE_PASSWORD=unused .venv/bin/python deploy/testbed/probe_albums.py
+  PYTHONPATH=deploy/testbed PROBE_PASSWORD=unused .venv/bin/python "deploy/testbed/${1:-probe_albums}.py"

@@ -13,7 +13,7 @@ export type Run = {
   asked_at: string; went_at: string | null; starts_at: string | null; ended_at: string | null;
   steps: { step: Step; laid: boolean; done: number; failed: number; of: number; usd: number; minutes: number | null }[];
 };
-type Service = { ok: boolean; ago: number | null; providers?: string[] };
+type Service = { ok: boolean; ago: number | null; providers?: string[]; writes?: boolean; mail?: boolean };
 export type Home = {
   user: string; name: string; access: { first: string; allowed: string[] } | null; recent: string; runs: Run[];
   services: { runner: Service; worker: Service }; spent: number; month: number; budget: number;

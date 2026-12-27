@@ -9,7 +9,7 @@ from collections import Counter
 from dataclasses import replace
 from uuid import UUID
 
-from almanac import instance, profile, work
+from almanac import instance, profile, waiting, where, work
 from almanac.ledger import Ledger
 from almanac.moments import origin
 from almanac.quality import score
@@ -22,7 +22,7 @@ class Admin:
         """recent: where the older photos end and the new ones begin, as in the settings file; a run may have gone further back since."""
         self.file = replace(pipe.settings, date_floor=recent or pipe.settings.date_floor)
         self.pipe, self.user, self.access, self.lock = pipe, user, access, lock or threading.RLock()
-        self._people, self._counted = [], 0.0
+        self._people, self._counted, self._facts = [], 0.0, None
 
     def _now(self) -> None:
         self.pipe.settings = instance.over(self.pipe.settings, self.pipe.conn)
@@ -74,6 +74,16 @@ class Admin:
         self._people, self._counted = sorted(out, key=lambda p: -p["images"]), time.monotonic()
         return self._people
 
+    def counted(self) -> dict:
+        """Photos of each person and year by what is known of them. Counted again every ten minutes at most."""
+        self._now()
+        if self._facts is None or time.monotonic() - self._facts[0] > where.KEPT:
+            self._facts = time.monotonic(), where.counted(self.pipe)
+        return self._facts[1]
+
+    def queue(self) -> dict:
+        return waiting.shown(self.pipe, self.pipe.db.is_admin(self.user))
+
     def usage(self) -> dict:
         """What was spent, by day, step and model, and by run."""
         self._now()
@@ -101,6 +111,9 @@ class Admin:
             else:
                 work.change(self.pipe, int(body["id"]), str(do), body.get("limit"))
             return self.home()
+        if path == "again":
+            waiting.again(self.pipe, str(body.get("kind")), str(body.get("state")))
+            return self.queue()
         if path == "spending":
             instance.spending(c, self.pipe.settings, self.user, body, self._to())
             return self.home()

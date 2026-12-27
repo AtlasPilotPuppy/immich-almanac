@@ -50,9 +50,22 @@ leaves the server. Anybody can say "not the same" for somebody in their own phot
 
 **Who reads what the models said.** Only the people on a trip, and about a guest's photo only the guest, unless `open_words` is on (off by default): then everybody who can see the trip.
 
+**Who gets an album.** With `gets = "there"` everybody with an account who was on a trip is asked into its album, also into albums made before. Somebody counts as there with three photos of them
+under a name the photo's owner gave, or with photos of their own from the same time and place. Each is asked in once: whoever leaves, or is taken out in Immich, is not put back. If somebody whose photos are in it said no to sharing,
+nobody is added.
+
+**Guests without an account.** Names and mail addresses are kept in Almanac's database (`contact`), because Immich has no place for them. They never go to a model, and can be deleted. Each guest gets a link of their own; ending one leaves the others. **Whoever has a link can open
+the album**, so the page says so, and shows addresses and text before anything is sent. Links are kept encrypted. Mail goes only over an encrypted connection if there is a password. With `guest_upload` a guest may add photos; Immich
+puts them into the library of the album's owner, so they count as the owner's, also for what may be sent to a model. They are recognised by arriving in the album in the same moment as in Immich. They say nothing about where the owner was.
+
+**The map** shows somebody only photos they can open in Immich, without those held back, and looks each up again before showing it. Its background comes from an online service only if `map_url` is set. This server asks for it, without anybody's name,
+address or photo, and keeps the pieces for a month. The service can still see which areas of the world this server looks at.
+
 ## What is written into Immich
 Albums and stacks a person asked for. With `write_back` (off by default) also tags under `Almanac/` and stars on photos of these albums, each with the photo owner's own
 key. Immich copies both into an XMP file beside the photo. Stars a person gave are never replaced, and switching it off takes all of it away again. The photo's own file is never changed.
+With `db_write` (off by default) the runner may do the same directly in Immich's database where there is no key: names of faces, tags under `Almanac/`, stars. Its login has rights to exactly these columns (`deploy/roles.sql`), and cannot change, add or
+delete a photo, an album or a person. Immich writes no XMP file for these.
 
 ## Sensitive events
 Births, accidents, illness, bereavement: stored as sensitive, shown only to the owner, never put
@@ -61,7 +74,7 @@ in shared albums or titles automatically.
 ## Secrets and roles
 Keys come from the environment (a secrets manager), never from config files or the repo.
 `almanac_ro` cannot read password hashes or write. `almanac_app` cannot touch `public`.
-The SQL writer, when built, gets its own role limited to the columns it changes. An Immich API key needs only the
+An Immich API key needs only the
 permissions listed in `deploy/almanac.example.toml`; never `asset.delete`.
 
 **One Immich key for each person.** By default each person adds theirs on the page: Immich is asked whose it is and what it may do, a key that could do more

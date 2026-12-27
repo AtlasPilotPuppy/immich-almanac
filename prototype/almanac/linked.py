@@ -24,8 +24,8 @@ def root(conn, trip: str) -> str:
 
 
 def said(conn, journey: str) -> dict[UUID, bool]:
-    """{album: linked or not} by a person's word. Also of journeys that were cut anew since: those count where the album has photos."""
-    return dict(conn.execute("SELECT album_id, linked FROM almanac.trip_album WHERE trip_id=%s OR NOT EXISTS (SELECT 1 FROM almanac.trip t WHERE t.id = trip_id) ORDER BY trip_id=%s, at", (journey, journey)).fetchall())
+    """{album: linked or not} by a person's word. Also of journeys of the same people that were cut anew since: those count where the album has photos."""
+    return dict(conn.execute("SELECT album_id, linked FROM almanac.trip_album a WHERE trip_id=%s OR a.members = (SELECT t.members FROM almanac.trip t WHERE t.id=%s) AND NOT EXISTS (SELECT 1 FROM almanac.trip t WHERE t.id = trip_id) ORDER BY trip_id=%s, at", (journey, journey, journey)).fetchall())
 
 
 def days(conn, trip: str) -> dict[UUID, date]:
@@ -49,5 +49,5 @@ def shown(pipe, trip: str, user: UUID) -> list[dict]:
 def say(pipe, trip: str, user: UUID, album: UUID, linked: bool) -> None:
     if str(album) not in {x["album"] for x in shown(pipe, trip, user)}:
         raise ValueError("an album of yours with photos of this trip")
-    pipe.conn.execute("INSERT INTO almanac.trip_album (trip_id, album_id, linked, said_by) VALUES (%s,%s,%s,%s) ON CONFLICT (trip_id, album_id) DO UPDATE SET linked=excluded.linked, said_by=excluded.said_by, at=now()",
-                      (root(pipe.conn, trip), album, linked, user))
+    pipe.conn.execute("INSERT INTO almanac.trip_album (trip_id, album_id, linked, said_by, members) SELECT id, %s, %s, %s, members FROM almanac.trip WHERE id=%s ON CONFLICT (trip_id, album_id) DO UPDATE SET linked=excluded.linked, said_by=excluded.said_by, at=now()",
+                      (album, linked, user, root(pipe.conn, trip)))

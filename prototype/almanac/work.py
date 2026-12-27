@@ -167,7 +167,7 @@ def roots(conn, run: dict) -> list[str]:
 
 
 SETS = """FROM almanac.moment m WHERE m.owner_id = ANY(%s) AND m.upload <> 'refused' AND COALESCE((m.context->>'pictures')::int, (m.context->>'photos')::int) >= %s
-          AND EXISTS (SELECT 1 FROM almanac.trip_moment x WHERE x.moment_id = m.id AND x.trip_id = ANY(%s))"""
+          AND EXISTS (SELECT 1 FROM almanac.trip_moment x WHERE x.moment_id = m.id AND NOT x.late AND x.trip_id = ANY(%s))"""
 # As detect.current has it: a model's answer about other photos than the set has now counts for nothing, so the set is asked about again.
 UNSEEN = """ AND NOT EXISTS (SELECT 1 FROM almanac.answer a, LATERAL (SELECT ARRAY(SELECT x.asset_id FROM almanac.moment_asset x WHERE x.moment_id = a.moment_id AND x.left_out IS NULL) AS now) s
              WHERE a.moment_id = m.id AND (a.source='person' OR cardinality(a.photos) > 0 AND a.photos <@ s.now AND s.now <@ a.photos))"""
