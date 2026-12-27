@@ -67,4 +67,6 @@ def moments(when, vecs, known, never=None):
 
 
 def even(items, n):
+    if n == 1:
+        return items[len(items) // 2:][:1]
     return [items[round(i * (len(items) - 1) / (n - 1))] for i in range(n)] if len(items) > n else list(items)

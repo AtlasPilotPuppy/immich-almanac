@@ -74,6 +74,14 @@ def test_a_name_the_writer_may_know_is_a_flag_and_not_worth_another_call():
     assert found == ["numbers that are not in the facts: 12", "the name 'Jotunheimen'"] and captions.must_fix(found) == found[:1]
 
 
+def test_another_form_of_a_known_name_is_no_flag():
+    card = {**CARD, "matched": ["place: Arica, Chile; Banff, Canada; Nairobi, Kenya; Turin, Italy"], "true": ["Alberta"]}
+    names = lambda text: captions.problems("occasion", card, {"caption": text})
+    assert not names("A Chilean lunch, a Canadian lake, a Kenyan road, an Italian square, all Alberta-style, in an SUV.")
+    assert names("A Peruvian lunch and a Greek one.") == ["the name 'Peruvian'", "the name 'Greek'"]
+    assert "Alberta" not in captions.request("occasion", card).text + captions.request("occasion", card).about  # it is for the check alone
+
+
 def test_signs_and_names_are_told_only_when_approved():
     texts = [("Ann, call 5551234", .99), ("12 Oak Street", .99), ("wifi password abcd", .99), ("PASSPORT Lee", .99), ("CAFE", .99)]
     assert context.signs(texts, ["Ann Lee"]) == ["CAFE"]
@@ -708,6 +716,20 @@ def test_what_the_judge_still_doubts_is_a_flag_for_a_person(world):
     run(world, asked)
     assert {q.tier for _, q in asked.asked[n:]} <= {"judge", "weight"}
     assert all(j and bad and better for j, bad, better in world.conn.execute("SELECT judged, problems, better FROM almanac.caption_text"))
+
+
+def test_weighing_waits_for_a_new_look_at_the_sharing_and_gets_one(world):
+    trip, asked, *_ = judged(world, learns=True)
+    weighed = lambda: world.conn.execute("SELECT count(weight) FROM almanac.caption WHERE kind='occasion'").fetchone()[0]
+    n = weighed()
+    world.conn.execute("UPDATE almanac.caption SET weight=NULL")
+    world.conn.execute("UPDATE almanac.moment SET checked_at = now() - interval '1 hour'")  # the last caption is long done
+    Queue(world.conn).enqueue("weigh", trip, {"trip": trip, "voice": "plain"}, again=True)
+    run(world, asked)
+    assert n > 1 and not weighed()
+    world.pipe.recall(world.a, {world.a, world.b})
+    run(world, asked)
+    assert weighed() == n
 
 
 def test_the_days_that_mattered_are_the_big_ones():

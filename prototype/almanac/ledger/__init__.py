@@ -78,7 +78,7 @@ class Ledger:
             "SELECT COALESCE(sum(cost_usd),0) FROM almanac.model_call").fetchone()[0])
 
     def reserve(self, budget: float, estimate: float, *, cache_key: str, tier: str, model: str,
-                owner_ids: list[UUID], work: int | None = None) -> int:
+                owner_ids: list[UUID], work: int | None = None, job: int | None = None) -> int:
         """Book the worst-case cost before calling, so parallel workers cannot overshoot. work: the run it belongs to, with a limit of its own."""
         with self.conn.transaction():
             self.conn.execute("SELECT pg_advisory_xact_lock(%s)", (_BUDGET_LOCK,))
@@ -91,18 +91,18 @@ class Ledger:
                 if left is not None and estimate > left:
                     raise BudgetExceeded(LIMIT)
             return self.conn.execute(
-                "INSERT INTO almanac.model_call (cache_key, tier, model, owner_ids, status, cost_usd, work_id) "
-                "VALUES (%s,%s,%s,%s,'reserved',%s,%s) RETURNING id",
-                (cache_key, tier, model, owner_ids, estimate, work)).fetchone()[0]
+                "INSERT INTO almanac.model_call (cache_key, tier, model, owner_ids, status, cost_usd, work_id, job_id) "
+                "VALUES (%s,%s,%s,%s,'reserved',%s,%s,%s) RETURNING id",
+                (cache_key, tier, model, owner_ids, estimate, work, job)).fetchone()[0]
 
     def settle(self, call_id: int, status: str, cost: float | None = None, response: dict | None = None,
-               input_tokens: int | None = None, output_tokens: int | None = None, cached: int = 0) -> None:
+               input_tokens: int | None = None, output_tokens: int | None = None, cached: int = 0, problem: str | None = None) -> None:
         """cost=None keeps the reservation: use it when we cannot know whether we were billed."""
         self.conn.execute(
             "UPDATE almanac.model_call SET status=%s, cost_usd=COALESCE(%s, cost_usd), response=%s, "
-            "input_tokens=%s, output_tokens=%s, cached_tokens=%s WHERE id=%s",
+            "input_tokens=%s, output_tokens=%s, cached_tokens=%s, problem=%s WHERE id=%s",
             (status, cost, None if response is None else Jsonb(response), input_tokens,
-             output_tokens, cached, call_id))
+             output_tokens, cached, problem and problem[:500], call_id))
 
     def cached(self, cache_key: str) -> dict | None:
         row = self.conn.execute(

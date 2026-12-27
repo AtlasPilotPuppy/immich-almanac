@@ -29,7 +29,8 @@ def over(settings: Settings, conn: psycopg.Connection) -> Settings:
     if "cloud" in now:
         settings = replace(settings, consent_mode=ConsentMode.OPT_OUT if now["cloud"] else ConsentMode.OPT_IN, every_hours=now["every_hours"], everybody=now["everybody"], score_all=now["score"])
     return replace(settings, date_floor=floor, budget_usd=now.get("budget", settings.budget_usd), auto=now.get("auto"),
-                   least=now.get("least"), longest=now.get("longest", settings.longest), keys=now.get("keys", settings.keys))
+                   least=now.get("least"), longest=now.get("longest", settings.longest), keys=now.get("keys", settings.keys), album_owner=now.get("album_owner", settings.album_owner), send_shared=now.get("send_shared", settings.send_shared), write_back=now.get("write_back", settings.write_back),
+                   admins_lend=now.get("admins_lend", settings.admins_lend), open_words=now.get("open_words", settings.open_words))
 
 
 def recent(settings: Settings, conn: psycopg.Connection) -> date:
@@ -50,7 +51,7 @@ def begin(conn: psycopg.Connection, settings: Settings, by: UUID, start) -> None
 
 def shown(settings: Settings) -> dict:
     return {"cloud": settings.consent_mode is ConsentMode.OPT_OUT, "every_hours": settings.every_hours, "everybody": settings.everybody, "score": settings.score_all,
-            "least": settings.least, "longest": settings.longest, "keys": settings.keys, "choices": {"hours": HOURS, "least": LEAST, "longest": LONGEST, "keys": KEYS}}
+            "least": settings.least, "longest": settings.longest, "keys": settings.keys, "album_owner": settings.album_owner, "send_shared": settings.send_shared, "write_back": settings.write_back, "admins_lend": settings.admins_lend, "open_words": settings.open_words, "choices": {"hours": HOURS, "least": LEAST, "longest": LONGEST, "keys": KEYS}}
 
 
 def save(conn: psycopg.Connection, settings: Settings, by: UUID, body: dict, may_score) -> None:
@@ -60,7 +61,13 @@ def save(conn: psycopg.Connection, settings: Settings, by: UUID, body: dict, may
         raise ValueError("unknown choice")
     if score is not None and not (isinstance(score, dict) and set(score) == {"to", "what"} and may_score(score["to"], score["what"])):
         raise ValueError("who gets the pictures, or what is sent with them, has changed: please load the page again")
-    data = {"cloud": body["cloud"], "every_hours": body["every_hours"], "everybody": body["everybody"], "score": score, "least": body.get("least"), "longest": body.get("longest", 14), "keys": body.get("keys", 1)}
+    whose = body.get("album_owner", settings.album_owner)
+    if whose not in ("most", "asked"):
+        whose = str(UUID(str(whose)))
+    more = {k: body.get(k, getattr(settings, k)) for k in ("send_shared", "write_back", "admins_lend", "open_words")}
+    if not all(type(v) is bool for v in more.values()):
+        raise ValueError("unknown choice")
+    data = {**more, "album_owner": whose, "cloud": body["cloud"], "every_hours": body["every_hours"], "everybody": body["everybody"], "score": score, "least": body.get("least"), "longest": body.get("longest", 14), "keys": body.get("keys", 1)}
     put(conn, by, **data)
 
 

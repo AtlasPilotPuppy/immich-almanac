@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter
-from datetime import date
+from datetime import date, datetime, timedelta
 from uuid import UUID
 
 import psycopg
@@ -22,12 +22,15 @@ from psycopg.types.json import Jsonb
 from almanac import captions, compose, costs, instance, profile
 
 from almanac.ledger import LIMIT, Ledger
+from almanac.moments import describe
 from almanac.quality import score
 
+EPOCH = date(1970, 1, 1)
 STEPS = ("score", "label", "write")
 OPEN = ("sorting", "ready", "sending", "paused")
 KINDS = {"score": ("score",), "label": ("detect",), "write": ("caption", "weigh")}
 MANY = 20   # so many failures, and more than successes: something is wrong, so the run pauses
+FAILS = 5   # so many trips that cannot be prepared, and more than a tenth: the run pauses too
 CHECK = 60  # seconds between two looks at whether what waits may still be sent
 # How many there are for each image, where no library is sorted yet to count in: measured on two, see docs/costs.md.
 SHARES = {"score": 0.117, "label": 0.0113, "occasion": 0.0113, "photo_top": 0.0038, "photo": 0.0034, "album_top": 0.0017, "album": 0.0013}
@@ -76,13 +79,19 @@ def new(pipe, by: UUID | None, body: dict) -> int:
                                  (by, *(what[k] for k in ("since", "until", "people", "steps", "way", "look")))).fetchone()[0]
 
 
-def go(pipe, wid: int, limit: float, told: list[str]) -> None:
-    """An admin's yes: to these providers, up to this much."""
+def go(pipe, wid: int, limit: float, told: list[str], at: str | None = None) -> None:
+    """An admin's yes: to these providers, up to this much. at: not before this moment."""
+    when = datetime.fromisoformat(at) if at else None
+    if when and (when.tzinfo is None or not when < datetime.now(when.tzinfo) + timedelta(days=30)):
+        raise ValueError("a time within the next 30 days")
     run = _of(pipe.conn, wid, "ready")
     if set(to(pipe, run)) != set(told):
         raise ValueError("who gets the pictures has changed: please load the page again")
     _limit(pipe, run, limit)
-    pipe.conn.execute("UPDATE almanac.work SET state='sending', went_at=now(), told=%s, problem=NULL WHERE id=%s AND state='ready'", (sorted(told), wid))
+    if when:
+        pipe.conn.execute("UPDATE almanac.work SET starts_at=%s, told=%s, problem=NULL WHERE id=%s AND state='ready'", (when, sorted(told), wid))
+        return
+    pipe.conn.execute("UPDATE almanac.work SET state='sending', went_at=now(), starts_at=NULL, told=%s, problem=NULL WHERE id=%s AND state='ready'", (sorted(told), wid))
 
 
 def _limit(pipe, run: dict, limit) -> None:
@@ -151,14 +160,16 @@ def to(pipe, run: dict) -> list[str]:
 
 
 def roots(conn, run: dict) -> list[str]:
-    """The trips it is about, newest first: proposals that began in the period, with somebody of these people on them."""
-    return [t for t, in conn.execute("SELECT id FROM almanac.trip WHERE parent IS NULL AND source <> 'album' AND status='proposed' AND members && %s::uuid[] AND first_day >= %s "
+    """The trips it is about, newest first, also those whose album is made: those that began in the period, with somebody of these people on them."""
+    return [t for t, in conn.execute("SELECT id FROM almanac.trip WHERE parent IS NULL AND source <> 'album' AND status <> 'refused' AND members && %s::uuid[] AND first_day >= %s "
                                      "AND (%s::date IS NULL OR first_day < %s) ORDER BY first_day DESC, id", (run["people"], run["since"], run["until"], run["until"]))]
 
 
 SETS = """FROM almanac.moment m WHERE m.owner_id = ANY(%s) AND m.upload <> 'refused' AND COALESCE((m.context->>'pictures')::int, (m.context->>'photos')::int) >= %s
           AND EXISTS (SELECT 1 FROM almanac.trip_moment x WHERE x.moment_id = m.id AND x.trip_id = ANY(%s))"""
-UNSEEN = " AND NOT EXISTS (SELECT 1 FROM almanac.answer a WHERE a.moment_id = m.id)"
+# As detect.current has it: a model's answer about other photos than the set has now counts for nothing, so the set is asked about again.
+UNSEEN = """ AND NOT EXISTS (SELECT 1 FROM almanac.answer a, LATERAL (SELECT ARRAY(SELECT x.asset_id FROM almanac.moment_asset x WHERE x.moment_id = a.moment_id AND x.left_out IS NULL) AS now) s
+             WHERE a.moment_id = m.id AND (a.source='person' OR cardinality(a.photos) > 0 AND a.photos <@ s.now AND s.now <@ a.photos))"""
 
 
 def price(pipe, run: dict, exact: bool = False) -> dict:
@@ -177,12 +188,13 @@ def price(pipe, run: dict, exact: bool = False) -> dict:
                                "AND m.owner_id = ANY(%s) AND x.left_out IS NULL AND (a.value IS NULL OR a.value >= %s) AND NOT EXISTS (SELECT 1 FROM almanac.photo_score s WHERE s.asset_id = a.asset_id AND "
                                "(s.draft IS NOT NULL OR s.stopped_by IS NOT NULL)) AND NOT EXISTS (SELECT 1 FROM almanac.photo_mark k WHERE k.asset_id = a.asset_id AND k.said ? 'keep')",
                                (trips, ready, score.choose.RULES["send"])).fetchone()[0]
-    sets, unseen = (c.execute(f"SELECT count(*) {SETS}{more}", (ready, ENOUGH, trips)).fetchone()[0] for more in ("", UNSEEN))
-    n["label"] = unseen
-    texts = c.execute("SELECT c.trip_id, c.kind, c.sheets FROM almanac.caption c WHERE c.trip_id = ANY(%s) AND EXISTS (SELECT 1 FROM almanac.caption_text t WHERE t.caption_id = c.id)", (trips,)).fetchall()
+    sets, unseen = ({m for m, in c.execute(f"SELECT m.id {SETS}{more}", (ready, ENOUGH, trips))} for more in ("", UNSEEN))
+    n["label"] = len(unseen)
+    texts = c.execute("SELECT c.trip_id, c.kind, c.sheets, c.moments FROM almanac.caption c WHERE c.trip_id = ANY(%s) AND EXISTS (SELECT 1 FROM almanac.caption_text t WHERE t.caption_id = c.id)", (trips,)).fetchall()
     # Texts from a sheet that was drawn anew since are written again.
-    wrote = Counter((t, k) for (t, k, _), stands in zip(texts, captions.standing(c, [x[2] for x in texts])) if stands)
-    n["occasion"] = max(0, sets - sum(x for (_, k), x in wrote.items() if k == "occasion"))
+    stand = [x for x, stands in zip(texts, captions.standing(c, [x[2] for x in texts])) if stands]
+    wrote = Counter((t, k) for t, k, *_ in stand)
+    n["occasion"] = len(sets - {m for _, k, _, moments in stand if k == "occasion" for m in moments})
     parts = dict(c.execute("SELECT parent, count(*) FROM almanac.trip WHERE parent = ANY(%s) GROUP BY 1", (trips,)).fetchall())
     for t in trips:
         many, _, top = compose.keys(compose.special(c, t), s)
@@ -206,7 +218,7 @@ def price(pipe, run: dict, exact: bool = False) -> dict:
         for k, name, of in (("photo", "Write about key pictures", "captions"), ("album", "Write album texts", "texts")):
             for key, model in ((f"{k}_top", (w.get(k) or [plain])[0]), (k, plain)):
                 add("write", name + (" of special trips" if key.endswith("top") else ""), key, model, costs.each(pipe, k, model), of)
-    return {"rows": rows, "usd": sum(r["usd"] for r in rows), "later": sum(r["later"] for r in rows), "trips": len(trips), "images": sum(images.values()), "unsorted": guess, "to": to(pipe, run), "exact": exact and not guess}
+    return {"rows": rows, "usd": sum(r["usd"] for r in rows), "later": sum(r["later"] for r in rows), "trips": len(trips), "images": sum(images.values()), "unsorted": guess, "to": to(pipe, run), "exact": exact and not guess, "lost": _lost(c, run)}
 
 
 # --- the runner's part ------------------------------------------------------------------------------------------
@@ -218,7 +230,7 @@ def tick(pipe, report=lambda *_: None) -> bool:
         return False
     pipe.settings = instance.over(pipe.settings, pipe.conn)
     try:
-        return {"sorting": _sort, "sending": _send}.get(run["state"], lambda *_: False)(pipe, run, report)
+        return {"sorting": _sort, "ready": _due, "sending": _send}.get(run["state"], lambda *_: False)(pipe, run, report)
     except (psycopg.OperationalError, psycopg.InterfaceError):
         raise
     except Exception as e:  # told on the page, and tried again when an admin says so
@@ -247,6 +259,14 @@ def _sort(pipe, run, report) -> bool:
     _note(pipe.conn, run, price=price(pipe, run, exact=True), sorting=None)
     pipe.conn.execute("UPDATE almanac.work SET state='ready' WHERE id=%s AND state='sorting'", (run["id"],))
     return True
+
+
+def _due(pipe, run, report) -> bool:
+    """A run that has its yes begins when its time has come."""
+    if set(to(pipe, run)) != set(run["told"] or ()) and run["starts_at"]:
+        pipe.conn.execute("UPDATE almanac.work SET starts_at=NULL, problem='who gets the pictures has changed: please start it again' WHERE id=%s AND state='ready'", (run["id"],))
+        return False
+    return pipe.conn.execute("UPDATE almanac.work SET state='sending', went_at=now() WHERE id=%s AND state='ready' AND starts_at <= now()", (run["id"],)).rowcount > 0
 
 
 def _send(pipe, run, report) -> bool:
@@ -283,6 +303,12 @@ def _send(pipe, run, report) -> bool:
         if step == "score":
             for u in who:
                 score.use(pipe, u)
+    # The occasions have been weighed now, and the big ones come first in albums and prints. Free.
+    new = [t for t, in c.execute("SELECT t.id FROM almanac.trip t WHERE t.status <> 'refused' AND EXISTS (SELECT 1 FROM almanac.job j WHERE j.work_id=%s AND j.kind='weigh' AND j.state='done' "
+                                 "AND j.payload->>'trip' IN (t.id, t.parent))", (wid,))]
+    if new:
+        score.choose.run(pipe, new, decided=True)
+    score.tidy(pipe)
     c.execute("UPDATE almanac.work SET state='done', ended_at=now() WHERE id=%s AND state='sending'", (wid,))
     return True
 
@@ -330,7 +356,7 @@ def _unlooked(pipe, run) -> int:
 
 
 def _write(pipe, run, trips) -> int:
-    n, composer = 0, compose.Composer(pipe)
+    n, composer, bad = 0, compose.Composer(pipe), {}
     for t in trips:
         if not _going(pipe.conn, run, "sending"):
             break
@@ -338,10 +364,25 @@ def _write(pipe, run, trips) -> int:
         them = [profile.load(pipe.conn, m) for m in members]
         me = next((p for p in them if p.voice), them[0])
         voice, known = me.voice or pipe.settings.voice, profile.voices(me)
-        composer.compose(t)
-        n += composer.ask(t, voice, known[voice]["prompt"])
+        try:
+            composer.compose(t)
+            n += composer.ask(t, voice, known[voice]["prompt"])
+        except (psycopg.OperationalError, psycopg.InterfaceError):
+            raise
+        except Exception as e:  # the others go on; this one is named on the page, and comes again with the next run
+            bad[t] = f"{type(e).__name__}: {e}"[:300]
+            if len(bad) >= FAILS and len(bad) * 10 > len(trips):
+                raise
         alive(pipe.conn, "runner")
+    _note(pipe.conn, run, skipped=bad)
     return n
+
+
+def _lost(conn, run: dict) -> int:
+    """Photos of these people and this period that are left out because their file is gone."""
+    from almanac.pipeline import LOST
+    return conn.execute("SELECT count(DISTINCT a.asset_id) FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.left_out=%s AND m.owner_id = ANY(%s) AND m.starts_at >= %s "
+                        "AND (%s::date IS NULL OR m.starts_at < %s)", (LOST, run["people"], run["since"], run["until"], run["until"])).fetchone()[0]
 
 
 def by_itself(pipe, owners) -> int | None:
@@ -360,6 +401,15 @@ def by_itself(pipe, owners) -> int | None:
     c.execute("DELETE FROM almanac.gathering WHERE kind='score'")
     return c.execute("INSERT INTO almanac.work (since, people, steps, look, told, limit_usd, state, went_at) VALUES (%s,%s,%s,%s,%s,%s,'sending',now()) RETURNING id",
                      (run["since"], run["people"], run["steps"], not s.auto["unseen"], s.auto["to"], round(left - 0.005, 2))).fetchone()[0]
+
+
+def _skipped(conn, bad: dict) -> list[dict]:
+    """The trips a run passed over, by the name that needs no writer."""
+    out = []
+    for t, title, kind, facts, first, last in conn.execute("SELECT id, title, kind, facts, first_day, last_day FROM almanac.trip WHERE id = ANY(%s) ORDER BY first_day DESC", (list(bad),)):
+        name = title or describe.title(describe.facts(facts["stops"], [], facts["people"], facts["home"], kind, facts.get("land"), facts.get("start")))
+        out.append({"trip": t, "title": f"{name}, {describe.when((first - EPOCH).days, (last - EPOCH).days)}", "why": bad[t]})
+    return out
 
 
 # --- what the page shows ----------------------------------------------------------------------------------------
@@ -387,6 +437,6 @@ def shown(pipe, limit: int = 10) -> list[dict]:
         error = c.execute("SELECT last_error FROM almanac.job WHERE work_id=%s AND last_error IS NOT NULL AND state IN ('queued','dead') ORDER BY state='dead' DESC, id DESC LIMIT 1", (r["id"],)).fetchone() if r["state"] in OPEN else None
         look = _unlooked(pipe, r) if r["state"] == "sending" and r["look"] and "label" in r["done"].get("laid", {}) and not r["done"].get("unlooked") else 0
         out.append({"id": r["id"], "by": str(r["asked_by"]) if r["asked_by"] else None, "since": r["since"].isoformat(), "until": r["until"] and r["until"].isoformat(), "people": [str(x) for x in r["people"]],
-                    "steps": steps, "look": r["look"], "state": r["state"], "problem": r["problem"], "error": error and error[0], "limit": r["limit_usd"] and float(r["limit_usd"]), "spent": spent(c, r["id"]), "to_look": look,
-                    **{k: r["done"].get(k) for k in ("price", "sorted", "to_sort", "sorting")}, **{k: r[k] and r[k].isoformat() for k in ("asked_at", "went_at", "ended_at")}})
+                    "steps": steps, "look": r["look"], "state": r["state"], "problem": r["problem"], "error": error and error[0], "limit": r["limit_usd"] and float(r["limit_usd"]), "spent": spent(c, r["id"]), "to_look": look, "skipped": _skipped(c, r["done"].get("skipped") or {}),
+                    **{k: r["done"].get(k) for k in ("price", "sorted", "to_sort", "sorting")}, **{k: r[k] and r[k].isoformat() for k in ("asked_at", "went_at", "ended_at", "starts_at")}})
     return out

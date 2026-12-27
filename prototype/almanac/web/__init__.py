@@ -23,10 +23,11 @@ from uuid import UUID
 
 import psycopg
 
-from almanac import captions, choose, compose, costs, graph, instance, profile, tags, taxonomy, work, worth
+from almanac import captions, choose, compose, costs, graph, instance, lend, profile, tags, taxonomy, vault, work, worth
 from almanac.jobs import Queue
 from almanac.ledger import Ledger
 from almanac.pipeline import Pipeline
+from almanac.publish import scores
 from almanac.quality import DIMENSIONS, FEELING, KINDS, QUESTIONS, SCALE, ask, score
 from almanac.source.paths import map_path
 from almanac.web.access import DAYS, Access, NoAccess
@@ -68,6 +69,9 @@ class Site:
     def may_send(self) -> set[UUID]:
         """People in the same groups who agreed to cloud detection. Their photos are already visible to this person."""
         members = {m for g in self.groups if g.source != "album" for m in g.members}
+        if self.pipe.settings.send_shared:  # and whoever gave photos to a shared album of one of their trips
+            members |= {o for o, in self.pipe.conn.execute("SELECT DISTINCT m.owner_id FROM almanac.moment m JOIN almanac.trip_moment x ON x.moment_id = m.id JOIN almanac.trip t ON t.id = x.trip_id "
+                                                           "WHERE t.source <> 'album' AND %s = ANY(t.members)", (self.user,))}
         return {m for m in members if self.pipe.cloud_allowed(m)}
 
     def sets(self) -> list[dict]:
@@ -114,7 +118,7 @@ class Site:
         refusal stay the owner's."""
         if self.user in group.members:
             return True
-        row = self.pipe.conn.execute("SELECT status, typed_by, approved_by, typed FROM almanac.trip WHERE id=%s AND members=%s", (trip, list(group.members))).fetchone()
+        row = self.pipe.conn.execute("SELECT status, typed_by, COALESCE(asked_by, approved_by), typed FROM almanac.trip WHERE id=%s AND members=%s", (trip, list(group.members))).fetchone()
         if not row or not self._open(group, trip):
             return False
         status, typed_by, approved_by, typed = row
@@ -141,12 +145,16 @@ class Site:
                 "SELECT caption_id, voice, answer, problems, verdict, better FROM almanac.caption_text WHERE caption_id = ANY(%s) ORDER BY caption_id, voice <> %s, variant", ([r[0] for r in rows], chosen)):
             texts.setdefault(cid, []).append((voice, answer, bad, verdict, better))
         out, picked, ours = [], {}, {r[0] for r in rows if self.user in r[10]}
+        # When it was, and how much it matters: of an occasion its own, of a picture that of the occasion it is from, of an album its best day.
+        when = {i: (str(at) if at else None, float(w or 0)) for i, at, w in self.pipe.conn.execute(
+            "SELECT c.id, COALESCE((SELECT min(m.starts_at) FROM almanac.moment m WHERE m.id = ANY(c.moments)), t.first_day), COALESCE(c.weight, (SELECT max(o.weight) FROM almanac.caption o "
+            "WHERE o.kind='occasion' AND o.trip_id = c.trip_id AND (o.moments && c.moments OR c.kind='album' AND o.part_id = c.part_id))) FROM almanac.caption c JOIN almanac.trip t ON t.id = c.part_id WHERE c.id = ANY(%s)", ([r[0] for r in rows],))}
         for cid, trip, part, kind, _, _, people, plain, sha, *_ in rows:
             mine = texts.get(cid, [])
             for v, *_, better in mine:
                 picked[v] = picked.get(v, 0) + bool(better)
             if mine:
-                out.append({"mine": cid in ours, "id": cid, "trip": trip, "part": part, "kind": kind, "picture": sha is not None, "texts": [
+                out.append({"mine": cid in ours, "id": cid, "trip": trip, "part": part, "kind": kind, "at": when.get(cid, (None, 0))[0], "weight": when.get(cid, (None, 0))[1], "picture": sha is not None, "texts": [
                     {"voice": known.get(v, {"name": v})["name"], "title": captions.named(a.get("title", ""), people), "text": captions.named(a.get("text") or a.get("caption") or "", people) or plain,
                      "flags": [captions.named(x, people) for x in bad], "verdict": verdict, "better": better} for v, a, bad, verdict, better in mine]})
         stopped = dict(self.pipe.conn.execute("SELECT stopped, count(*) FROM almanac.caption c JOIN almanac.trip t ON t.id = c.trip_id WHERE stopped IS NOT NULL AND " + self.pipe.THEIRS + " GROUP BY 1", (self.user, list(self.pipe.pool_members(self.user)))).fetchall())
@@ -309,12 +317,15 @@ class Site:
     def _tag_photo(self, asset: UUID, change: bool = True) -> UUID | None:
         row = self.pipe.conn.execute("SELECT moment_id FROM almanac.moment_asset WHERE asset_id=%s AND left_out IS NULL", (asset,)).fetchone()
         owner = self._tag_set(row[0], change) if row else None
+        if owner is None and not change:  # from a set that was shared only in part: this photo was, and it is on a trip they may see
+            trips = [t for t, in self.pipe.conn.execute("SELECT trip_id FROM almanac.trip_asset WHERE asset_id=%s", (asset,))]
+            owner = next(iter(self.pipe.db.owners_of([asset])), None) if any(self._tagged(t)[0] for t in trips) else None
         return owner if owner and asset in ask.open_photos(self.pipe, self.user, [asset]) else None
 
     def _of_others(self, asset: UUID) -> UUID | None:
         """Whose photo it is, if it came into a trip this person may change through a shared album, from somebody who is not on the trip."""
         conn = self.pipe.conn
-        if conn.execute("SELECT 1 FROM almanac.moment_asset WHERE asset_id=%s", (asset,)).fetchone() or asset not in ask.open_photos(self.pipe, self.user, [asset]):
+        if conn.execute("SELECT 1 FROM almanac.moment_asset WHERE asset_id=%s AND left_out IS NOT NULL", (asset,)).fetchone() or asset not in ask.open_photos(self.pipe, self.user, [asset]):
             return None
         trips = [t for t, in conn.execute("SELECT trip_id FROM almanac.trip_asset WHERE asset_id=%s", (asset,))]
         return next(iter(self.pipe.db.owners_of([asset])), None) if any(self._tagged(t)[1] for t in trips) else None
@@ -325,7 +336,7 @@ class Site:
             if not see:
                 raise ValueError("not a trip of yours")
             said, now = tags.page(self.pipe, self.user, str(body["trip"]), max(0, int(body.get("skip") or 0)), body.get("unsure") is True,
-                                        members, not change), time.monotonic()
+                                        members, not change, str(body.get("order") or "time")), time.monotonic()
             self._listed = {a: t for a, t in self._listed.items() if now - t < LISTED} | {UUID(a): now for s in said["sets"] for x in s["photos"] for a in x["frames"]}
             return {**said, "change": change}
         if path == "picks":
@@ -334,7 +345,7 @@ class Site:
                 raise ValueError("not a trip of yours")
             said, now = choose.page(self.pipe, self.user, str(body["trip"])), time.monotonic()
             self._listed = {a: t for a, t in self._listed.items() if now - t < LISTED} | {UUID(x["id"]): now for x in said["photos"]}
-            open_ = self.pipe.conn.execute("SELECT status='proposed' FROM almanac.trip WHERE id=%s", (str(body["trip"]),)).fetchone()[0]
+            open_ = self.pipe.conn.execute("SELECT status <> 'refused' FROM almanac.trip WHERE id=%s", (str(body["trip"]),)).fetchone()[0]
             wait = self.pipe.conn.execute("SELECT count(*) FROM almanac.photo_score s JOIN almanac.trip_asset a USING (asset_id) WHERE a.trip_id=%s AND s.draft IS NULL AND s.stopped_by IS NULL AND %s IN (s.user_id, s.owner_id)", (str(body["trip"]), self.user)).fetchone()[0]
             paused = self.pipe.conn.execute("SELECT count(*) FROM almanac.photo_score s JOIN almanac.trip_asset a USING (asset_id) WHERE a.trip_id=%s AND s.draft IS NULL AND s.owner_id=%s AND s.stopped_by <> s.owner_id", (str(body["trip"]), self.user)).fetchone()[0]
             return {**said, "paused": paused, "change": change and open_, "unscored": len(score.waiting(self.pipe, self.user, [str(body["trip"])])) if change and open_ else 0, "scoring": wait}
@@ -351,8 +362,23 @@ class Site:
             asset = UUID(str(body["photo"]))
             if not (owner := self._tag_photo(asset) or self._of_others(asset)):
                 raise ValueError("not a photo of yours")
-            choose.pick(self.pipe, self.user, owner, asset, body.get("chosen"))
+            choose.pick(self.pipe, self.user, owner, asset, body.get("chosen", ""), **{k: body[k] for k in ("score", "feeling") if k in body})
+            scores.queue(self.pipe.conn, self.pipe.settings.write_back, [owner])
             return {"ok": True}
+        if path == "why":
+            see, change, _ = self._tagged(str(body["trip"]))
+            if not see:
+                raise ValueError("not a trip of yours")
+            return choose.detail(self.pipe, self.user, str(body["trip"]), UUID(str(body["photo"])), looks=not change and not self.pipe.settings.open_words)
+        if path == "lend":
+            if body.get("back"):
+                lend.back(self.pipe, self.user, UUID(str(body["back"])))
+                return {"ok": True}
+            if not self._tagged(str(body["trip"]))[1]:
+                raise ValueError("not a trip of yours")
+            if body.get("owner"):
+                lend.lend(self.pipe, self.user, str(body["trip"]), UUID(str(body["owner"])))
+            return lend.shown(self.pipe, self.user, str(body["trip"]))
         if path == "tag":
             if not self._tag_set(str(body["set"])):
                 raise ValueError("not a set of yours")
@@ -374,14 +400,29 @@ class Site:
             return self.state()
         if path == "keys":
             trip, n = str(body["trip"]), body.get("n")
-            if not self._tagged(trip)[1] or not self.pipe.conn.execute("SELECT 1 FROM almanac.trip WHERE id=%s AND parent IS NULL AND source <> 'album' AND status = 'proposed'", (trip,)).fetchone():
+            if not self._tagged(trip)[1] or not self.pipe.conn.execute("SELECT 1 FROM almanac.trip WHERE id=%s AND parent IS NULL AND source <> 'album' AND status <> 'refused'", (trip,)).fetchone():
                 raise ValueError("not a trip of yours")
             compose.wish(self.pipe.conn, trip, n)
             compose.Composer(self.pipe).compose(trip)  # free: lays out what there is to write
             return {"trip": self.pipe.trip(trip, viewer=self.user)}
+        if path == "immich":  # the key never comes back out of here
+            if body.get("forget") is True:
+                vault.forget(self.pipe.conn, self.user)
+            elif body.get("key"):
+                vault.put(self.pipe.conn, self.pipe.settings, self.user, str(body["key"]), vault.check(self.pipe.settings.immich_url, str(body["key"]), self.user))
+            return vault.state(self.pipe.conn, self.user)
+        if path == "size":
+            trip = str(body["trip"])
+            if not self._tagged(trip)[1] or not self.pipe.conn.execute("SELECT 1 FROM almanac.trip WHERE id=%s AND status <> 'refused'", (trip,)).fetchone():
+                raise ValueError("not a trip of yours")
+            choose.resize(self.pipe, trip, body.get("n"))
+            return {"trip": self.pipe.trip(trip, viewer=self.user)}
         if path == "everyone":  # whoever runs this page runs the server; there is no login of others yet
+            if body.get("album_owner", "most") not in ("most", "asked", *map(str, self.pipe.db.user_names())):
+                raise ValueError("choose somebody who has an account in Immich")
             instance.save(self.pipe.conn, self.pipe.settings, self.user, body, lambda to, what: to == score.to(self.pipe.settings) and what == ask.WHAT)
             self.pipe.settings = instance.over(self.pipe.settings, self.pipe.conn)
+            scores.queue(self.pipe.conn, self.pipe.settings.write_back)
             return self.state()
         if path == "costs":
             return costs.table(self.pipe)
@@ -405,7 +446,7 @@ class Site:
             self.pipe.work = work.sending(self.pipe.conn)  # a run that waits for this look takes them along
             return {"queued": self.pipe.look(self.may_send(), allow, refuse, by=self.user, told=told), **self.progress()}
         if path == "held":
-            return self.pipe.held(self.user, self.may_send(), body.get("pile"), max(0, int(body.get("skip") or 0)))
+            return self.pipe.held(self.user, self.may_send(), body.get("pile"), max(0, int(body.get("skip") or 0)), order=str(body.get("order") or "likely"))
         if path == "review":
             fine, keep = ([UUID(x) for x in body[k]] for k in ("fine", "keep"))
             seen = self.pipe.db.visible_to(self.user, [*fine, *keep])
@@ -471,8 +512,8 @@ class People:
 
 
 SHOWN = ("state", "progress", "trips", "sets", "captions", "quality", "stacks")
-SAID = ("profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "score",
-        "everyone", "costs", "keys")
+SAID = ("profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "why", "lend", "score",
+        "everyone", "costs", "keys", "size", "immich")
 COOKIE, MARK = "almanac", "almanac_away"
 WEB = Path(os.environ.get("ALMANAC_WEB") or Path(__file__).parents[3] / "web" / "out")  # the built pages: cd web && npm ci && npm run build
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".txt": "text/plain; charset=utf-8", ".svg": "image/svg+xml",

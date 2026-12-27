@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { ArrowLeft, ArrowRight, Check, Loader2, Undo2 } from "lucide-react";
 import useSWR from "swr";
+import { SortBy } from "@/components/sort";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -69,9 +70,9 @@ function Edit({ f, q, close, put }: { f: Shot; q: Quality; close: () => void; pu
 }
 
 export default function Page() {
-  const { data: me } = useMe(), { data: all } = useTrips(), { data: q } = useApi<Quality>("quality"), [chosen, setChosen] = useState<string | null>(null), [skip, setSkip] = useState(0), [unsure, setUnsure] = useState(false), [edits, setEdits] = useState(0), [open, setOpen] = useState<[string, string] | null>(null);
+  const { data: me } = useMe(), { data: all } = useTrips(), { data: q } = useApi<Quality>("quality"), [chosen, setChosen] = useState<string | null>(null), [skip, setSkip] = useState(0), [unsure, setUnsure] = useState(false), [order, setOrder] = useState("time"), [edits, setEdits] = useState(0), [open, setOpen] = useState<[string, string] | null>(null);
   const trips = all?.filter((t) => t.status !== "refused") ?? [], trip = trips.find((t) => t.id === chosen) ?? (trips.length ? trips.reduce((a, b) => (b.looked_at > a.looked_at ? b : a)) : null);
-  const { data: T, mutate, error } = useSWR<Tags, Error>(trip && ["tags", trip.id, skip, unsure], () => post<Tags>("tags", { trip: trip!.id, skip, unsure }), { revalidateOnFocus: false, keepPreviousData: false });
+  const { data: T, mutate, error } = useSWR<Tags, Error>(trip && ["tags", trip.id, skip, unsure, order], () => post<Tags>("tags", { trip: trip!.id, skip, unsure, order }), { revalidateOnFocus: false, keepPreviousData: false });
   if (!me || !all || !q) return <Loading tall />;
   if (!trip) return <Nothing>There are no trips yet.</Nothing>;
   const edited = () => { setEdits((n) => n + 1); return mutate(); }, go = (n: number) => { setSkip(n); scrollTo(0, 0); }, shot = open && T?.sets.find((s) => s.id === open[0])?.photos.find((f) => f.id === open[1]);
@@ -80,7 +81,7 @@ export default function Page() {
       <Intro>What the models saw on each occasion, and what this server thinks of each photo. Correct whatever is wrong: your word always wins. All of it stays on this server, and nothing here costs money.</Intro>
       <Update due={edits > 0} say="Your corrections are saved. An update uses them for album photos and trip titles. It is free. Captions follow when they are written again." />
       <div className="flex flex-wrap items-center gap-4"><Select value={trip.id} onValueChange={(v) => { setChosen(v); setSkip(0); }}><SelectTrigger aria-label="Trip" className="w-full sm:w-md"><SelectValue /></SelectTrigger><SelectContent>{trips.map((t) => <SelectItem key={t.id} value={t.id}>{trips.some((x) => x.id === t.parent) && "– "}{t.title}{t.looked_at > 0 && ` (${t.looked_at})`}</SelectItem>)}</SelectContent></Select>
-        <Label htmlFor="unsure" className="font-normal"><Switch id="unsure" checked={unsure} onCheckedChange={(v) => { setUnsure(v); setSkip(0); }} />Only where the models disagree</Label></div>
+        <Label htmlFor="unsure" className="font-normal"><Switch id="unsure" checked={unsure} onCheckedChange={(v) => { setUnsure(v); setSkip(0); }} />Only where the models disagree</Label><SortBy value={order} all={{ time: "In order of time", new: "Latest first", moment: "Big moments first" }} set={(k) => { setOrder(k); setSkip(0); }} /></div>
       {error ? <Nothing>{error.message}</Nothing> : !T ? <Loading tall /> : <>
         <p className="text-sm text-muted-foreground">{count(T.found, "occasion")}{T.sets.length > 0 && `, ${T.skip + 1} to ${T.skip + T.sets.length} shown`}. The models disagree on {num(T.unsure)} of {num(T.all)}. “2/3” means two of three models saw it.{T.change ? " Click a photo to correct it." : " Only those who share a library with its owner can change these."}</p>
         {T.sets.map((s) => <Card key={s.id}><CardHeader><CardTitle>{[s.at, s.towns[0], me.names[s.owner]].filter(Boolean).join(" · ")}</CardTitle></CardHeader><CardContent className="grid gap-5"><Labels key={`${s.typed} ${s.tags.length} ${s.tags.filter((t) => t.on).length}`} s={s} me={me} edited={edited} />

@@ -6,6 +6,7 @@ server is sure is not worth it. One small model is asked, and a second only wher
 the facts here, and sends them only while somebody with access keeps looking (`recheck`)."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -46,17 +47,18 @@ def usd(settings) -> float:
 
 
 def waiting(pipe, user: UUID, trips: list[str] | None = None, owners=None) -> list[tuple[UUID, UUID]]:
-    """[(photo, owner)] of open proposals nobody has scored, newest first: only photos of people on the trip who share their libraries and allow
-    cloud models. One that was stopped waits again only for whoever stopped it, or its owner, and never for the setting (owners). What others put into a shared album is not ours to send. Nothing a person has decided on: a score would change nothing."""
+    """[(photo, owner)] of trips nobody has scored, newest first: only photos of people on the trip who share their libraries and allow
+    cloud models. One that was stopped waits again only for whoever stopped it, or its owner, and never for the setting (owners). What others put into a shared album is sent only where the server was told so (send_shared), and with its owner's yes. Nothing a person has judged or decided on: a score would change nothing."""
+    shared = pipe.settings.send_shared
     found = pipe.conn.execute(
         """SELECT a.asset_id, m.owner_id, m.id, max(a.value) FROM almanac.trip_asset a JOIN almanac.trip t ON t.id = a.trip_id
            JOIN almanac.moment_asset x ON x.asset_id = a.asset_id JOIN almanac.moment m ON m.id = x.moment_id
-           WHERE t.status='proposed' AND t.source <> 'album' AND %s = ANY(t.members) AND m.owner_id = ANY(t.members) AND (%s::text[] IS NULL OR t.id = ANY(%s))
+           WHERE t.status <> 'refused' AND t.source <> 'album' AND (%s = ANY(t.members) AND (m.owner_id = ANY(t.members) OR %s) OR %s AND m.owner_id = %s) AND (%s::text[] IS NULL OR t.id = ANY(%s) OR t.parent = ANY(%s))
              AND x.left_out IS NULL AND m.upload <> 'refused'
              AND NOT EXISTS (SELECT 1 FROM almanac.photo_score s WHERE s.asset_id = a.asset_id AND s.stopped_by IS NULL)
-             AND NOT EXISTS (SELECT 1 FROM almanac.photo_mark k WHERE k.asset_id = a.asset_id AND k.said ? 'keep')
+             AND NOT EXISTS (SELECT 1 FROM almanac.photo_mark k WHERE k.asset_id = a.asset_id AND k.said ?| ARRAY['keep','score'])
              AND NOT EXISTS (SELECT 1 FROM almanac.quality_task q WHERE q.photos = ARRAY[a.asset_id] AND (q.answer ? 'score' OR q.draft ? 'feeling'))
-           GROUP BY 1, 2, 3 ORDER BY max(m.starts_at) DESC, 1""", (user, trips, trips)).fetchall()
+           GROUP BY 1, 2, 3 ORDER BY max(m.starts_at) DESC, 1""", (user, shared, shared, user, trips, trips, trips)).fetchall()
     rows = [(a, o) for a, o, *_ in found]
     may = {o for _, o in rows if (owners is None or o in owners) and pipe.cloud_allowed(o)}
     rows = [r for r in rows if r[1] in may]
@@ -208,7 +210,7 @@ def recheck(pipe, user: UUID) -> None:
         fine = ask.open_photos(pipe, user, [a for a, _ in rows])
         circle = pipe.pool_members(user)
         held = {a for a, in pipe.conn.execute(f"SELECT s.asset_id FROM almanac.photo_score s JOIN almanac.moment_asset a ON a.asset_id = ANY(s.versions) WHERE s.asset_id = ANY(%s) AND a.left_out IN {HELD}", ([a for a, _ in rows],))}
-        fine = {a for a, o in rows if a in fine and a not in held and o in circle and pipe.cloud_allowed(o)}
+        fine = {a for a, o in rows if a in fine and a not in held and (o in circle or pipe.settings.send_shared) and pipe.cloud_allowed(o)}
         pipe.conn.execute("UPDATE almanac.photo_score SET checked_at=now() WHERE asset_id = ANY(%s)", (list(fine),))
         drop(pipe, [a for a, _ in rows if a not in fine])
 
@@ -234,10 +236,10 @@ def stop(pipe, user: UUID, trip: str) -> int:
 def use(pipe, user: UUID) -> int:
     """Choose albums and prints again where new scores came in. Free."""
     rows = pipe.conn.execute("SELECT s.asset_id, a.trip_id FROM almanac.photo_score s JOIN almanac.trip_asset a USING (asset_id) JOIN almanac.trip t ON t.id = a.trip_id "
-                             "WHERE s.draft IS NOT NULL AND NOT s.used AND t.status='proposed' AND %s = ANY(t.members)", (user,)).fetchall()
+                             "WHERE s.draft IS NOT NULL AND NOT s.used AND t.status <> 'refused' AND %s = ANY(t.members)", (user,)).fetchall()
     trips = sorted({t for _, t in rows})
     if trips:
-        choose.run(pipe, trips)
+        choose.run(pipe, trips, decided=True)  # an album in Immich changes only when somebody asks for it
         pipe.conn.execute("UPDATE almanac.photo_score SET used=true WHERE asset_id = ANY(%s)", (list({a for a, _ in rows}),))
     return len(trips)
 
@@ -255,6 +257,17 @@ def close(said: dict, why: list[str]) -> bool:
     """Whether a second opinion could change what is chosen."""
     value = worth.album_score(int(said["score"] + 0.5), [*why, *(["group"] if worth.crowd(said["kind"]) else [])], int(said["feeling"] + 0.5))
     return abs(value - worth.RULES["album"]) < choose.RULES["second"] or said["feeling"] == worth.RULES["priceless"]["feeling"] - 1
+
+
+def tidy(pipe) -> int:
+    """Take away the small copies that no waiting job needs any more. The worker sees them read-only and cannot."""
+    folder, n = pipe.settings.data_dir / "score", 0
+    need = {p for p, in pipe.conn.execute("SELECT payload->>'photo' FROM almanac.job WHERE kind='score' AND state <> 'done'")}
+    for f in folder.glob("*.jpg") if folder.is_dir() else ():
+        if f.stem not in need:
+            f.unlink(missing_ok=True)
+            n += 1
+    return n
 
 
 def do(conn: psycopg.Connection, settings, gateway, queue: Queue, job, lease: float) -> None:
@@ -284,5 +297,6 @@ def do(conn: psycopg.Connection, settings, gateway, queue: Queue, job, lease: fl
             pass  # one model's bad reply does not lose the other's
     if not out:
         raise InvalidModelOutput("no critic gave a usable answer")
-    conn.execute("UPDATE almanac.photo_score SET draft=%s, drafted_by=%s, scored_at=now() WHERE asset_id=%s AND sha=%s", (Jsonb(critic.both(out, kind)), "+".join(by) + SHORT, photo, sha))
-    file.unlink(missing_ok=True)
+    conn.execute("UPDATE almanac.photo_score SET draft=%s, drafted_by=%s, scored_at=now(), work_id=%s WHERE asset_id=%s AND sha=%s", (Jsonb(critic.both(out, kind)), "+".join(by) + SHORT, job.work, photo, sha))
+    with contextlib.suppress(OSError):  # the worker may see these files read-only: the runner clears them away
+        file.unlink(missing_ok=True)

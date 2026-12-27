@@ -42,12 +42,31 @@ Videos join moments by time and place from Phase 3; video analysis comes after P
   the captions of a run never profit from that run's labels.
 - Afterwards say what is new: so many occasions linked, new towns, people and festivals. Where it is off, one line on how to switch it on.
 
+## Albums and prints: built, and what is next
+Built: an album has a size (`trip.size`, by itself 8 photos a day and at most 100; 20 a day for a part); prints cover every big occasion, then what the
+trip was about, then views; albums of a journey and its parts are made together; an album that was asked for or made can still be changed, and
+the one in Immich follows on request, asked by anybody who was on the trip; whose a shared album is follows a rule on the Settings page
+(`album_owner`: whoever has the most photos in it, whoever asks, or one named person); photos that turn up later wait beside a made album; Immich keys are kept encrypted in Almanac's own database (`almanac/vault.py`). Rules: `contracts/worth.toml`.
+A print is in the album too. How many prints an occasion gets follows how much it matters; those that just missed it are listed as "Nearly a print" for a person
+to decide. Each photo shows what spoke for it (`trip_asset.facts`), can be scored by hand, and every list can be sorted. Photos nobody wrote about take the
+occasion of somebody else's of the same hour and place. With `write_back`, scores go into Immich as tags and stars (`publish/scores.py`); with
+`send_shared`, photos others put into a shared album of a trip are scored, labelled and written about too. Photos of somebody who was there but shared none are offered on the trip's page, and with `admins_lend` an admin
+can say yes for them (`almanac/lend.py`); guests' photos go into the album with the guest's own key. A run can be told to start later (`work.starts_at`). Next:
+- Very small trips (under 8 photos) into one album a year.
+- Propose albums to people in their own Immich.
+- Make the Immich key at sign-in, with the person's yes, instead of asking them to paste one.
+- Learn from the prints and photos people take in and out.
+
 ## Later: photos of which Immich has lost the file
-- A check, before a run, of how many previews and originals are missing on disk, with a list and how to make the previews again.
-- Leave a photo without any file out of albums and off contact sheets. `sheets.sheet` skips an unreadable tile without saying so, which
-  shifts the numbers of those after it, so a model's "best tile" can point at the wrong photo.
-- One trip that fails should not pause the whole run: go on with the others and name it at the end.
+Built: photos without a readable small copy are left out of albums and sheets and come back by themselves; the price says how many; a trip that
+cannot be prepared is passed over and named. Still open:
+- A list of them for an admin, and how to have Immich make the small copies again.
 - Say errors in plain words on the page, with what to do.
+- Before a print: whether the original is there and whole.
+
+## Later: check the models against a person
+- The benchmark compares only sheets that a run and a person both labelled, which are few. Ask the models about everything a person has
+  labelled or scored, as a step of a run with its own price, and keep these answers apart from those that albums are made of.
 
 ## Later: look into an earlier run
 - A click on a row under "Earlier runs" opens that run with an address of its own (`/runs/<id>`): the card as it was while it ran, with
@@ -55,9 +74,9 @@ Videos join moments by time and place from Phase 3; video analysis comes after P
 - Each step links to its own results of that run: photos scored (with score and which model), contact sheets labelled (with the labels),
   texts written (with the prompt's facts and what the judge flagged). From each result a link to its trip.
 - Failures and stand-ins by name: what failed and why, and which sheets one provider refused so that another model labelled them. The
-  table says 0 failed although some were refused; the reason of a refusal is not stored yet (`models/__init__.py`, `RequestRejected`).
-- `job.work_id` and `model_call.work_id` already tie jobs and calls to a run; an answer, score or text needs the same, as a later run
-  can replace it.
+  table says 0 failed although some were refused. The reason is in `model_call.problem` and the job in `model_call.job_id` since migration 0032.
+- Jobs, calls, answers, scores and texts all have a `work_id`. A later run that writes a text anew takes it over, so an earlier run shows
+  how many it made and which of them still stand.
 - Times follow the browser's time zone (`web/lib/format.ts`), and some browsers always say UTC: name the zone, or make it a setting.
 
 ## Before Phase 2 publishes to a live server

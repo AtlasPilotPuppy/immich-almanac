@@ -4,10 +4,10 @@ from dataclasses import replace
 
 import pytest
 
-from almanac import benchmark, choose, instance, profile, watch, work, worker
+from almanac import benchmark, choose, compose, instance, profile, watch, work, worker
 from almanac.jobs import Queue
 from almanac.ledger import LIMIT, Ledger
-from almanac.models import Reply
+from almanac.models import Reply, RequestRejected
 from almanac.quality import ask
 from almanac.web.admin import Admin
 from test_captions import Writer
@@ -189,6 +189,17 @@ def test_the_admin_page_shows_counts_and_the_budget_can_be_changed(world, admin)
             admin.post("run", {"do": "new", "scope": scope(world, **bad)})
 
 
+def test_photos_dated_by_their_copy_count_in_the_year_they_are_from(world, admin):  # noqa: F811
+    from almanac.moments import origin
+    world.pipe.build_moments(world.a)
+    named, bare = [a for a, in world.conn.execute("SELECT x.asset_id FROM almanac.moment_asset x JOIN almanac.moment m ON m.id = x.moment_id WHERE m.owner_id=%s LIMIT 2", (world.a,))]
+    world.conn.execute('UPDATE public.asset SET "originalFileName"=\'IMG-20130605-WA0001.jpg\' WHERE id=%s', (named,))
+    world.conn.execute("UPDATE almanac.moment_asset SET left_out=%s WHERE asset_id = ANY(%s)", (origin.MISDATED, [named, bare]))
+    me = next(p for p in admin.people() if p["id"] == str(world.a))
+    assert me["taken"][2013] == 1 and me["copied"] == 2 and me["undated"] == 1
+    assert sum(me["taken"].values()) == me["images"] - 1 and 2013 not in me["years"]
+
+
 def test_an_error_while_sorting_is_shown(world, admin, monkeypatch):  # noqa: F811
     monkeypatch.setattr(type(world.pipe), "build", lambda *a, **k: 1 / 0)
     admin.post("run", {"do": "new", "scope": scope(world)})
@@ -325,3 +336,53 @@ def test_a_run_can_be_held_against_an_earlier_one(world, admin):  # noqa: F811
     assert [k for k, now, before in benchmark.against(b, changed) if now != before] == ["cost / usd"]
     with pytest.raises(ValueError):
         benchmark.of(world.conn, run + 1)
+
+
+def test_a_trip_that_cannot_be_prepared_is_passed_over_and_named(world, admin, monkeypatch):  # noqa: F811
+    real, broken = compose.Composer.compose, []
+
+    def fails(self, root):
+        if not broken or root in broken:
+            broken.append(root)
+            raise KeyError("towns")
+        return real(self, root)
+    monkeypatch.setattr(compose.Composer, "compose", fails)
+    begun(world, admin)
+    turn(world, All())
+    now = admin.home()["runs"][0]
+    assert now["state"] == "done" and [t["trip"] for t in now["skipped"]] == broken[:1] and "towns" in now["skipped"][0]["why"] and now["skipped"][0]["title"]
+    monkeypatch.setattr(compose.Composer, "compose", real)
+    again = begun(world, admin)
+    turn(world, All())
+    assert any(r["step"] == "write" for r in again["price"]["rows"]) and not admin.home()["runs"][0]["skipped"]
+
+
+def test_results_say_which_run_they_are_of_and_why_one_was_refused(world, admin):  # noqa: F811
+    class Refuses(All):
+        def complete(self, model, request):
+            if request.tier == "detect" and model.id == "x":
+                raise RequestRejected("p returned 400: invalid_prompt, no")
+            return super().complete(model, request)
+    begun(world, admin)
+    turn(world, Refuses())
+    c, run = world.conn, admin.home()["runs"][0]["id"]
+    for table in ("answer", "caption_text", "photo_score"):
+        assert {r for r, in c.execute(f"SELECT work_id FROM almanac.{table}")} == {run}, table
+    said = c.execute("SELECT DISTINCT m.problem, j.kind FROM almanac.model_call m JOIN almanac.job j ON j.id = m.job_id WHERE m.status='failed'").fetchall()
+    assert said == [("p returned 400: invalid_prompt, no", "detect")]
+    assert list(benchmark.of(c, run)["why refused"]) == ["p returned 400: invalid_prompt"]
+
+
+def test_an_occasion_with_other_photos_than_before_is_labelled_and_written_about_again(world, admin):  # noqa: F811
+    begun(world, admin)
+    turn(world, All())
+    c = world.conn
+    one, photo = c.execute("SELECT a.moment_id, a.asset_id FROM almanac.moment_asset a JOIN almanac.answer x USING (moment_id) WHERE a.left_out IS NULL ORDER BY a.moment_id, a.position DESC").fetchone()
+    c.execute("UPDATE public.asset_file SET path='/up/gone.jpg', \"updateId\"=immich_uuid_v7() WHERE type='preview' AND \"assetId\"=%s", (photo,))
+    model = All()
+    run = begun(world, admin)
+    n = {r["key"]: r["n"] for r in run["price"]["rows"]}
+    assert n["label"] == 1 and n["occasion"] >= 1 and run["price"]["lost"] == 1
+    turn(world, model)
+    assert sum(r.tier == "detect" for _, r in model.asked) >= 1 and c.execute("SELECT max(work_id) FROM almanac.answer WHERE moment_id=%s", (one,)).fetchone() == (run["id"],)
+    assert not begun(world, admin, limit=None)["price"]["rows"]  # and then there is nothing left

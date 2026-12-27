@@ -72,6 +72,13 @@ def test_chat_client_error_is_not_billed():
         _client(lambda r: httpx.Response(400)).complete(MODEL, REQ)
 
 
+def test_a_refusal_says_why_but_shows_no_key():
+    why = {"error": {"code": "invalid_prompt", "type": "invalid_request_error", "message": "refused for sk-abcdefghijklmnop1234 by policy"}}
+    with pytest.raises(RequestRejected) as e:
+        _client(lambda r: httpx.Response(400, json=why)).complete(MODEL, REQ)
+    assert "invalid_prompt" in str(e.value) and "by policy" in str(e.value) and "abcdefghij" not in str(e.value)
+
+
 @pytest.mark.parametrize("status", [408, 500, 502, 504, 520])
 def test_possibly_billed_failures_are_not_retried_or_called_free(status):
     calls = []

@@ -10,12 +10,19 @@ from almanac import instance, profile, work
 from almanac.pipeline import Pipeline
 from almanac.quality import score
 
+RULES = "4:"  # another number sorts every library once more: what a photo needs to count has changed
 LOOK, STEP = 60, 3  # seconds between looks at what waits for the worker and at new scores; and at what the page asks for
 
 
 def people(pipe) -> list:
     """Those who have been through the setup page, or everybody if an admin said so. Otherwise nobody's library is worked on unasked."""
     return [u for u in pipe.db.user_names() if pipe.settings.everybody or profile.load(pipe.conn, u).done]
+
+
+def said(conn, owners: list) -> str:
+    """Changes whenever a person lets a held-back photo in or keeps one out, or photos are lent to a trip: Immich knows nothing of either."""
+    return conn.execute("SELECT concat((SELECT md5(string_agg(asset_id::text || fine, ',' ORDER BY asset_id)) FROM almanac.reviewed_asset WHERE owner_id = ANY(%(o)s)), '|', "
+                        "(SELECT md5(string_agg(concat(id, state = 'back', photos), ',' ORDER BY id)) FROM almanac.lent WHERE owner_id = ANY(%(o)s) OR members && %(o)s))", {"o": owners}).fetchone()[0]
 
 
 def build(pipe, report=print, who=None, since=None, step=lambda n, of, name: True) -> int | None:
@@ -25,7 +32,8 @@ def build(pipe, report=print, who=None, since=None, step=lambda n, of, name: Tru
     since = min(since or pipe.settings.date_floor, pipe.settings.date_floor)
     for u in people(pipe) if who is None else who:
         ours = pipe.groups_of(u)
-        now = pipe.db.state(sorted({u, *(o for g in ours for o in g.contributors)}), pipe.settings.date_floor)
+        owners = sorted({u, *(o for g in ours for o in g.contributors)})
+        now = RULES + pipe.db.state(owners, pipe.settings.date_floor) + "|" + said(pipe.conn, owners)
         row = pipe.conn.execute("SELECT state, since FROM almanac.watched WHERE user_id=%s", (u,)).fetchone()
         if not row or row[0] != now or who is not None and (row[1] is None or row[1] > since):
             state[u] = (now, [(g.source, g.members, g.pool) for g in ours])

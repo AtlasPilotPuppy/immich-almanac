@@ -61,6 +61,12 @@ temperature is given in words only. Station records were tried first and had not
 by the city; a word from the family's own album names that is also a village on the map right there is what they call the place; else it is
 "countryside about 9 km from" the town. Every village of the world is in the local index (GeoNames, 5.2 million).
 
+**What the family calls it.** An album somebody made themselves is the best source for what an occasion was. It counts when everybody on the trip can see it, its maker
+allows the cloud, at least 5 photos and 60% of it are from this trip, and 90% of those from within three days. Its name is a confirmed fact for every occasion with a photo in it, and for
+what went on at the same time and place, also when no model has looked at those photos. It outranks what a small model read. Albums Almanac made never count.
+Celebrations of one day that are within three hours and a kilometre, or in the same such album, are told as one (`compose.events`), and the text of a big day begins with
+them. Changing the rules in `captions.toml` makes every text stale; a new fact on a card only the texts it is about.
+
 **People** are P1, P2 on the card, with their place in the tile. Two settings decide what a writer gets, for the instance and for each person;
 in a trip of several people the most careful choice counts:
 

@@ -47,6 +47,9 @@ class ImmichAPI:
         return self._call("POST", "/albums", json={"albumName": name, "description": description, "albumUsers": [
             {"userId": u, "role": "editor"} for u in share_with]})["id"]
 
+    def add_users(self, album: str, users: list[str]) -> None:
+        self._call("PUT", f"/albums/{album}/users", json={"albumUsers": [{"userId": u, "role": "editor"} for u in users]})
+
     def add_assets(self, album: str, ids: list[str]) -> dict[str, str]:
         """{asset: why} for those Immich did not add. Already being there is fine."""
         out = {}
@@ -55,6 +58,27 @@ class ImmichAPI:
                 if not x["success"] and x.get("error") != "duplicate":
                     out[x["id"]] = x.get("error") or "refused"
         return out
+
+    def remove_assets(self, album: str, ids: list[str]) -> None:
+        """Takes photos out of an album. The photos themselves stay."""
+        for a in range(0, len(ids), 500):
+            self._call("DELETE", f"/albums/{album}/assets", json={"ids": ids[a:a + 500]})
+
+    def update_album(self, album: str, title: str | None = None, description: str | None = None) -> None:
+        self._call("PATCH", f"/albums/{album}", json={k: v for k, v in (("albumName", title), ("description", description)) if v is not None})
+
+    def rate(self, ids: list[str], stars: int | None) -> None:
+        """1 to 5, or None for no stars. Immich writes them into an XMP file beside the photo; the photo's own file stays as it is."""
+        for a in range(0, len(ids), 500):
+            self._call("PATCH", "/assets", json={"ids": ids[a:a + 500], "rating": stars})
+
+    def tags(self, names: list[str]) -> dict[str, str]:
+        """{name: id} of these tags, such as "Almanac/Quality/7", made where they are missing."""
+        return {t["value"]: t["id"] for t in self._call("PUT", "/tags", json={"tags": names})} if names else {}
+
+    def tag(self, tag: str, ids: list[str], on: bool = True) -> None:
+        for a in range(0, len(ids), 500):
+            self._call("PUT" if on else "DELETE", f"/tags/{tag}/assets", json={"ids": ids[a:a + 500]})
 
     def album_assets(self, album: str) -> set[str]:
         ids, page = set(), 1

@@ -34,13 +34,17 @@ export function PriceTable({ price }: { price: Price }) {
   );
 }
 
-function Limit({ start, action, go, icon }: { start: number; action: string; go: (limit: number) => Promise<unknown>; icon?: React.ReactNode }) {
+function Limit({ start, action, go, icon, later }: { start: number; action: string; go: (limit: number, at?: string) => Promise<unknown>; icon?: React.ReactNode; later?: boolean }) {
+  const [at, setAt] = useState<string | null>(null), when = at ? new Date(at) : null;
+  const tonight = () => { const d = new Date(); d.setDate(d.getDate() + (d.getHours() >= 1 ? 1 : 0)); d.setHours(1, 0, 0, 0); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); };
   const [limit, setLimit] = useState(start.toFixed(2)), [busy, setBusy] = useState(false);
   return (
-    <form className="flex flex-wrap items-center gap-2" onSubmit={async (e) => { e.preventDefault(); setBusy(true); await go(+limit); setBusy(false); }}>
+    <form className="flex flex-wrap items-center gap-2" onSubmit={async (e) => { e.preventDefault(); setBusy(true); await go(+limit, when?.toISOString()); setBusy(false); }}>
       <Label htmlFor="limit" className="text-sm font-normal">Never spend more than</Label>
       <div className="relative"><span className="absolute top-1/2 left-3 -translate-y-1/2 text-sm text-muted-foreground">$</span><Input id="limit" type="number" min={0.1} step={0.01} value={limit} onChange={(e) => setLimit(e.target.value)} className="w-28 pl-6 tabular-nums" /></div>
-      <Button type="submit" disabled={busy || !(+limit > 0)}>{busy ? <Loader2 className="animate-spin" /> : icon}{action}</Button>
+      {at !== null && <><Label htmlFor="at" className="text-sm font-normal">and start on</Label><Input id="at" type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} className="w-auto tabular-nums" /></>}
+      <Button type="submit" disabled={busy || !(+limit > 0) || at === ""}>{busy ? <Loader2 className="animate-spin" /> : icon}{at !== null ? "Start then" : action}</Button>
+      {later && <Button type="button" variant="ghost" onClick={() => setAt(at === null ? tonight() : null)}>{at === null ? "Start later" : "Start now instead"}</Button>}
     </form>
   );
 }
@@ -64,9 +68,11 @@ export function RunCard({ run: r, home }: { run: Run; home: Home }) {
         {r.state === "sorting" && <><Progress value={(100 * (r.sorted ?? 0)) / (r.to_sort || 1)} aria-label="Libraries sorted" />
           <p>{r.to_sort ? `${r.sorted ?? 0} of ${count(r.to_sort, "library", "libraries")} done${r.sorting ? `. Now: ${r.sorting}` : ""}. A large library takes some minutes.` : "Looking for what has changed…"}</p>
           <p className="text-sm text-muted-foreground">Free. Nothing leaves the server. Afterwards you see the exact price, and nothing is sent before you say so.</p></>}
+        {r.state === "ready" && r.starts_at && <p className="rounded-lg border p-3 text-sm"><b className="font-medium">Starts by itself on {new Date(r.starts_at).toLocaleString(undefined, { weekday: "long", hour: "2-digit", minute: "2-digit", day: "numeric", month: "long" })}</b><span className="text-muted-foreground">, for at most {usd(r.limit ?? 0)}. The runner and the worker must be on then.</span></p>}
         {r.state === "ready" && q && (q.rows.length ? <><PriceTable price={q} />
           <p className="max-w-prose text-sm">{count(q.trips, "trip")}. {what.length ? `${list(what)} go, as small copies, to ${list(q.to.map(nice))}` : `Texts and small copies go to ${list(q.to.map(nice))}`}, with date, place and what was measured.{home.names && r.steps.some((s) => s.step === "write") && " The writers also get the first names of people Immich recognised, unless somebody chose otherwise."} Photos held back as private, screenshots and documents are never sent.</p>
           {r.look ? <p className="text-sm text-muted-foreground">Each contact sheet waits until a person has looked at it under Quick look.</p> : <Warn>Contact sheets go without anybody looking at them first.</Warn>}
+          {(q.lost ?? 0) > 0 && <p className="text-sm text-muted-foreground">{count(q.lost ?? 0, "photo")} of this period {q.lost === 1 ? "is" : "are"} left out: Immich lists {q.lost === 1 ? "it" : "them"}, but the picture file is gone. They come back by themselves once Immich has made the previews again.</p>}
           {q.usd > left && <Warn>This costs more than the {usd(left)} left in the budget. The run would pause there. You can raise the budget in the settings.</Warn>}</> : <p>There is nothing left to do for these people and this period.</p>)}
         {!early && <div className="grid gap-4">{r.steps.map((s) => { const n = s.done + s.failed, full = s.laid && n >= s.of; return (
           <div key={s.step}><div className="mb-1.5 flex items-center gap-2 text-sm">{full ? <CheckCircle2 className="size-4 text-good" /> : s.laid ? <Loader2 className={`size-4 text-primary ${r.state === "sending" ? "animate-spin" : ""}`} /> : <CircleDashed className="size-4 text-muted-foreground" />}<b className="font-medium">{STEP[s.step]}</b>
@@ -74,12 +80,14 @@ export function RunCard({ run: r, home }: { run: Run; home: Home }) {
             <Progress value={s.laid ? (s.of ? (100 * n) / s.of : 100) : 0} aria-label={STEP[s.step]} />
             {s.failed > 0 && <div className="mt-2 flex items-center gap-2"><Warn>{num(s.failed)} failed.</Warn><Button size="sm" variant="outline" onClick={() => act({ do: "retry" })}><RotateCcw />Try them again</Button></div>}</div>); })}</div>}
         {r.to_look > 0 && <div className="flex flex-wrap items-center gap-2 rounded-lg border p-3"><Warn>{count(r.to_look, "contact sheet")} wait until somebody has looked.</Warn><Button size="sm" asChild className="ml-auto"><Link href="/look"><ScanEye />Quick look</Link></Button><Button size="sm" variant="outline" onClick={() => act({ do: "go on" })}>Go on without them</Button></div>}
+        {r.skipped.length > 0 && <div className="grid gap-1 rounded-lg border p-3"><Warn>{count(r.skipped.length, "trip")} could not be prepared and {r.skipped.length > 1 ? "were" : "was"} passed over. The next run tries again.</Warn>
+          <ul className="ml-6 grid gap-1 text-sm text-muted-foreground">{r.skipped.map((t) => <li key={t.trip}><b className="font-medium text-foreground">{t.title}</b>: {t.why}</li>)}</ul></div>}
         {r.state === "paused" && (r.problem ? <Warn>Paused because {r.problem}.{r.error && !r.problem.includes("limit") ? ` Last problem: ${r.error}.` : ""}</Warn> : <p className="text-sm text-muted-foreground">Paused by a person. Nothing is sent.</p>)}
         {r.state === "sending" && r.error && <p className="text-sm text-muted-foreground">Waiting: {r.error}.</p>}
         {down && <Warn>The runner or the worker is not running, so nothing moves until they are started. See the overview.</Warn>}
       </CardContent>
       <CardFooter className="flex flex-wrap gap-2">
-        {r.state === "ready" && q && q.rows.length > 0 && <Limit start={Math.min(Math.ceil(q.usd * 12) / 10, Math.floor(left * 100) / 100)} action="Start sending" icon={<Play />} go={(limit) => act({ do: "go", limit, to: q.to })} />}
+        {r.state === "ready" && q && q.rows.length > 0 && <Limit start={Math.min(Math.ceil(q.usd * 12) / 10, Math.floor(left * 100) / 100)} action="Start sending" icon={<Play />} later go={(limit, at) => act({ do: "go", limit, to: q.to, ...(at ? { at } : {}) })} />}
         {r.state === "paused" && <Limit start={(r.limit ?? 1) * (r.problem?.includes("limit") ? 1.5 : 1)} action="Go on" icon={<Play />} go={(limit) => act({ do: "resume", limit })} />}
         {r.state === "sending" && <Button variant="outline" onClick={() => act({ do: "pause" })}><Pause />Pause</Button>}
         {stop}

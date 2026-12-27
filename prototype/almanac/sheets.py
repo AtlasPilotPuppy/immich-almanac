@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import io
+import os
+from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image, ImageDraw, ImageOps
 
@@ -14,21 +16,35 @@ def jpeg(path, side=768) -> bytes:
     return out.getvalue()
 
 
+def readable(paths) -> list[bool]:
+    """Whether there is a file with something in it at each path. Immich can know a picture of which the file is gone."""
+    def there(path):
+        try:
+            return bool(path) and os.stat(path).st_size > 0
+        except OSError:
+            return False
+    with ThreadPoolExecutor(16) as pool:
+        return list(pool.map(there, paths))
+
+
 def sheet(paths, columns, tile, numbered=False) -> bytes:
-    """One picture of all these. A file that is missing or broken is skipped; an error only if none can be read."""
+    """One picture of all these. The place of one that is missing or broken stays black, so that the others keep their numbers; an error only if none can be read."""
     images = []
     for path in paths:
         try:
             image = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
         except OSError:
+            images.append(None)
             continue
         image.thumbnail((tile - 6, tile - 6))
         images.append(image)
-    if not images:
+    if not any(images):
         raise OSError("none of the pictures can be read")
     rows = -(-len(images) // columns)
     canvas = Image.new("RGB", (columns * tile, rows * tile), "black")
     for i, image in enumerate(images):
+        if image is None:
+            continue
         x, y = i % columns * tile, i // columns * tile
         canvas.paste(image, (x + (tile - image.width) // 2, y + (tile - image.height) // 2))
         if numbered:

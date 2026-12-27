@@ -148,6 +148,13 @@ def test_watch_builds_only_when_something_changed(world, monkeypatch):  # noqa: 
     assert watch.build(world.pipe, lambda *_: None) == 0
     world.make.asset(world.b)
     assert watch.build(world.pipe, lambda *_: None) > 0
+    # What a person says here counts as well, though Immich does not change: a held-back photo let in, or photos lent to a trip.
+    world.conn.execute("INSERT INTO almanac.reviewed_asset SELECT asset_id, %s, true FROM almanac.moment_asset LIMIT 1", (world.a,))
+    assert watch.build(world.pipe, lambda *_: None) > 0 == watch.build(world.pipe, lambda *_: None)
+    world.conn.execute("INSERT INTO almanac.lent (owner_id, members, title, photos, asked_by) VALUES (%s, %s, 'Lake', '{}', %s)", (world.b, [world.a], world.a))
+    assert watch.build(world.pipe, lambda *_: None) > 0 == watch.build(world.pipe, lambda *_: None)
+    world.conn.execute("UPDATE almanac.lent SET state='made'")
+    assert watch.build(world.pipe, lambda *_: None) == 0
     watch.look(world.pipe)
 
 

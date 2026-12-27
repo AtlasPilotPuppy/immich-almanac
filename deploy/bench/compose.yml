@@ -21,6 +21,7 @@ services:
       ALMANAC_CONFIG: /almanac/local/almanac.toml
       FIREWORKS_API_KEY: ${FIREWORKS_API_KEY:?set by the secrets manager}
       OPENAI_API_KEY: ${OPENAI_API_KEY:?set by the secrets manager}
+      ALMANAC_SECRET: ${ALMANAC_SECRET:-}  # opens the Immich keys people added on the page: the text of vault.key in the data folder
       IMMICH_API_KEYS: ${IMMICH_API_KEYS:-}  # {"user id": "key"}, only needed to make albums
     env_file: [../../local/worker.env]  # ALMANAC_DSN only: the role that owns the almanac schema and nothing else
     volumes:
@@ -30,6 +31,7 @@ services:
       - ../../contracts:/almanac/contracts:ro
       - ../../local/almanac.toml:/almanac/local/almanac.toml:ro
       - ../../local/almanac-data/sheets:/almanac/local/almanac-data/sheets:ro
+      - ../../local/almanac-data/score:/almanac/local/almanac-data/score:ro
     networks: [worker, database]
 networks:
   worker:  # the way out to the providers and to Immich; pick a subnet your firewall lets reach Immich

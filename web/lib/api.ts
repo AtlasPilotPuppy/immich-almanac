@@ -4,13 +4,13 @@ import { toast } from "sonner";
 export type Step = "score" | "label" | "write";
 export type Price = {
   rows: { key: "score" | "label" | "occasion" | "photo_top" | "photo" | "album_top" | "album"; step: Step; what: string; by: string; n: number; of: string; usd: number; later: number }[];
-  usd: number; later: number; trips: number; images: number; unsorted: number; to: string[]; exact: boolean;
+  usd: number; later: number; trips: number; images: number; unsorted: number; to: string[]; exact: boolean; lost?: number;
 };
 export type Run = {
   id: number; by: string | null; since: string; until: string | null; people: string[]; look: boolean;
   state: "sorting" | "ready" | "sending" | "paused" | "done" | "stopped"; problem: string | null; error: string | null;
-  limit: number | null; spent: number; to_look: number; price: Price | null; sorted?: number; to_sort?: number; sorting?: string | null;
-  asked_at: string; went_at: string | null; ended_at: string | null;
+  limit: number | null; spent: number; to_look: number; skipped: { trip: string; title: string; why: string }[]; price: Price | null; sorted?: number; to_sort?: number; sorting?: string | null;
+  asked_at: string; went_at: string | null; starts_at: string | null; ended_at: string | null;
   steps: { step: Step; laid: boolean; done: number; failed: number; of: number; usd: number; minutes: number | null }[];
 };
 type Service = { ok: boolean; ago: number | null; providers?: string[] };
@@ -21,7 +21,7 @@ export type Home = {
   look_first: boolean; names: boolean; scoring: boolean; cloud: boolean; to: string[]; needed: string[];
 };
 export type Person = {
-  id: string; name: string; years: Record<string, number>; images: number; kept: number; trips: number; scored: number; labelled: number;
+  id: string; name: string; years: Record<string, number>; taken: Record<string, number>; copied: number; undated: number; images: number; kept: number; trips: number; scored: number; labelled: number;
   sorted: string | null; since: string | null; cloud: boolean; said: boolean; partners: string[];
 };
 export type Usage = {

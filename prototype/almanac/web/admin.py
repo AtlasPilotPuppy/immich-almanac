@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import threading
 import time
+from collections import Counter
 from dataclasses import replace
 from uuid import UUID
 
 from almanac import instance, profile, work
 from almanac.ledger import Ledger
+from almanac.moments import origin
 from almanac.quality import score
 
 LATE = {"runner": 1800, "worker": 45}  # seconds without a sign of life; the runner may be busy with one large library
@@ -54,10 +56,19 @@ class Admin:
         labelled = rows("SELECT owner_id, count(DISTINCT m.id) FROM almanac.moment m JOIN almanac.answer a ON a.moment_id = m.id GROUP BY 1")
         sorted_ = rows("SELECT user_id, at, since FROM almanac.watched")
         all_ = self.pipe.db.years()
+        # Whole phones were copied in one go, and Immich dates those photos by the copy. Counted in the year they are from, as far as a name tells.
+        taken, copied, unknown = {u: Counter(y) for u, y in all_.items()}, Counter(), Counter()
+        for u, had, file, folder in self.pipe.db.file_dates([a for a, in c.execute("SELECT asset_id FROM almanac.moment_asset WHERE left_out=%s", (origin.MISDATED,))]):
+            copied[u] += 1
+            taken[u][had] -= 1
+            if (year := origin.real_year(file, folder)):
+                taken[u][year] += 1
+            else:
+                unknown[u] += 1
         for u, name in self.pipe.db.user_names().items():
             years = all_.get(u, {})
             me = profile.load(c, u)
-            out.append({"id": str(u), "name": name, "years": years, "images": sum(years.values()), "kept": kept.get(u, (0,))[0], "trips": trips.get(u, (0,))[0], "scored": scored.get(u, (0,))[0],
+            out.append({"id": str(u), "name": name, "years": years, "taken": {y: n for y, n in sorted(taken.get(u, {}).items()) if n > 0}, "copied": copied[u], "undated": unknown[u], "images": sum(years.values()), "kept": kept.get(u, (0,))[0], "trips": trips.get(u, (0,))[0], "scored": scored.get(u, (0,))[0],
                         "labelled": labelled.get(u, (0,))[0], "sorted": sorted_[u][0].isoformat() if u in sorted_ else None, "since": sorted_[u][1].isoformat() if u in sorted_ and sorted_[u][1] else None,
                         "cloud": self.pipe.cloud_allowed(u), "said": me.consent is not None, "partners": [str(x) for x in self.pipe.pool_members(u) if x != u]})
         self._people, self._counted = sorted(out, key=lambda p: -p["images"]), time.monotonic()
@@ -86,7 +97,7 @@ class Admin:
             if do == "new":
                 work.new(self.pipe, self.user, body["scope"])
             elif do == "go":
-                work.go(self.pipe, int(body["id"]), body.get("limit"), [str(x) for x in body.get("to") or ()])
+                work.go(self.pipe, int(body["id"]), body.get("limit"), [str(x) for x in body.get("to") or ()], body.get("at"))
             else:
                 work.change(self.pipe, int(body["id"]), str(do), body.get("limit"))
             return self.home()

@@ -25,7 +25,8 @@ VOICES = PROMPTS["voices"]  # key -> {name, about, prompt}
 # Words that may begin with a capital without naming anything.
 PLAIN = set("""i a an the and or of on in at by to from with for after before during between near above below under over into onto up down
 monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september october november december
-spring summer autumn fall winter morning afternoon evening night christmas""".split())
+spring summer autumn fall winter morning afternoon evening night christmas suv rv atv tv dj qr gps ok diy bbq""".split())
+OF = r"(?:e?an|i?an|ian|n|ese|ish|i|er|s)"  # Chilean, Canadian, Japanese, Nepali, Icelander: another form of a name on the card
 
 
 def version(kind: str, voice: str) -> str:
@@ -60,14 +61,16 @@ def _flat(text) -> str:
 
 def _known(word: str, known: set[str]) -> bool:
     """On the card, also as another form of the same name: Himalayan for Himalayas."""
-    return word in known or len(word) >= 7 and any(k[:-1] == word[:-1] for k in known if len(k) == len(word))
+    return word in known or len(word) >= 7 and any(k[:-1] == word[:-1] for k in known if len(k) == len(word)) or len(word) >= 5 and any(
+        len(k) >= 4 and re.fullmatch(f"(?:{re.escape(k.rstrip('aeiou'))}|{re.escape(k.rstrip('aeiouy'))}){OF}", word) for k in known if k[:3] == word[:3])
 
 
 def problems(kind: str, card: dict, answer: dict) -> list[str]:
     """What a person should look at in this text. None of it hides the text: see must_fix."""
     text, out = words(answer), []
     facts = " ".join(x for g in GRADES[:3] for x in card.get(g, ())) + " " + " ".join(card.get("written", ()))
-    known = set(re.findall(r"\w+", _flat(facts))) - {_flat(n) for n in card.get("doubtful", ())}  # a flag stays, whoever repeats the name
+    true = " ".join(card.get("true", ()))  # right, though no writer was told it: the state a town is in
+    known = set(re.findall(r"\w+", _flat(facts + " " + true))) - {_flat(n) for n in card.get("doubtful", ())}  # a flag stays, whoever repeats the name
     if not text:
         return ["empty"]
     limit = LONGEST[kind]
@@ -94,7 +97,7 @@ def problems(kind: str, card: dict, answer: dict) -> list[str]:
     for part in re.split(r"(?<=[.!?:;])\s+|\n", re.sub(r"\bP\d+(?:'s|’s)?\b", "x", body)):
         for w in re.findall(r"[^\W\d_][\w’'-]*", part)[1:]:
             stem = re.sub(r"['’]s$", "", w)
-            if stem[0].isupper() and _flat(stem) not in PLAIN and not all(_known(x, known) for x in re.findall(r"\w+", _flat(stem))):
+            if stem[0].isupper() and _flat(stem) not in PLAIN and not all(_known(_flat(x), known) for x in re.findall(r"\w+", stem) if x[0].isupper()):
                 out.append(f"the name '{stem}'")
     return list(dict.fromkeys(out))[:4]
 

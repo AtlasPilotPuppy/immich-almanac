@@ -78,6 +78,22 @@ class ImmichDB:
         # Belt and braces: deploy/roles.sql also gives this role no write grants.
         self.conn.execute("SET default_transaction_read_only = on")
 
+    # What is lent (almanac.lend): (id, name, with whom, whose, photos, its album in Immich, whether that was seen here). Counts like a shared
+    # album until Immich's own tables show that album; from then on only they do, also when it is deleted there.
+    lent = staticmethod(lambda: [])
+    settle = staticmethod(lambda here, gone: None)
+
+    def _lent(self) -> list[tuple]:
+        rows = self.lent()
+        there = {r[0] for r in self.conn.execute("SELECT id FROM public.album WHERE id = ANY(%s)", ([r[5] for r in rows if r[5]],))} if any(r[5] for r in rows) else set()
+        here, gone = [r[0] for r in rows if r[5] in there and not r[6]], [r[0] for r in rows if r[6] and r[5] not in there]
+        if here or gone:
+            self.settle(here, gone)
+        return [r for r in rows if r[5] not in there and not r[6]]
+
+    def is_admin(self, user: UUID) -> bool:
+        return bool(self.conn.execute('SELECT 1 FROM public."user" WHERE id=%s AND "isAdmin" AND "deletedAt" IS NULL', (user,)).fetchone())
+
     def close(self) -> None:
         self.conn.close()
 
@@ -122,9 +138,9 @@ class ImmichDB:
     def album_photos(self, albums: list[UUID], since: date) -> list[tuple]:
         """Photos in these albums, whoever owns them. Locked and hidden ones never."""
         return self.conn.execute(_LIBRARY + """
-            WHERE a.id IN (SELECT "assetId" FROM public.album_asset WHERE "albumId" = ANY(%s))
+            WHERE (a.id IN (SELECT "assetId" FROM public.album_asset WHERE "albumId" = ANY(%s)) OR a.id = ANY(%s))
               AND a.visibility IN ('timeline','archive') AND a.type='IMAGE' AND a."deletedAt" IS NULL
-              AND a."localDateTime" >= %s ORDER BY a."localDateTime", a.id""", (albums, since)).fetchall()
+              AND a."localDateTime" >= %s ORDER BY a."localDateTime", a.id""", (albums, [p for r in self._lent() if r[0] in albums for p in r[4]], since)).fetchall()
 
     def vectors(self, owner: UUID, since: date) -> Iterator[tuple[str, list[float]]]:
         """Immich's own CLIP vectors, streamed."""
@@ -153,10 +169,10 @@ class ImmichDB:
               ARRAY(SELECT "userId" FROM public.album_user u WHERE u."albumId" = a.id ORDER BY 1),
               ARRAY(SELECT DISTINCT s."ownerId" FROM public.album_asset x JOIN public.asset s ON s.id = x."assetId"
                     WHERE x."albumId" = a.id AND s."deletedAt" IS NULL ORDER BY 1)
-            FROM public.album a WHERE a."deletedAt" IS NULL ORDER BY a.id""").fetchall()
+            FROM public.album a WHERE a."deletedAt" IS NULL ORDER BY a.id""").fetchall() + [(i, name, sorted({*who, o}), [o]) for i, name, who, o, *_ in self._lent()]
 
     def album_members_of(self, album: UUID) -> set[str]:
-        return {str(r[0]) for r in self.conn.execute('SELECT "assetId" FROM public.album_asset WHERE "albumId"=%s', (album,))}
+        return {str(r[0]) for r in self.conn.execute('SELECT "assetId" FROM public.album_asset WHERE "albumId"=%s', (album,))} | {str(p) for r in self._lent() if r[0] == album for p in r[4]}
 
     def people(self, owner: UUID) -> list[tuple[str, str, int, str]]:
         """(person, name or '', photos, small face picture) for everyone recognised in one person's photos."""
@@ -220,18 +236,27 @@ class ImmichDB:
             out.setdefault(owner, {})[year] = n
         return out
 
+    def file_dates(self, ids: list) -> list[tuple[UUID, int, str, int | None]]:
+        """(owner, year Immich has, file name, year in the folder) of these photos."""
+        return self.conn.execute("""SELECT "ownerId", extract(year FROM "localDateTime")::int, "originalFileName", substring("originalPath" FROM 'Photos from ((?:19|20)[0-9]{2})/')::int
+            FROM public.asset WHERE type='IMAGE' AND "deletedAt" IS NULL AND id = ANY(%s::uuid[])""", (ids,)).fetchall()
+
     def state(self, owners: list[UUID], since: date) -> str:
-        """Changes whenever a photo, face, name or share of these people does."""
+        """Changes whenever a photo, its small copy, a face, name or share of these people does."""
         return "|".join(str(x) for x in self.conn.execute(
             """SELECT (SELECT count(*) FROM public.asset WHERE "ownerId" = ANY(%(o)s) AND "deletedAt" IS NULL AND "localDateTime" >= %(since)s),
                       (SELECT max("updateId"::text) FROM public.asset WHERE "ownerId" = ANY(%(o)s)),
                       (SELECT max(f."updateId"::text) FROM public.asset_face f JOIN public.asset a ON a.id = f."assetId" WHERE a."ownerId" = ANY(%(o)s)),
+                      (SELECT max(f."updateId"::text) FROM public.asset_file f JOIN public.asset a ON a.id = f."assetId" WHERE a."ownerId" = ANY(%(o)s) AND f.type='preview'),
                       (SELECT max("updateId"::text) FROM public.person WHERE "ownerId" = ANY(%(o)s)),
                       (SELECT concat(count(*), max("updateId"::text)) FROM public.partner), (SELECT concat(count(*), max("updateId"::text)) FROM public.album_asset)""",
             {"o": owners, "since": since}).fetchone())
 
     def owners_of(self, ids: list) -> set[UUID]:
         return {r[0] for r in self.conn.execute('SELECT DISTINCT "ownerId" FROM public.asset WHERE id = ANY(%s::uuid[])', (ids,))}
+
+    def owner_of(self, ids: list) -> dict[UUID, UUID]:
+        return dict(self.conn.execute('SELECT id, "ownerId" FROM public.asset WHERE id = ANY(%s::uuid[])', (ids,)).fetchall())
 
     def details(self, ids: list) -> dict[UUID, dict]:
         """What the camera wrote into each file, with the size as it is shown. lat, lon and utc are only for the height of the sun."""
@@ -279,14 +304,16 @@ class ImmichDB:
 
     def visible_to(self, user: UUID, ids: list[UUID]) -> set[UUID]:
         """Which of these photos this person can already open in Immich: their own, a partner's, or in an album they are in."""
+        lent = {p for r in self._lent() if user in r[2] for p in r[4]}
         return {r[0] for r in self.conn.execute("""
             SELECT a.id FROM public.asset a WHERE a.id = ANY(%(ids)s) AND a."deletedAt" IS NULL AND (
               a.visibility IN ('timeline','archive') AND a."ownerId" = %(user)s
               OR a.visibility = 'timeline' AND EXISTS (SELECT 1 FROM public.partner p
                    WHERE p."sharedById" = a."ownerId" AND p."sharedWithId" = %(user)s)
+              OR a.visibility IN ('timeline','archive') AND a.id = ANY(%(lent)s)
               OR a.visibility IN ('timeline','archive') AND EXISTS (SELECT 1 FROM public.album_asset x
                    JOIN public.album_user u ON u."albumId" = x."albumId" JOIN public.album b ON b.id = x."albumId"
-                   WHERE x."assetId" = a.id AND u."userId" = %(user)s AND b."deletedAt" IS NULL))""", {"ids": ids, "user": user})}
+                   WHERE x."assetId" = a.id AND u."userId" = %(user)s AND b."deletedAt" IS NULL))""", {"ids": ids, "user": user, "lent": [i for i in ids if i in lent]})}
 
     def album_owner(self, album_id: UUID) -> UUID | None:
         row = self.conn.execute(

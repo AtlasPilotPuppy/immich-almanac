@@ -5,6 +5,7 @@ Provider details: docs/research/fireworks.md, docs/research/model-selection.md.
 from __future__ import annotations
 
 import base64
+import re
 import json
 import time
 
@@ -72,7 +73,7 @@ class Chat:
                 wait = 2.0 ** attempt
             self.sleep(min(wait, 60))
         if 400 <= r.status_code < 500 and r.status_code != 408:  # a timeout may have been billed
-            raise RequestRejected(f"{model.provider} returned {r.status_code}")
+            raise RequestRejected(f"{model.provider} returned {r.status_code}{_why(r)}")
         r.raise_for_status()
         data = r.json()
         usage = data["usage"]
@@ -83,6 +84,17 @@ class Chat:
         cost = usage.get("cost")  # routers report what they charged, since they choose the model
         return Reply(data["choices"][0]["message"]["content"], usage["prompt_tokens"], usage["completion_tokens"],
                      float(cost) if isinstance(cost, (int, float)) and cost >= 0 else None, known, kept)
+
+
+def _why(r) -> str:
+    """What the provider says of a refusal, without anything that looks like a key."""
+    try:
+        said = r.json().get("error") or {}
+        said = said if isinstance(said, dict) else {"message": str(said)}
+        text = ", ".join(str(said[k]) for k in ("code", "type", "message") if said.get(k))
+    except (ValueError, AttributeError):
+        return ""
+    return ": " + re.sub(r"\S*(?:[a-z]{2}[-_][\w*-]{12,}|\*{4,})\S*", "[...]", text)[:300] if text else ""
 
 
 def connect(settings) -> dict[str, Chat]:

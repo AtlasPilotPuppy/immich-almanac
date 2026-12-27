@@ -15,12 +15,12 @@ import httpx
 import psycopg
 from psycopg.types.json import Jsonb
 
-from almanac import captions, detect, instance, judge, places, profile, taxonomy, work
-from almanac.config import Settings, cloud_allowed, immich_key, immich_people
+from almanac import captions, detect, instance, judge, lend, places, profile, taxonomy, vault, work
+from almanac.config import Settings, cloud_allowed
 from almanac.jobs import Job, NotReady, Queue
 from almanac.ledger import BudgetExceeded
 from almanac.models import ConsentDenied, Gateway, InvalidModelOutput, RequestRejected
-from almanac.publish import albums, stacks
+from almanac.publish import albums, scores, stacks
 from almanac.quality import score
 from almanac.source.api import ImmichAPI
 
@@ -56,10 +56,10 @@ def do_detect(conn: psycopg.Connection, settings: Settings, providers, queue: Qu
     owner, level = row[0], profile.load(conn, row[0]).places or settings.places_level
     known = detect.asked(conn, payload["moment"])
     request = detect.request(row[1], image, own_names(conn, settings, owner), level, len(row[7] or ()) or None)
-    for model, answer in detect.ask(Gateway(settings, conn, providers, job.work), settings, payload["route"], request, owner, known):
-        conn.execute("INSERT INTO almanac.answer (moment_id, source, answer, photos, tiles) VALUES (%s,%s,%s,%s,%s) "
-                     "ON CONFLICT (moment_id, source) DO UPDATE SET answer=excluded.answer, photos=excluded.photos, tiles=excluded.tiles, created_at=now()",
-                     (payload["moment"], model, Jsonb(answer), row[5], row[7]))
+    for model, answer in detect.ask(Gateway(settings, conn, providers, job.work, job.id), settings, payload["route"], request, owner, known):
+        conn.execute("INSERT INTO almanac.answer (moment_id, source, answer, photos, tiles, work_id) VALUES (%s,%s,%s,%s,%s,%s) "
+                     "ON CONFLICT (moment_id, source) DO UPDATE SET answer=excluded.answer, photos=excluded.photos, tiles=excluded.tiles, work_id=excluded.work_id, created_at=now()",
+                     (payload["moment"], model, Jsonb(answer), row[5], row[7], job.work))
         go = conn.execute("SELECT upload = 'allowed' AND allowed_sha = %s FROM almanac.moment WHERE id=%s",
                           (payload["sha"], payload["moment"])).fetchone()
         if not (go and go[0] and queue.renew(job, LEASE)):
@@ -104,7 +104,7 @@ def do_weigh(conn: psycopg.Connection, settings: Settings, providers, queue: Que
             raise NotReady("the occasions are written first")
         asked.append((cid, owners, card, captions.words(answer)))
     if asked:
-        said = Gateway(settings, conn, providers, job.work).run(model, judge.about_weight([(card, text) for _, _, card, text in asked]), sorted({o for _, them, *_ in asked for o in them}))
+        said = Gateway(settings, conn, providers, job.work, job.id).run(model, judge.about_weight([(card, text) for _, _, card, text in asked]), sorted({o for _, them, *_ in asked for o in them}))
         with conn.cursor() as cur:
             cur.executemany("UPDATE almanac.caption SET weight=%s WHERE id=%s", [(said[f"o{n}"], cid) for n, (cid, *_) in enumerate(asked, 1)])
 
@@ -149,7 +149,7 @@ def do_caption(conn: psycopg.Connection, settings: Settings, providers, queue: Q
                 "doubtful": sorted({n for _, bad, _ in done.values() for n in captions.doubtful(bad)})}
     if names:
         card = captions.with_names(card, people)
-    gateway, ask = Gateway(settings, conn, providers, job.work), lambda fault=None: captions.request(kind, card, image, fault, p["prompt"], names)
+    gateway, ask = Gateway(settings, conn, providers, job.work, job.id), lambda fault=None: captions.request(kind, card, image, fault, p["prompt"], names)
     variant, old = f"{p['model']}:{p['voice']}", None
     if p.get("check"):
         old = conn.execute("SELECT answer, better FROM almanac.caption_text WHERE caption_id=%s AND variant=%s AND prompt=%s AND names <= %s AND signs <= %s",
@@ -174,16 +174,16 @@ def do_caption(conn: psycopg.Connection, settings: Settings, providers, queue: Q
         if same != (basis,) or not all(conn.execute("SELECT 1 FROM almanac.caption_text WHERE caption_id=%s AND variant=%s AND answer=%s", (i, v, Jsonb(a))).fetchone()
                                        for i, v, a in sources):
             raise NotReady("the photos or facts changed while this was written")  # not stored; it starts again from what is there now
-        store(conn, p, kind, variant, old, answer, bad, said, names, signs)
+        store(conn, p, kind, variant, old, answer, bad, said, names, signs, job.work)
 
 
-def store(conn, p, kind, variant, old, answer, bad, said, names, signs) -> None:
+def store(conn, p, kind, variant, old, answer, bad, said, names, signs, run=None) -> None:
     if old and answer == old[0]:
         conn.execute("UPDATE almanac.caption_text SET problems=%s, judged=%s WHERE caption_id=%s AND variant=%s", (bad, Jsonb(said) if said else None, p["caption"], variant))
     else:
-        conn.execute("INSERT INTO almanac.caption_text (caption_id, variant, voice, prompt, answer, problems, names, signs, judged) SELECT id, %s, %s, %s, %s, %s, %s, %s, %s FROM almanac.caption WHERE id=%s "
-                     "ON CONFLICT (caption_id, variant) DO UPDATE SET answer=excluded.answer, prompt=excluded.prompt, problems=excluded.problems, names=excluded.names, signs=excluded.signs, judged=excluded.judged, verdict=NULL, better=NULL, created_at=now()",
-                     (variant, p["voice"], captions.version(kind, p["prompt"]), Jsonb(answer), bad, names, signs, Jsonb(said) if said else None, p["caption"]))
+        conn.execute("INSERT INTO almanac.caption_text (caption_id, variant, voice, prompt, answer, problems, names, signs, judged, work_id) SELECT id, %s, %s, %s, %s, %s, %s, %s, %s, %s FROM almanac.caption WHERE id=%s "
+                     "ON CONFLICT (caption_id, variant) DO UPDATE SET answer=excluded.answer, prompt=excluded.prompt, problems=excluded.problems, names=excluded.names, signs=excluded.signs, judged=excluded.judged, work_id=excluded.work_id, verdict=NULL, better=NULL, created_at=now()",
+                     (variant, p["voice"], captions.version(kind, p["prompt"]), Jsonb(answer), bad, names, signs, Jsonb(said) if said else None, run, p["caption"]))
     conn.execute("UPDATE almanac.caption SET stopped=NULL WHERE id=%s", (p["caption"],))
 
 
@@ -207,17 +207,21 @@ def do_publish(conn: psycopg.Connection, settings: Settings, payload: dict) -> N
     if not row:
         return
     # Never somebody else's key: the album is of whoever said yes, and only its owner can take it back.
-    whose = row[4] if payload.get("undo") else row[3]
-    key = next((k for m in ([whose] if whose else row[0]) if (k := immich_key(settings, m))), None)
+    whose = row[4] if payload.get("undo") or payload.get("update") else row[3]
+    key = next((k for m in ([whose] if whose else row[0]) if (k := vault.key(conn, settings, m))), None)
     if key is None:
         raise NotReady("whoever asked for this album has no Immich key yet" if whose else "nobody on this trip has added an Immich key")
+    guest = (lambda o: ImmichAPI(settings.immich_url, k) if (k := vault.key(conn, settings, o)) else None) if settings.admins_lend else None
     if payload.get("undo"):
         albums.take_back(conn, ImmichAPI(settings.immich_url, key), payload["trip"])
-    elif row[1] == "approved" and not row[2]:
+    elif (row[1] == "approved" or payload.get("update")) and not row[2]:
         # This process cannot read who shares with whom. The page can, and does while it is open.
         raise NotReady("sharing is checked once more before the album is made: open the page")
+    elif payload.get("update"):
+        albums.update(conn, ImmichAPI(settings.immich_url, key), payload["trip"], guest)
     else:
-        albums.make(conn, ImmichAPI(settings.immich_url, key), payload["trip"])
+        albums.make(conn, ImmichAPI(settings.immich_url, key), payload["trip"], guest)
+    scores.queue(conn, settings.write_back)
 
 
 def do_stack(conn: psycopg.Connection, settings: Settings, payload: dict) -> None:
@@ -228,7 +232,7 @@ def do_stack(conn: psycopg.Connection, settings: Settings, payload: dict) -> Non
     if not payload.get("undo") and conn.execute("SELECT 1 FROM almanac.job WHERE kind='stack' AND state IN ('queued','running') AND payload->>'owner'=%s "
                                                 "AND (payload->>'undo')::boolean", (str(owner),)).fetchone():
         raise NotReady("the stacks made before are taken apart first")
-    key = immich_key(settings, owner)
+    key = vault.key(conn, settings, owner)
     if key is None:
         raise NotReady("there is no Immich key of yours yet")
     api = ImmichAPI(settings.immich_url, key)
@@ -247,8 +251,16 @@ def handle(conn, settings, providers, queue: Queue, job: Job) -> None:
             do_publish(conn, settings, job.payload)
         elif job.kind == "stack":
             do_stack(conn, settings, job.payload)
+        elif job.kind == "lend":
+            i = UUID(job.payload["lent"])
+            row = conn.execute("SELECT owner_id FROM almanac.lent WHERE id=%s", (i,)).fetchone()
+            if row:
+                lend.do(conn, settings, vault.key(conn, settings, row[0]), i)
+        elif job.kind == "note":
+            owner = UUID(job.payload["owner"])
+            scores.do(conn, settings, vault.key(conn, settings, owner), owner, lambda: queue.renew(job, LEASE))
         elif job.kind == "score":
-            score.do(conn, settings, Gateway(settings, conn, providers, job.work), queue, job, LEASE)
+            score.do(conn, settings, Gateway(settings, conn, providers, job.work, job.id), queue, job, LEASE)
         else:
             {"detect": do_detect, "caption": do_caption, "weigh": do_weigh}[job.kind](conn, settings, providers, queue, job)
         queue.complete(job)
@@ -296,12 +308,12 @@ def run(settings: Settings, dsn: str, providers, workers: int = 12, once: bool =
             try:
                 with psycopg.connect(dsn, autocommit=True) as conn:
                     while not stop.is_set():
-                        work.alive(conn, "worker", {"providers": sorted(providers), "workers": workers, "albums": sorted(immich_people())})
+                        work.alive(conn, "worker", {"providers": sorted(providers), "workers": workers, "albums": vault.people(conn)})
                         stop.wait(10)
             except psycopg.Error:
                 stop.wait(5)
     # Albums one at a time: they must not wait behind hundreds of detections, nor race each other.
-    threads = [threading.Thread(target=loop, args=(["publish", "stack"],))]
+    threads = [threading.Thread(target=loop, args=(["lend", "publish", "stack", "note"],))]
     threads += [threading.Thread(target=loop, args=(["detect", "caption", "weigh", "score"],)) for _ in range(workers)]
     threads.append(threading.Thread(target=beat, daemon=True))
     for t in threads:

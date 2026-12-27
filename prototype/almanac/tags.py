@@ -54,19 +54,19 @@ def _still_shown(conn, moment: str) -> set[str]:
                                        (moment, moment))}
 
 
-def page(pipe, user: UUID, trip: str, skip: int = 0, unsure: bool = False, members=(), looks: bool = False) -> dict:
-    """The occasions of a trip in time order, as far as this person can open every photo in them. Whether they may see the trip is for
+def page(pipe, user: UUID, trip: str, skip: int = 0, unsure: bool = False, members=(), looks: bool = False, order: str = "time") -> dict:
+    """The occasions of a trip in time order (or order "new": the latest first, "moment": what mattered most first), as far as this person can open every photo in them. Whether they may see the trip is for
     the caller to check. unsure: only those where the models did not agree on what was done. members: who was on
     it. looks: this person only looks, through an album or as a guest. Then, and on photos of somebody who is no member, they get no words
     that only others have: neither added tags nor the sentences of the models."""
-    conn = pipe.conn
+    conn, open_ = pipe.conn, pipe.settings.open_words
     rows = conn.execute("SELECT m.id, m.owner_id, m.context, to_char(m.starts_at AT TIME ZONE 'UTC', 'FMDay, FMDD FMMonth, HH24:MI') FROM almanac.moment m JOIN almanac.trip_moment x ON x.moment_id = m.id "
                         "WHERE x.trip_id=%s AND EXISTS (SELECT 1 FROM almanac.moment_asset a WHERE a.moment_id = m.id AND a.left_out IS NULL) ORDER BY m.starts_at, m.id", (trip,)).fetchall()
     can, said = pipe.viewable(user, [r[0] for r in rows]), {}
     rows = [r for r in rows if r[0] in can]
-    theirs, may = {r[0]: r[1] in members and not looks for r in rows}, {}
+    theirs, may = {r[0]: open_ or r[1] in members and not looks for r in rows}, {}
     for o in {r[1] for r in rows}:
-        may[o] = taxonomy.vocabulary(pipe.words(o) if o in members and not looks else pipe.own([user])[0])
+        may[o] = taxonomy.vocabulary(pipe.words(o) if open_ or o in members and not looks else pipe.own([user])[0])
     mine = taxonomy.vocabulary(pipe.own([user])[0])
     for m, o, *_ in rows:
         shown = None if theirs[m] else _still_shown(conn, m)
@@ -74,6 +74,11 @@ def page(pipe, user: UUID, trip: str, skip: int = 0, unsure: bool = False, membe
                    for who, a in detect.current(conn, m).items() if shown is None or who in shown}
     split = {m for m, a in said.items() if a and "person" not in a and (not (now := detect.labels(a).get("activity", {})).get("yes") or now.get("maybe"))}
     total, rows = len(rows), [r for r in rows if not unsure or r[0] in split]
+    if order == "new":
+        rows = rows[::-1]
+    elif order == "moment":
+        weight = dict(conn.execute("SELECT m, max(c.weight) FROM almanac.caption c, unnest(c.moments) m WHERE c.kind='occasion' AND m = ANY(%s) GROUP BY 1", ([r[0] for r in rows],)).fetchall())
+        rows = sorted(rows, key=lambda r: -float(weight.get(r[0]) or 0))
     here = rows[skip:skip + PAGE]
     photos = defaultdict(list)
     for m, a, behind in conn.execute("SELECT moment_id, asset_id, behind FROM almanac.moment_asset WHERE moment_id = ANY(%s) AND left_out IS NULL ORDER BY position", ([r[0] for r in here],)):
@@ -133,7 +138,7 @@ def mark(pipe, user: UUID, owner: UUID, asset: UUID, said: dict | None) -> None:
     """A person's word on one photo; None takes it back. The next run chooses frames and albums by it."""
     conn = pipe.conn
     if said is not None:
-        fine = isinstance(said, dict) and all(k == "kind" and v in quality.KINDS or k == "top" and v is True or k == "score" and ask.points(v) or k in quality.QUESTIONS and v in quality.QUESTIONS[k]["options"] for k, v in said.items())
+        fine = isinstance(said, dict) and all(k == "kind" and v in quality.KINDS or k == "top" and v is True or k == "print" and v is False or k in ("score", "feeling") and ask.points(v) or k in quality.QUESTIONS and v in quality.QUESTIONS[k]["options"] for k, v in said.items())
         if not said or not fine:
             raise ValueError("unknown answer")
     with conn.transaction():

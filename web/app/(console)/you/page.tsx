@@ -13,7 +13,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Bar, Chip, Intro, Loading, Pick } from "@/components/bits";
 import { Warn } from "@/components/run";
-import { tell } from "@/lib/api";
+import useSWR from "swr";
+import { post, tell } from "@/lib/api";
 import { count, list, model, nice, num, usd } from "@/lib/format";
 import { useMe, type Me, type Profile } from "@/lib/site";
 
@@ -90,6 +91,23 @@ function Options<K extends "route" | "places" | "names" | "signs" | "judge_names
   return <RadioGroup aria-label={label} value={p[k] ?? ""} onValueChange={(v) => set(() => ({ [k]: v }) as Partial<Profile>)} className="grid gap-2 sm:grid-cols-2">{all.map(([v, name, about]) => <Pick key={v} id={`${k}-${v}`} about={about} control={<RadioGroupItem id={`${k}-${v}`} value={v} />}>{name}</Pick>)}</RadioGroup>;
 }
 
+type Vault = { here: boolean; since: string | null; stacks: boolean; ready: boolean; needs: string[]; for_stacks: string[]; scores: boolean; for_scores: string[] };
+
+/** The key albums are made with. It goes to this server, is stored encrypted, and never comes back to the page. */
+function ImmichKey() {
+  const { data: v, mutate } = useSWR<Vault, Error>("immich-key", () => post<Vault>("immich", {})), [key, setKey] = useState(""), [busy, setBusy] = useState(false);
+  const say = async (body: object, done: string) => { setBusy(true); const r = await tell<Vault>("immich", body); setBusy(false); if (r) { await mutate(r, false); setKey(""); toast.success(done); } };
+  if (!v) return null;
+  return (
+    <Section title="Albums in Immich" about="Almanac makes albums in your name, with a key that you create in Immich and can delete there at any time. It cannot delete photos.">
+      {v.ready ? <p className="flex flex-wrap items-center gap-3 text-sm"><Check className="size-4 text-good" />{v.here ? `Your key is here${[v.stacks && "stack photos", v.scores && "write scores"].filter(Boolean).length ? `, and may also ${[v.stacks && "stack photos", v.scores && "write scores"].filter(Boolean).join(" and ")}` : ""}. It is stored encrypted.` : "The person who runs this server has set up a key for you."}{v.here && <Button size="sm" variant="outline" disabled={busy} onClick={() => say({ forget: true }, "Removed. Delete it in Immich too.")}>Remove it</Button>}</p>
+        : <form className="grid gap-3" onSubmit={(e) => { e.preventDefault(); if (key.trim()) void say({ key }, "Your key works. Albums that were waiting are made now."); }}>
+          <ol className="grid list-decimal gap-1 pl-5 text-sm text-muted-foreground"><li>In Immich, open Account settings, API keys, New API key.</li><li>Tick only these: <span className="text-foreground">{v.needs.join(", ")}</span>. To stack photos too, also {v.for_stacks.join(", ")}. To have scores written on your photos, also {v.for_scores.join(", ")}.</li><li>Paste the key here.</li></ol>
+          <div className="flex flex-wrap gap-2"><Input type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} aria-label="Immich key" placeholder="Immich key" className="sm:max-w-sm" /><Button disabled={busy || !key.trim()}>{busy ? <Loader2 className="animate-spin" /> : <Check />}Check and keep</Button></div></form>}
+    </Section>
+  );
+}
+
 const HOW = { vote: "all are asked, and two must agree", cascade: "the next is asked only when the last was unsure", first: "the next is asked only when the last failed" };
 const NODES = [["person", "people"], ["town", "towns"], ["dish", "dishes"], ["custom", "customs"], ["festival", "festivals"], ["activity", "activities"]];
 
@@ -105,6 +123,7 @@ function Form({ me, put }: { me: Me; put: (m: Me) => void }) {
       <Section title="May photos leave this server?"><RadioGroup aria-label="May photos leave this server?" value={p.consent === null ? "" : String(p.consent)} onValueChange={(v) => set(() => ({ consent: v === "true" }))} className="grid gap-2 sm:grid-cols-2">
         <Pick id="consent-yes" about="Only small copies, never originals: contact sheets, single trip photos for a score, and key pictures. For captions also the time, light and weather, and what you choose below." control={<RadioGroupItem id="consent-yes" value="true" />}>Yes</Pick><Pick id="consent-no" about="Nothing of yours is sent, whatever anybody else chooses. Trips are still found, from dates and places." control={<RadioGroupItem id="consent-no" value="false" />}>No</Pick></RadioGroup>
         {p.consent === null && <p className="text-sm text-muted-foreground">You have not answered yet. Until then the default of this server counts: {me.consent_default === "opt_out" ? "yes" : "no"}.</p>}</Section>
+      <ImmichKey />
       <Hobbies {...part} /><OwnTags {...part} /><Home {...part} /><Family {...part} />
       <Section title="Which models look at your photos?" about="They label each occasion from its contact sheet."><Options p={p} set={set} k="route" label="Models" all={Object.entries(me.routes).map(([k, r]) => [k, k.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase()), `${r.about} ${list(r.models.map(model))}${r.models.length > 1 ? `: ${HOW[r.how]}` : ""}. About ${usd(r.usd * 1000)} for 1,000 occasions.`])} /></Section>
       <Section title="What may they know about places?"><Options p={p} set={set} k="places" label="Places" all={[["off", "Nothing", "Only the photos and the date."], ["kind", "The country and the kind of place", "“Small airfield nearby”, without its name."], ["name", "Names", "Town, park or airfield by name."], ["coordinates", "Names and rough coordinates", "To about 1 km. Never for spots you are at often, such as home."]]} /></Section>

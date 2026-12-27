@@ -35,6 +35,12 @@ def day_in_name(file) -> int | None:
         return None
 
 
+def real_year(file: str, folder: int | None) -> int | None:
+    """The year a photo is from, for one that Immich dates by when its file was copied: from its name, else its folder."""
+    day = day_in_name(file)
+    return folder if day is None else date.fromordinal(date(1970, 1, 1).toordinal() + day).year
+
+
 def misdated(rows, day) -> np.ndarray:
     """Photos dated when their file was copied or unpacked, such as an export from Google Photos: the name or folder gives
     an earlier date. When many files of one day do, the others stamped the same way are not believed either."""

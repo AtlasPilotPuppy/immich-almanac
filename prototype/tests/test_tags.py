@@ -269,6 +269,39 @@ def test_a_person_decides_what_goes_into_the_album_and_what_is_printed(world, mo
         assert ("family" in str(x["why"]).lower()) == (of[x["id"]] == world.a)
 
 
+def test_a_person_scores_a_photo_and_takes_one_out_of_the_prints(world):  # noqa: F811
+    trip, mid, raw, first, sharp, last, others = laid(world)
+    site, conn = Site(world.pipe, world.a), world.conn
+    conn.execute("UPDATE almanac.trip_asset SET chosen='print', value=8, facts=jsonb_build_object('quality', 6, 'feeling', 5, 'by', 'models', 'owner', %s::text) WHERE trip_id=%s AND asset_id=%s", (str(world.a), trip, sharp))
+    now = lambda: next(x for x in site.post("picks", {"trip": trip})["photos"] if x["id"] == str(sharp))
+    said = lambda: conn.execute("SELECT said FROM almanac.photo_mark WHERE asset_id=%s AND said_by=%s", (sharp, world.a)).fetchone()[0]
+    site.post("pick", {"photo": str(sharp), "score": 9, "feeling": 8})
+    assert (now()["chosen"], now()["quality"], now()["feeling"], now()["by"]) == ("print", 9, 8, "you") and "keep" not in said()
+    why = site.post("why", {"trip": trip, "photo": str(sharp)})
+    assert why["said"] == {"score": 9, "feeling": 8} and why["quality"] == 9
+    # Somebody who only looks gets neither the words of the models nor what the others said; and a guest's photo keeps its sentence to itself.
+    conn.execute("INSERT INTO almanac.photo_score (asset_id, owner_id, user_id, standing, allowed_to, allowed_what, ask, names, versions, sha, draft) VALUES (%s,%s,%s,false,'{p}','x','{}','{}',%s,'s',%s)",
+                 (sharp, world.a, world.a, [sharp], '{"score": 6, "feeling": 5, "why": "A secret.", "scores": {"light": 6}, "expresses": []}'))
+    assert choose.detail(world.pipe, world.b, trip, sharp)["says"] == "A secret."
+    looks = choose.detail(world.pipe, world.b, trip, sharp, looks=True)
+    assert not looks["said"] and not looks["says"] and not looks["scores"] and not looks["models"] and looks["occasion"] is None
+    conn.execute("UPDATE almanac.trip_asset SET facts = facts || jsonb_build_object('owner', %s::text) WHERE asset_id=%s", (str(world.stranger), sharp))
+    theirs = choose.detail(world.pipe, world.b, trip, sharp)
+    assert theirs["says"] is None and theirs["scores"] == {"light": 6}
+    assert choose.detail(world.pipe, world.a, trip, sharp, looks=True)["says"] == "A secret.", "their own photo"
+    site.post("pick", {"photo": str(sharp), "chosen": "album"})  # in the album, and no print
+    assert now()["chosen"] == "album" and said() == {"score": 9, "feeling": 8, "keep": "album", "print": False}
+    choose.run(world.pipe, [trip])
+    assert now()["chosen"] == "album"
+    site.post("pick", {"photo": str(sharp), "chosen": "print"})
+    assert now()["chosen"] == "print" and "print" not in said()
+    for bad in ({"score": 11}, {"feeling": "much"}):
+        with pytest.raises(ValueError):
+            site.post("pick", {"photo": str(sharp), **bad})
+    with pytest.raises(ValueError):
+        Site(world.pipe, world.stranger).post("why", {"trip": trip, "photo": str(sharp)})
+
+
 def test_a_choice_holds_for_a_photo_nobody_can_judge_and_while_an_update_runs(world, monkeypatch):  # noqa: F811
     trip, mid, raw, first, sharp, last, others = laid(world)
     site, conn, members = Site(world.pipe, world.a), world.conn, world.group().members

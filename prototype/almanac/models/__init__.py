@@ -72,8 +72,9 @@ def cache_key(model: ModelSpec, r: Request) -> str:
 
 
 class Gateway:
-    def __init__(self, settings: Settings, conn: psycopg.Connection, providers: Mapping[str, Provider], work: int | None = None):
-        self.settings, self.conn, self.providers, self.work = settings, conn, providers, work
+    def __init__(self, settings: Settings, conn: psycopg.Connection, providers: Mapping[str, Provider], work: int | None = None, job: int | None = None):
+        """work, job: the run and the job this is for, to be found again from what it cost."""
+        self.settings, self.conn, self.providers, self.work, self.job = settings, conn, providers, work, job
         self.ledger = Ledger(conn)
 
     def _require_consent(self, owner_ids: list[UUID]) -> None:
@@ -100,11 +101,11 @@ class Gateway:
         estimate_in = (len(request.prompt) + len(request.about) + 2 * len(json.dumps(request.schema)) + 2 * len(json.dumps(request.questions))) // 3 \
             + model.tokens_per_image * len(request.images)
         call = self.ledger.reserve(self.settings.budget_usd, model.cost(estimate_in, request.max_tokens),
-                                   cache_key=key, tier=request.tier, model=model.id, owner_ids=owner_ids, work=self.work)
+                                   cache_key=key, tier=request.tier, model=model.id, owner_ids=owner_ids, work=self.work, job=self.job)
         try:
             reply = self.providers[model.provider].complete(model, request)
-        except RequestRejected:
-            self.ledger.settle(call, "failed", cost=0)
+        except RequestRejected as e:
+            self.ledger.settle(call, "failed", cost=0, problem=str(e))
             raise
         except BaseException:
             self.ledger.settle(call, "unknown")  # may have been billed: keep the reservation
@@ -116,7 +117,7 @@ class Gateway:
             data = json.loads(reply.text)
             jsonschema.validate(data, request.schema)
         except (json.JSONDecodeError, jsonschema.ValidationError) as e:
-            self.ledger.settle(call, "failed", **usage)
+            self.ledger.settle(call, "failed", problem=f"unusable answer: {str(e).splitlines()[0]}", **usage)
             raise InvalidModelOutput(str(e).splitlines()[0]) from e
         self.ledger.settle(call, "ok", response=data, **usage)
         return data

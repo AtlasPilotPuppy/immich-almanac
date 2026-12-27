@@ -5,19 +5,28 @@ expresses, what was going on). A priceless picture gets in however grainy it is,
 even if no jury would look at it twice. Free: it uses what is known already. A person's own choice always comes first."""
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from datetime import timedelta
+from math import log2
 from uuid import UUID
 
 import numpy as np
+from psycopg.types.json import Jsonb
 
-from almanac import quality, tags, worth
+from almanac import captions, detect, quality, tags, taxonomy, worth
 from almanac.context import seconds
+from almanac.moments.chapters import MATTERS
+from almanac.moments import describe, segment
+from almanac.moments.timeline import km
 from almanac.quality import ask, facts
 
 RULES = worth.RULES["choose"]
+CLOSE = timedelta(minutes=10)  # two people at one event seldom take their first and last photo together
+COVER = 25  # photos that a trip is shown by
 VIEWS = {"landscape", "aerial", "place", "stars", "night"}
 PEOPLE = {"group", "portrait", "candid"}
+STILL = VIEWS - {"aerial"} | {"detail", "food", "record"}  # nobody does anything in these
 OWN = {"family", "friends", "together", "birthday", "celebration"}  # reasons only the person whose photo it is may read
 
 
@@ -33,6 +42,14 @@ class Photo:
     said: str | None = None                   # a person's own choice: best, album, keep or out
     vec: np.ndarray | None = None
     cm: tuple[int, int] = (0, 0)              # the largest good print
+    raw: float | None = None                  # the quality before it was rounded
+    craft: float | None = None                # how well it is made, measured here
+    scenic: bool = True                       # for a view: not the inside of a room
+    occasion: str | None = None               # what was written about together, or else its moment
+    weight: float = 0                         # how much that occasion matters, 0 to 3
+    doing: str | None = None                  # what the trip was about, if this photo shows it
+    owner: str | None = None
+    no_print: bool = False                    # a person took it out of the prints
 
     @property
     def value(self) -> float:
@@ -67,22 +84,136 @@ def album(photos: list[Photo]) -> dict[str, str]:
     return into
 
 
-def prints(photos: list[Photo], into) -> dict[str, str]:
-    """{photo: why it deserves a print}: whatever a person said, whatever is outstanding, and the best of this trip in each group: the people,
-    the place and the moment. Best means here: compared with the rest of the trip, not with every photo ever taken."""
+def beauty(p: Photo) -> float:
+    """How good it looks, finer than its whole score: many photos of a trip have the same one."""
+    return (p.quality if p.raw is None else p.raw) + 0.4 * ((RULES["craft"] if p.craft is None else p.craft) - RULES["craft"])
+
+
+def telling(p: Photo) -> float:
+    """How well it tells of the people and the moment."""
+    return beauty(p) + 0.3 * ((5 if p.feeling is None else p.feeling) - 5) + worth.points([k for k in p.why if k in ("group", "family", "friends", "together", "birthday")]) / 2
+
+
+def thrill(p: Photo) -> float:
+    """How well it shows what somebody did: the leap before the group picture beside it."""
+    return beauty(p) + 0.3 * ((5 if p.feeling is None else p.feeling) - 5) + (1 if p.kind == "action" else 0.3 if p.kind in PEOPLE else 0)
+
+
+def prints(photos: list[Photo], into, days: int = 1, led: bool = False) -> dict[str, str]:
+    """{photo: why it deserves a print}: whatever a person said, whatever is outstanding, the best of each big occasion, of
+    what the trip was about, and the best of this trip in each group: the people, the views and the moment. Best means here: compared with the rest of the trip, not with every photo ever
+    taken. A view is judged by how it looks alone: what it means to somebody makes no view. led: the trip was mostly about its activities."""
     out = {p.id: "yours" for p in photos if p.said == "best"}
-    fit = [p for p in photos if p.said in (None, "album") and p.id in into and p.kind != "record" and min(p.cm) >= RULES["print_cm"][1] and max(p.cm) >= RULES["print_cm"][0]]
+    least = RULES["big"][-1][0]
+
+    def paper(p) -> bool:
+        long, short_ = RULES["print_small" if p.weight >= least else "print_cm"]
+        return min(p.cm) >= short_ and max(p.cm) >= long
+    # A sign is a paper, unless it was the proposal: then it is what the day was about.
+    fit = [p for p in photos if p.said in (None, "album") and not p.no_print and p.id in into and paper(p) and (p.kind != "record" or p.weight >= MATTERS and (p.feeling or 0) >= 7)]
     out |= {p.id: "outstanding" for p in fit if p.quality >= 8 and p.id not in out}
-    order = lambda p: (p.value + worth.points(p.why, p.feeling) / 2, p.feeling or 0, p.quality)
+    taken = [p for p in photos if p.id in out]
+
+    def add(some, order, name) -> bool:
+        """The best of some, unless it is in already or looks like one that is."""
+        for p in sorted(some, key=order, reverse=True):
+            if p.id in out:
+                return True
+            if not any(alike(p.vec, q.vec, RULES["print_apart" if p.occasion == q.occasion else "alike"]) for q in taken):
+                out[p.id] = name
+                taken.append(p)
+                return True
+        return False
+    big = defaultdict(list)
+    for p in fit:
+        if p.weight >= least and p.quality >= RULES["print_family"]:
+            big[p.occasion].append(p)
+    for some in sorted(big.values(), key=lambda v: -v[0].weight):  # one of the people, one of what was going on
+        people, before = [p for p in some if p.kind in PEOPLE], len(taken)
+        most = next(n for w, n in RULES["big"] if some[0].weight >= w) + (len(some) // RULES["big_more"] if some[0].weight >= MATTERS else 0)
+        if most == 1:
+            add([p for p in some if p.scenic and beauty(p) >= RULES["print_quality"]], telling, "highlight")
+            continue
+        add(people, telling, "highlight")
+        add([p for p in some if p.kind not in PEOPLE and p.scenic and (not people or beauty(p) >= RULES["print_quality"])], beauty, "highlight")
+        while len(taken) - before < most and add([p for p in some if p.id not in out and p.scenic and p.quality >= RULES["print_quality"]], telling, "highlight"):
+            pass
+    good, felt = RULES["standout"]
+    for p in sorted((p for p in fit if p.quality >= good and (p.feeling or 0) >= felt), key=telling, reverse=True):
+        if not any(q.occasion == p.occasion for q in taken):
+            add([p], telling, "standout")
+    does = defaultdict(list)
+    for p in fit:
+        if p.doing and p.kind not in STILL and beauty(p) >= RULES["print_quality"]:
+            does[p.doing].append(p)
+    most = {a: min(RULES["each_doing"], len({p.occasion for p in v}) + any(p.weight >= MATTERS for p in v)) for a, v in does.items()}
+    room = RULES["doing"][0] + days // RULES["doing"][1]
+    for n in range(RULES["each_doing"]):  # the best of each activity first, then a second of each
+        for a in sorted(does, key=lambda a: (-max(p.weight for p in does[a]), -max(map(thrill, does[a])), a)):
+            if n < most[a] and sum(p.doing is not None for p in taken) < room and sum(p.doing == a for p in taken) <= n:
+                add([p for p in does[a] if p.id not in out], thrill, f"doing:{a}")
+    kinds = {p.id: p for p in fit}
+    has = lambda belongs: any(a in kinds and belongs(kinds[a]) for a in out)
     family = lambda p: p.kind in PEOPLE and ("family" in p.why or "group" in p.why and len(p.why) > 1)
-    groups = (("family", family, RULES["print_family"]), ("people", lambda p: p.kind in PEOPLE, RULES["print_quality"]),
-              ("place", lambda p: p.kind in VIEWS, RULES["print_quality"]), ("moment", lambda p: p.kind not in VIEWS | PEOPLE | {"detail"}, RULES["print_quality"]))
-    for name, belongs, least in groups:
-        if name == "people" and "family" in out.values():
-            continue  # one picture of people, and family comes first
-        best = max((p for p in fit if p.id not in out and belongs(p) and p.quality >= least), key=order, default=None)
-        if best:
-            out[best.id] = name
+    if not has(family):
+        add([p for p in fit if family(p) and p.quality >= RULES["print_family"]], telling, "family")
+    if not has(lambda p: p.kind in PEOPLE):
+        add([p for p in fit if p.kind in PEOPLE and p.quality >= RULES["print_quality"]], telling, "people")
+    if not has(lambda p: p.kind not in VIEWS | PEOPLE | {"detail"}):
+        add([p for p in fit if p.kind not in VIEWS | PEOPLE | {"detail"} and p.quality >= RULES["print_quality"]], telling, "moment")
+    look = lambda p: beauty(p) + (0.5 if p.kind != "place" else 0)
+    left = sorted((p for p in fit if p.kind in VIEWS and p.scenic and p.quality >= RULES["print_quality"]), key=look, reverse=True)
+    seen = {p.occasion for p in taken if p.kind in VIEWS and p.id in kinds}
+    views = min(RULES["views"], 1 + days // RULES["view_days"])
+    for _ in range((views + 1) // 2 - len(seen) if led else views - len(seen)):  # each from another occasion
+        left = [p for p in left if p.occasion not in seen and p.id not in out]
+        if not left or not add(left, look, "place"):
+            break
+        seen.add(taken[-1].occasion)
+    return out
+
+
+def nearly(photos: list[Photo], into, top) -> set[str]:
+    """The photos that just missed being a print: the next ones of each big occasion, and any that moves people. For a person to decide."""
+    of, taken = defaultdict(list), [p for p in photos if p.id in top]
+    for p in photos:
+        if p.id in into and p.id not in top and p.said is None and not p.no_print and (p.weight >= RULES["big"][-1][0] or p.quality >= 6 and (p.feeling or 0) >= RULES["standout"][1]):
+            of[p.occasion].append(p)
+    out = set()
+    for some in of.values():
+        mine: list[Photo] = []
+        for p in sorted(some, key=telling, reverse=True):
+            if len(mine) < RULES["near"] and not any(alike(p.vec, q.vec, RULES["print_apart"]) for q in [*taken, *mine] if q.occasion == p.occasion):
+                mine.append(p)
+        out |= {p.id for p in mine}
+    return out
+
+
+def led(photos: list[Photo], went) -> bool:
+    """Whether a trip was mostly about its activities."""
+    every = {p.occasion for p in photos if p.kind != "record"}
+    return sum(o in went for o in every) >= RULES["led"] * max(1, len(every))
+
+
+def size(days: int, part: bool) -> int:
+    """How many photos an album has by itself."""
+    return min(RULES["most"], RULES["part_day" if part else "album_day"] * max(1, days))
+
+
+def short(photos: list[Photo], into, first, most: int) -> set[str]:
+    """The album at its size: what a person chose and what stands for the trip, then the best, with more from big occasions than from small
+    ones and something from as many as fit."""
+    out = {a for a, why in into.items() if why == "yours"} | {a for a in first if a in into}
+    left = [p for p in photos if p.id in into and p.id not in out]
+    of, n = Counter(p.occasion for p in photos if p.id in out), Counter(p.occasion for p in photos if p.id in into)
+    # A second photo of one occasion counts less than the first of another. Of a big one less so, and still less if it went on for hours.
+    room = {p.id: (1 + p.weight / 6) * (1 + (log2(max(1, n[p.occasion] / RULES["big_more"])) if p.weight >= MATTERS else 0)) for p in left}
+    base = {p.id: p.value + p.weight + thrill(p) / 10 for p in left}
+    while left and len(out) < most:
+        best = max(left, key=lambda p: base[p.id] - of[p.occasion] / room[p.id])
+        left.remove(best)
+        out.add(best.id)
+        of[best.occasion] += 1
     return out
 
 
@@ -152,11 +283,20 @@ def look(pipe, members, source: str, ids: list[str]) -> dict[str, Photo]:
                 continue  # nobody can say yet: it is no reason to leave it out
             kind = kind or "detail"
             craft = quality.technical(p.vecs[i], said[a], kind) if a in said else None
+            raw = you.get("score", them.get("score"))
             score, by = (you["score"], "you") if "score" in you else (_whole(them["score"]), "models") if them else (RULES["server"][0] + RULES["server"][1] * (RULES["craft"] if craft is None else craft), "server")
             reasons = why[a] | ({"group"} if worth.crowd(kind, faces.get(a, 0)) else set())
             cm = facts.prints(size.get(a, {}).get("width"), size.get(a, {}).get("height"))
             out[a] = Photo(a, where.get(a), kind, round(float(score), 2), by, [k for k in worth.RULES["reasons"] if k in reasons], you.get("feeling", _whole(them.get("feeling"))),
-                           you.get("keep"), p.vecs[i], tuple(cm["hand"]) if cm else (0, 0))
+                           you.get("keep"), p.vecs[i], tuple(cm["hand"]) if cm else (0, 0),
+                           raw=None if raw is None else float(raw), craft=craft, occasion=where.get(a), owner=str(owner), no_print=you.get("print") is False)
+    views = [q for q in out.values() if q.kind in VIEWS and q.vec is not None]
+    try:
+        fine = scenic(np.array([q.vec for q in views]), pipe.tagger.text) if views else []
+    except RuntimeError:
+        fine = [True] * len(views)
+    for q, ok in zip(views, fine):
+        q.scenic = bool(ok)
     # A photo that was not sent because it looks like one that was: it is no better than that one.
     sent = defaultdict(list)
     for q in out.values():
@@ -168,73 +308,225 @@ def look(pipe, members, source: str, ids: list[str]) -> dict[str, Photo]:
     return out
 
 
-def alike(a, b) -> bool:
-    return a is not None and b is not None and float(a @ b) >= RULES["alike"]
+def alike(a, b, least: float = RULES["alike"]) -> bool:
+    return a is not None and b is not None and float(a @ b) >= least
+
+
+def scenic(vecs: np.ndarray, text) -> np.ndarray:
+    """Whether each looks more like a view than like a room or things in it."""
+    like = np.exp(100 * (vecs @ text([*RULES["scenic"], *RULES["plain"]]).T - 0.3))
+    n = len(RULES["scenic"])
+    return like[:, :n].sum(1) >= like[:, n:].sum(1)
 
 
 ALBUM = {"yours": "You chose it", "good": "A good photo", "meaning": "For what it means", "occasion": "The best of its occasion"}
-PRINT = {"yours": "You chose it", "outstanding": "Outstanding", "family": "The best family picture of the trip", "people": "The best picture of people on the trip",
-         "place": "The best view of the trip", "moment": "The best moment of the trip"}
+PRINT = {"yours": "You chose it", "outstanding": "Outstanding", "highlight": "The best of a big occasion", "standout": "A moment to remember", "family": "The best family picture of the trip", "people": "The best picture of people on the trip",
+         "place": "One of the best views of the trip", "moment": "The best moment of the trip"}
+
+
+def printed(why: str, own: bool) -> str:
+    if why.startswith("doing:"):
+        name = taxonomy.names().get(why[6:])
+        return f"The best of the trip: {describe.short(why[6:], {})}" if name else "The best of what the trip was about"
+    return PRINT["people" if why == "family" and not own else why]
+
+
+def shown(p: Photo, near: bool = False) -> dict:
+    """What the choice was made from, kept beside it: for the page, and for what is written back to Immich."""
+    return {"kind": p.kind, "quality": p.quality, "raw": p.raw, "feeling": p.feeling, "craft": None if p.craft is None else round(p.craft, 1), "by": p.by, "owner": p.owner, "occasion": p.occasion, "weight": round(p.weight, 2),
+            "doing": p.doing, "cm": list(p.cm), "near": near}
+
+
+SEEN = ("kind", "quality", "feeling", "by", "weight", "occasion", "doing", "near")
 
 
 def page(pipe, user: UUID, trip: str) -> dict:
     """What goes in and what stays out, with the reasons in words. Who somebody is, is only said to the person whose photo it is."""
-    rows = pipe.conn.execute("SELECT asset_id, CASE WHEN chosen IS NULL AND value IS NULL THEN 'album' ELSE chosen END, why FROM almanac.trip_asset WHERE trip_id=%s ORDER BY position", (trip,)).fetchall()
+    rows = pipe.conn.execute("SELECT asset_id, CASE WHEN (chosen IS NOT NULL OR value IS NULL) AND NOT short THEN 'more' WHEN value IS NULL AND chosen IS NULL THEN 'album' ELSE chosen END, why, value, facts "
+                             "FROM almanac.trip_asset WHERE trip_id=%s ORDER BY position", (trip,)).fetchall()
     open_ = ask.open_photos(pipe, user, [r[0] for r in rows])
     mine = set(pipe.library(user, vectors=False).rows["id"])
-    out = []
-    for a, chosen, why in rows:
+    names, out = taxonomy.names(), []
+    for a, chosen, why, value, facts_ in rows:
         if a not in open_:
             continue
-        why = why or []
+        why, facts_ = why or [], facts_ or {}
         own = str(a) in mine
-        heads = [PRINT["people" if w[6:] == "family" and not own else w[6:]] for w in why if w.startswith("print:") and chosen == "print"] or [ALBUM[w[6:]] for w in why if w.startswith("album:") and chosen]
-        out.append({"id": str(a), "chosen": chosen, "why": heads + [worth.RULES["reasons"][w]["says"] for w in why if w in worth.RULES["reasons"] and (w not in OWN or own)]})
+        heads = [printed(w[6:], own) for w in why if w.startswith("print:") and chosen == "print"] or [ALBUM[w[6:]] for w in why if w.startswith("album:") and chosen]
+        reasons = [w for w in why if w in worth.RULES["reasons"] and (w not in OWN or own)]
+        out.append({"id": str(a), "chosen": chosen, "why": heads + [worth.RULES["reasons"][w]["says"] for w in reasons], "marks": reasons, "value": None if value is None else round(value, 1),
+                    **{k: v for k in SEEN if (v := facts_.get(k))}, "doing": describe.short(facts_["doing"], {}) if facts_.get("doing") in names else None})
     return {"photos": out}
 
 
-def pick(pipe, user: UUID, owner: UUID, photo: UUID, chosen: str | None) -> None:
-    """A person's choice: for every open proposal with this photo where their word counts, and for all updates to come."""
-    if chosen not in (None, "album", "print"):
+def detail(pipe, user: UUID, trip: str, photo: UUID, looks: bool = False) -> dict:
+    """Everything one choice was made from: what the models said, what each reason adds, and what was going on. For a photo this person can open.
+    looks: this person only looks, as a guest or through an album: they get no words or scores of others, unless the photo is their own. Of a photo
+    whose owner was not on the trip, nobody else gets the sentence of the models: it may know more than what was shared."""
+    conn = pipe.conn
+    row = conn.execute("SELECT a.value, a.why, a.facts, t.source, t.members FROM almanac.trip_asset a JOIN almanac.trip t ON t.id = a.trip_id WHERE a.trip_id=%s AND a.asset_id=%s", (trip, photo)).fetchone()
+    if not row or photo not in ask.open_photos(pipe, user, [photo]):
+        raise ValueError("not a photo of yours")
+    value, why, facts_, source, members = row
+    facts_, own = facts_ or {}, str(photo) in set(pipe.library(user, vectors=False).rows["id"])
+    drafted = conn.execute("SELECT draft FROM almanac.photo_score WHERE asset_id=%s AND draft IS NOT NULL UNION ALL SELECT draft FROM almanac.quality_task WHERE photos = ARRAY[%s]::uuid[] AND draft ? 'score' LIMIT 1", (photo, photo)).fetchone()
+    draft = dict((drafted[0] if drafted and (own or source != "album" and not looks) else None) or {})
+    if not own and not pipe.settings.open_words and facts_.get("owner") not in {str(m) for m in members}:
+        draft.pop("why", None)
+    said = {} if looks else words(conn, members, source, [photo]).get(str(photo), {})
+    felt = worth.points([], facts_.get("feeling"))
+    out = {"kind": facts_.get("kind"), "quality": facts_.get("quality"), "feeling": facts_.get("feeling"), "by": facts_.get("by"), "craft": facts_.get("craft"), "cm": facts_.get("cm"), "value": None if value is None else round(value, 1),
+           "weight": facts_.get("weight"), "says": draft.get("why"), "scores": draft.get("scores", {}), "models": {k: draft[k] for k in ("score", "feeling") if k in draft},
+           "expresses": [quality.FEELING["options"][x]["name"] for x in draft.get("expresses", []) if x in quality.FEELING["options"]],
+           "points": [*([["What it expresses", felt]] if felt else []), *([worth.RULES["reasons"][w]["says"], worth.RULES["reasons"][w]["points"]] for w in why or [] if w in worth.RULES["reasons"] and (w not in OWN or own))],
+           "said": {k: said[k] for k in ("score", "feeling") if k in said}, "occasion": None}
+    told = conn.execute("SELECT c.moments, c.sheets, x.answer FROM almanac.caption c JOIN almanac.caption_text x ON x.caption_id = c.id WHERE c.id=%s AND c.kind='occasion' AND x.verdict IS DISTINCT FROM 'wrong' ORDER BY x.created_at DESC LIMIT 1",
+                        (facts_.get("occasion"),)).fetchone()
+    if told and not looks and set(told[1]) <= pipe.viewable(user, list(told[1])) and captions.standing(conn, [told[1]])[0]:
+        out["occasion"] = captions.words(told[2])
+    return out
+
+
+def pick(pipe, user: UUID, owner: UUID, photo: UUID, chosen: str | None = "", **judged) -> None:
+    """A person's choice or judgement: for every trip with this photo where their word counts, and for all updates to come. An album that
+    is in Immich already follows when they ask for that. chosen: "print", "album" (in it, and no print), None (out), or "" for no change.
+    judged: score and feeling, 0 to 10; they count when the choice is made again."""
+    if chosen not in ("", None, "album", "print") or not all(k in ("score", "feeling") and ask.points(v) for k, v in judged.items()):
         raise ValueError("unknown choice")
     conn = pipe.conn
     with conn.transaction():
         # The trips where this person's word counts, as in words(). Locked, so that an update that is choosing now waits, or sees it.
-        trips = [r[0] for r in conn.execute("SELECT t.id FROM almanac.trip t WHERE t.status='proposed' AND (%s OR t.source <> 'album' AND %s = ANY(t.members)) "
+        trips = [r[0] for r in conn.execute("SELECT t.id FROM almanac.trip t WHERE t.status <> 'refused' AND (%s OR t.source <> 'album' AND %s = ANY(t.members)) "
                                             "AND EXISTS (SELECT 1 FROM almanac.trip_asset a WHERE a.trip_id = t.id AND a.asset_id=%s) ORDER BY t.id FOR UPDATE", (user == owner, user, photo))]
         row = conn.execute("SELECT said FROM almanac.photo_mark WHERE asset_id=%s AND said_by=%s", (photo, user)).fetchone()
-        tags.mark(pipe, user, owner, photo, {**(row[0] if row else {}), "keep": {"print": "best", "album": "album", None: "keep"}[chosen]})
-        conn.execute("UPDATE almanac.trip_asset a SET chosen=%s, value=COALESCE(a.value, 0), why = %s || ARRAY(SELECT w FROM unnest(COALESCE(a.why, '{}')) w WHERE w NOT LIKE 'album:%%' AND w NOT LIKE 'print:%%') "
-                     "WHERE a.trip_id = ANY(%s) AND a.asset_id=%s", (chosen, [f"{chosen}:yours"] if chosen else [], trips, photo))
+        said = {**(row[0] if row else {}), **judged}
+        if chosen != "":
+            printed_ = conn.execute("SELECT 1 FROM almanac.trip_asset WHERE trip_id = ANY(%s) AND asset_id=%s AND chosen='print'", (trips, photo)).fetchone()
+            said |= {"keep": {"print": "best", "album": "album", None: "keep"}[chosen]}
+            if chosen == "print":
+                said.pop("print", None)
+            elif printed_:
+                said["print"] = False
+        tags.mark(pipe, user, owner, photo, said)
+        if chosen != "":
+            conn.execute("UPDATE almanac.trip_asset a SET chosen=%s, short=true, value=COALESCE(a.value, 0), why = %s || ARRAY(SELECT w FROM unnest(COALESCE(a.why, '{}')) w WHERE w NOT LIKE 'album:%%' AND w NOT LIKE 'print:%%') "
+                         "WHERE a.trip_id = ANY(%s) AND a.asset_id=%s", (chosen, [f"{chosen}:yours"] if chosen else [], trips, photo))
+        if judged:
+            for tid, why, was in conn.execute("SELECT trip_id, why, facts FROM almanac.trip_asset WHERE trip_id = ANY(%s) AND asset_id=%s", (trips, photo)).fetchall():
+                now = {**(was or {}), **({"quality": judged["score"], "raw": judged["score"], "by": "you"} if "score" in judged else {}), **({"feeling": judged["feeling"]} if "feeling" in judged else {})}
+                if now.get("quality") is not None:
+                    conn.execute("UPDATE almanac.trip_asset SET facts=%s, value=%s WHERE trip_id=%s AND asset_id=%s",
+                                 (Jsonb(now), worth.album_score(now["quality"], [w for w in why or [] if w in worth.RULES["reasons"]], now.get("feeling")), tid, photo))
 
 
-def run(pipe, trips: list[str]) -> int:
-    """Choose for these proposals. Trips a person decided on stay as they are."""
-    conn = pipe.conn
-    rows = conn.execute("SELECT t.id, t.members, t.source, array_agg(a.asset_id::text ORDER BY a.position) FROM almanac.trip t JOIN almanac.trip_asset a ON a.trip_id = t.id "
-                        "WHERE t.id = ANY(%s) AND t.status='proposed' GROUP BY t.id", (list(trips),)).fetchall()
+def weigh(conn, members, source: str, known: dict[str, Photo]) -> None:
+    """Give each photo its occasion and how much that matters, as weighed after the captions were written. Copying old prints is no occasion."""
+    told: set = set()
+    for occasion, weight, a in conn.execute("SELECT c.id, c.weight, x.asset_id::text FROM almanac.caption c JOIN almanac.trip t ON t.id = c.trip_id JOIN almanac.moment_asset x ON x.moment_id = ANY(c.moments) "
+                                            "WHERE c.kind='occasion' AND t.members=%s AND t.source=%s AND x.asset_id = ANY(%s) AND NOT x.print", (list(members), source, [UUID(a) for a in known])):
+        known[a].occasion, known[a].weight = occasion, max(known[a].weight, float(weight or 0))
+        told.add(known[a].moment)
+    _beside(conn, known, told)
+    for p in known.values():
+        if p.weight >= MATTERS and "highlight" not in p.why:
+            p.why = [k for k in worth.RULES["reasons"] if k in {*p.why, "highlight"}]
+
+
+def _beside(conn, known: dict[str, Photo], told: set) -> None:
+    """Nobody wrote about these photos, but somebody else's of the same hour were: they are of the same occasion."""
+    when = {m: x for m, *x in conn.execute("SELECT id, owner_id, starts_at, ends_at, context->'spot' FROM almanac.moment WHERE id = ANY(%s)", (sorted({p.moment for p in known.values()} - {None}),))}
+    as_ = {p.moment: p for p in known.values() if p.moment in told}
+    same = {}
+    for m, (owner, start, end, spot) in when.items():
+        if m in told:
+            continue
+        for t, p in as_.items():
+            whose, a, b, there = when[t]
+            if whose != owner and start <= b + CLOSE and a <= end + CLOSE and (not spot or not there or float(km(np.array(spot, float), np.array([there], float))[0]) <= 1) and p.weight > (same[m].weight if m in same else 0):
+                same[m] = p
+    for p in known.values():
+        if p.moment in same:
+            p.occasion, p.weight = same[p.moment].occasion, same[p.moment].weight
+
+
+def about(pipe, photos: list[Photo], labels: dict) -> dict[str, list[str]]:
+    """{occasion: what the trip was about that went on there}, from the labels; and mark the photos of this trip that show it, as this
+    server sees it. labels: {moment: activities}, filled here and kept from trip to trip."""
+    fits = lambda a: a not in RULES["not_about"] and (a in RULES["about"] or a.split("/")[0] in RULES["about"])
+    went, names = {}, taxonomy.names()
+    for m in {p.moment for p in photos} - {None}:
+        if m not in labels:
+            labels[m] = detect.labels(detect.current(pipe.conn, m)).get("activity", {}).get("yes", [])
+        if some := [a for a in labels[m] if a in names and fits(a)]:
+            went[m] = some
+    for p in photos:
+        p.doing, p.why = None, [k for k in p.why if k != "doing"]
+    # Somebody in full swing counts wherever it was: at the viewpoint before the day's skiing, too.
+    may = [p for p in photos if p.vec is not None and (p.moment in went or p.kind == "action")]
+    if went and may:
+        acts = sorted({a for some in went.values() for a in some})
+        try:
+            text = pipe.tagger.text([*(names[a] for a in acts), *RULES["scenic"], *RULES["plain"], *RULES["other"]])
+        except RuntimeError:
+            text = None
+        for p in may if text is not None else ():
+            like = 100 * text @ p.vec
+            mine = max(went.get(p.moment, acts), key=lambda a: like[acts.index(a)])
+            if like[acts.index(mine)] >= like[len(acts):].max():
+                p.doing = mine
+                p.why = [k for k in worth.RULES["reasons"] if k in {*p.why, "doing"}]
+    return {p.occasion: went[p.moment] for p in photos if p.moment in went}
+
+
+def resize(pipe, trip: str, n: int | None) -> None:
+    """A person's number of photos for one album, or None for the usual one."""
+    if n is not None and (type(n) is not int or not 1 <= n <= 5000):
+        raise ValueError("a number of photos")
+    pipe.conn.execute("UPDATE almanac.trip SET size=%s WHERE id=%s AND status <> 'refused'", (n, trip))
+    run(pipe, [trip], decided=True)
+
+
+def run(pipe, trips: list[str], decided: bool = False) -> int:
+    """Choose for these proposals. Trips a person decided on stay as they are, unless a person asks for it (decided)."""
+    conn, open_ = pipe.conn, ["proposed", "approved", "published"] if decided else ["proposed"]
+    rows = conn.execute("SELECT t.id, t.members, t.source, array_agg(a.asset_id::text ORDER BY a.position), t.last_day - t.first_day + 1, t.kind IN ('chapter','day'), t.size FROM almanac.trip t JOIN almanac.trip_asset a ON a.trip_id = t.id "
+                        "WHERE t.id = ANY(%s) AND t.status = ANY(%s) GROUP BY t.id", (list(trips), open_)).fetchall()
     ask.measured(pipe, sorted({a for r in rows for a in r[3]}))  # each photo once
     of = defaultdict(list)
-    for tid, members, source, ids in rows:
-        of[tuple(sorted(members)), source].append((tid, ids))
-    n = 0
+    for tid, members, source, ids, *shape in rows:
+        of[tuple(sorted(members)), source].append((tid, ids, *shape))
+    n, copies = 0, {str(a) for a, in conn.execute("SELECT asset_id FROM almanac.moment_asset WHERE print AND asset_id = ANY(%s::uuid[])", (sorted({a for r in rows for a in r[3]}),))}
+    labels: dict = {}
     for (members, source), some in of.items():
-        known = look(pipe, members, source, sorted({a for _, ids in some for a in ids}))
+        known = look(pipe, members, source, sorted({a for _, ids, *_ in some for a in ids}))
+        weigh(conn, members, source, known)
+        key = {str(a) for a, in conn.execute("SELECT DISTINCT unnest(c.photos) FROM almanac.caption c JOIN almanac.trip t ON t.id = c.trip_id WHERE c.kind='photo' AND t.members=%s AND t.source=%s", (list(members), source))}
         every = [UUID(a) for a in known]
         with conn.transaction(), conn.cursor() as cur:
             # Looking took a while: whatever a person approved or chose since stands.
-            still = {r[0] for r in conn.execute("SELECT id FROM almanac.trip WHERE id = ANY(%s) AND status='proposed' ORDER BY id FOR UPDATE", ([tid for tid, _ in some],))}
+            still = {r[0] for r in conn.execute("SELECT id FROM almanac.trip WHERE id = ANY(%s) AND status = ANY(%s) ORDER BY id FOR UPDATE", ([tid for tid, *_ in some], open_))}
             said = words(conn, members, source, every)
             for a, p in known.items():
-                p.said = said.get(a, {}).get("keep")
-            for tid, ids in some:
+                p.said, p.no_print = said.get(a, {}).get("keep"), said.get(a, {}).get("print") is False
+            for tid, ids, days, part, wish in some:
                 if tid not in still:
                     continue
                 photos = [known[a] for a in ids if a in known]
+                went = about(pipe, photos, labels)
                 into = album(photos)
-                top = prints(photos, into)
-                cur.executemany("UPDATE almanac.trip_asset SET chosen=%s, value=%s, why=%s WHERE trip_id=%s AND asset_id=%s", [
-                    ("print" if p.id in top else "album" if p.id in into else None, p.value,
+                top = prints(photos, into, days, led(photos, went))
+                most, blind = wish or size(days, part), [a for a in ids if a not in known]  # what nobody can judge fills up what is left
+                now = short(photos, into, [*top, *(a for a in ids if a in key)], most)
+                fill = set(segment.even(blind, max(0, most - len(now))))
+                cur.executemany("UPDATE almanac.trip_asset SET short=%s WHERE trip_id=%s AND asset_id=%s", [(a in fill, tid, UUID(a)) for a in blind])
+                near = nearly(photos, into, top)
+                cur.executemany("UPDATE almanac.trip_asset SET chosen=%s, short=%s, value=%s, facts=%s, why=%s WHERE trip_id=%s AND asset_id=%s", [
+                    ("print" if p.id in top else "album" if p.id in into else None, p.id in now, p.value, Jsonb(shown(p, p.id in near)),
                      [*([f"print:{top[p.id]}"] if p.id in top else []), *([f"album:{into[p.id]}"] if p.id in into else []), *p.why], tid, UUID(p.id)) for p in photos])
+                # It is shown by what it is remembered for, then by some of the rest.
+                front = sorted((a for a in top if a not in copies), key=lambda a: (-known[a].weight, -telling(known[a])))
+                rest = [a for a in ids if a in now and a not in top and a not in copies]
+                if front:
+                    cur.execute("UPDATE almanac.trip SET cover=%s::uuid[] WHERE id=%s", ([*front, *segment.even(rest, max(0, COVER - len(front)))][:COVER], tid))
                 n += len(into)
     return n

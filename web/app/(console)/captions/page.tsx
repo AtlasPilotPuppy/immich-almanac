@@ -12,13 +12,14 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Chip, Intro, Loading, Nothing, Photo, Pick, Suggest } from "@/components/bits";
 import { Warn } from "@/components/run";
+import { SortBy } from "@/components/sort";
 import { tell, useApi, useHome } from "@/lib/api";
 import { count, usd } from "@/lib/format";
 import { useTrips } from "@/lib/site";
 import { cn } from "@/lib/utils";
 
 type Text = { voice: string; title: string; text: string; flags: string[]; verdict: "right" | "wrong" | "dull" | null; better: boolean | null };
-type Caption = { mine: boolean; id: string; trip: string; part: string; kind: "album" | "photo" | "occasion"; picture: boolean; texts: Text[] };
+type Caption = { mine: boolean; id: string; trip: string; part: string; kind: "album" | "photo" | "occasion"; at: string | null; weight: number; picture: boolean; texts: Text[] };
 type Captions = { captions: Caption[]; aside: number; stopped: Record<string, number>; voice: string; picked: Record<string, number>; voices: Record<string, { name: string; about: string; prompt: string; own: boolean }>; trips: { id: string; missing: number; usd: number }[] };
 const STOPS: Record<string, [string, string, string]> = {
   withdrawn: ["A yes was taken back, or the contact sheet is a new one.", "/look", "Quick look"], "held back": ["A picture in it is held back now.", "/held", "Held back"], settings: ["Your settings tell the writers less than when these were laid out.", "/you", "About you"],
@@ -49,10 +50,14 @@ function Writers({ c, put }: { c: Captions; put: (c: Captions | null) => void })
   );
 }
 
+const SORTS = { new: "Newest first", old: "Oldest first", moment: "Big moments first", check: "To check first" };
+const flags = (c: Caption) => Math.max(0, ...c.texts.map((t) => (t.verdict ? 0 : t.flags.length))), at = (c: Caption) => c.at ?? "";
+const ORDER: Record<string, (a: Caption, b: Caption) => number> = { new: (a, b) => at(b).localeCompare(at(a)), old: (a, b) => at(a).localeCompare(at(b)), moment: (a, b) => b.weight - a.weight, check: (a, b) => flags(b) - flags(a) || at(b).localeCompare(at(a)) };
+
 export default function Page() {
-  const { data: c, mutate } = useApi<Captions>("captions"), { data: all } = useTrips(), { data: home } = useHome(), [busy, setBusy] = useState("");
+  const { data: c, mutate } = useApi<Captions>("captions"), { data: all } = useTrips(), { data: home } = useHome(), [busy, setBusy] = useState(""), [by, setBy] = useState("new");
   if (!c || !all) return <Loading tall />;
-  const put = (n: Captions | null) => { if (n) void mutate(n, false); }, of = (id: string) => all.find((t) => t.id === id), L = c.captions, single = (k: Caption["kind"]) => L.filter((x) => x.kind === k && x.texts.length === 1);
+  const put = (n: Captions | null) => { if (n) void mutate(n, false); }, of = (id: string) => all.find((t) => t.id === id), L = [...c.captions].sort(ORDER[by]), single = (k: Caption["kind"]) => L.filter((x) => x.kind === k && x.texts.length === 1);
   const views = [["several", "Compare writers", L.filter((x) => x.texts.length > 1), "The same occasion by different writers. Pick the one you like best for each."], ["album", "Albums", single("album"), "These are filled in under Trips already, where you can change them. Marked wrong, they are not used."], ["photo", "Key pictures", single("photo"), ""], ["occasion", "Occasions", single("occasion"), "The album texts are made from these."]] as const, with_ = views.filter(([, , l]) => l.length);
   const picked = Object.entries(c.picked).filter(([, n]) => n);
   return (
@@ -62,7 +67,7 @@ export default function Page() {
       {Object.entries(c.stopped).map(([k, n]) => { const [why, to, name] = STOPS[k] ?? [k, "/look", "Quick look"]; return <div key={k} className="flex flex-wrap items-center gap-3 rounded-lg border p-3"><Warn>{count(n, "caption")} not written. {why}</Warn><Button asChild size="sm" variant="outline" className="ml-auto"><Link href={to}>{name}<ArrowRight /></Link></Button></div>; })}
       {c.trips.filter((t) => t.missing).map((t) => <div key={t.id} className="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm"><p className="min-w-52 flex-1"><b className="font-medium">{of(t.id)?.title ?? "A trip"}</b> <span className="text-muted-foreground">{count(t.missing, "text")} to write, about {usd(t.usd)}.{home && ` ${usd(Math.max(0, home.budget - home.spent))} is left in the budget.`}</span></p><Button size="sm" disabled={!!busy} onClick={async () => { setBusy(t.id); put(await tell<Captions>("write", { trip: t.id, voice: c.voice })); setBusy(""); }}>{busy === t.id ? <Loader2 className="animate-spin" /> : <PenLine />}Write them as {c.voices[c.voice]?.name}</Button></div>)}
       <Writers key={c.voice} c={c} put={put} />
-      {!with_.length ? <Nothing>{c.aside ? "There is no text to show until they are written again." : "Nothing has been written yet."}</Nothing> : <Tabs defaultValue={with_[0][0]}><TabsList className="h-auto flex-wrap">{with_.map(([k, name, l]) => <TabsTrigger key={k} value={k}>{name} <span className="text-muted-foreground tabular-nums">{l.length}</span></TabsTrigger>)}</TabsList>
+      {!with_.length ? <Nothing>{c.aside ? "There is no text to show until they are written again." : "Nothing has been written yet."}</Nothing> : <Tabs defaultValue={with_[0][0]}><div className="flex flex-wrap items-center justify-between gap-3"><TabsList className="h-auto flex-wrap">{with_.map(([k, name, l]) => <TabsTrigger key={k} value={k}>{name} <span className="text-muted-foreground tabular-nums">{l.length}</span></TabsTrigger>)}</TabsList><SortBy value={by} all={SORTS} set={setBy} /></div>
         {with_.map(([k, , l, note]) => <TabsContent key={k} value={k} className="grid gap-4 pt-3"><div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">{note}{k === "several" && picked.map(([v, n]) => <Badge key={v} variant="outline">{v}: {n}</Badge>)}</div>{l.map((x) => <One key={x.id} c={x} dates={of(x.part)?.dates} put={put} />)}</TabsContent>)}</Tabs>}
     </div>
   );

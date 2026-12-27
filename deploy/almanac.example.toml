@@ -1,6 +1,10 @@
 consent_mode = "opt_in"      # or "opt_out"
 # date_floor = 2020-01-01  # start with photos from this day on; without it, all. The Settings page can change it at any time
 budget_usd = 50.0            # for all model calls together, ever
+# send_shared = true         # photos others put into a shared album of a trip go to the models too, unless that person said no; also on the Settings page
+# admins_lend = true         # an admin may say yes for somebody who was on a trip and did not share their photos of it; also on the Settings page
+# open_words = true          # whoever sees a trip also reads what the models and the others said about its photos; also on the Settings page
+# write_back = true          # scores of album photos go into Immich as tags and stars; also on the Settings page
 immich_url = "http://immich-server:2283"
 ml_url = "http://immich-machine-learning:3003"  # local; needed to look for private photos
 data_dir = "data"            # contact sheets; relative to this file
@@ -124,8 +128,10 @@ models = ["hy4-flash"]
 how = "first"
 about = "One small model."
 
-# Whose Immich API key makes the albums. Best: one key for each person, together in the environment variable IMMICH_API_KEYS as
-# {"user id": "key"}. Or name a variable for each here: user id = environment variable. Permissions:
-# user.read, album.create, album.read, album.delete, albumAsset.create, albumUser.create, asset.read, asset.share, activity.statistics
+# Whose Immich API key makes the albums. Simplest: each person adds theirs on the page, under "You"; it is kept encrypted in Almanac's database.
+# With a secrets manager: all together in the environment variable IMMICH_API_KEYS as {"user id": "key"}, which comes first. Or name a
+# variable for each here: user id = environment variable. Permissions:
+# user.read, album.create, album.read, album.update, album.delete, albumAsset.create, albumAsset.delete, albumUser.create, asset.read, asset.share, activity.statistics
 # To stack RAW and JPEG for somebody who asked for it, their key also needs: stack.create, stack.read, stack.delete, asset.update
+# To have scores written on their photos (write_back): tag.create, tag.read, tag.asset, asset.update
 [immich_keys]

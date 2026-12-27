@@ -28,6 +28,9 @@ IN_ALL = 30                       # key pictures of a whole trip, unless a perso
 FEWEST, MOST, PER_DAY = 3, 6, 3   # key pictures of a chapter or trip, and of a big day
 TOWN_KM = 5   # further from its centre than this, a spot goes by the name of its village
 FACETS = ("scene", "subject", "light")
+FEAST = ("celebration/", "holiday/")   # activities that make an occasion one worth the day
+ONE_FEAST = timedelta(hours=3)         # celebrations no further apart than this, near each other, are parts of one
+FEW, MOSTLY, SPAN = 5, 0.6, 3          # an album of theirs names an event: at least so many photos, so much of it from this trip, within so many days
 
 
 def occasions(sets: list[dict]) -> list[list[dict]]:
@@ -48,6 +51,32 @@ def occasions(sets: list[dict]) -> list[list[dict]]:
         else:
             out.append([s])
     return out
+
+
+def events(groups: list[list[dict]], albums: list[tuple[str, set, list[dict]]]) -> list[dict]:
+    """Which occasions belong together, and what the family calls them: [{names, parts: [numbers of the occasions]}].
+    albums: (name, its photos, when and where they were taken: {start, end, spot}) of their own albums from these days. An occasion belongs to an album when a photo of it is in there, or when
+    it was going on at the same time and place as one that is. Celebrations of one day are parts of one when
+    they are close in time and place, or in the same album."""
+    near = lambda a, b: any(x["spot"] is None or y["spot"] is None or float(km(np.array(x["spot"]), np.array([y["spot"]]))[0]) <= SAME_KM for x in a for y in b)
+    start, end = [min(s["start"] for s in g) for g in groups], [max(s["end"] for s in g) for g in groups]
+    fest = [any(k.startswith(FEAST) for s in g for k in s["labels"].get("activity", {}).get("yes", [])) for g in groups]
+    inside = [{name for name, ids, taken in albums if any(a in ids for s in g for a in s["photos"])
+               or any(start[i] <= t["end"] + SAME_TIME and t["start"] <= end[i] + SAME_TIME and near(g, [t]) for t in taken)} for i, g in enumerate(groups)]
+    out, home = [], {}
+    for i, g in enumerate(groups):
+        if not fest[i]:
+            continue
+        j = next((j for j in reversed(range(i)) if fest[j] and (start[i] - end[j] <= ONE_FEAST and near(g, groups[j]) or inside[i] & inside[j] and start[i] - end[j] < timedelta(hours=8))), None)
+        if j is None:
+            home[i] = len(out)
+            out.append({"names": set(), "parts": []})
+        else:
+            home[i] = home[j]
+        out[home[i]]["parts"].append(i)
+        out[home[i]]["names"] |= inside[i]
+    # What is no celebration keeps the album's name, but is no part of the feast: the drive there, a walk the next morning.
+    return out + [{"names": inside[i], "parts": [i]} for i in range(len(groups)) if not fest[i] and inside[i]]
 
 
 def special(conn, trip: str) -> dict:
@@ -103,7 +132,7 @@ def _part_of_day(h: int) -> str:
 
 def _facts(card: dict) -> dict:
     """A card without the order of its labels: the same ones in another order are no new facts, and no reason to write again."""
-    return {k: sorted(sorted(re.split(r", |: ", x)) for x in v) if k in ("matched", "hints") else v for k, v in json.loads(json.dumps(card)).items()}
+    return {k: sorted(sorted(re.split(r", |: ", x)) for x in v) if k in ("matched", "hints") else v for k, v in json.loads(json.dumps(card)).items() if k != "true"}
 
 
 class Composer:
@@ -126,7 +155,7 @@ class Composer:
         in_part = defaultdict(set)
         for tid, m in c.execute("SELECT trip_id, moment_id FROM almanac.trip_moment WHERE trip_id = ANY(%s)", ([p[0] for p in parts],)):
             in_part[tid].add(m)
-        kept = {r[0] for r in c.execute("SELECT asset_id FROM almanac.trip_asset WHERE trip_id=%s", (root,))}
+        kept = self.kept = {r[0] for r in c.execute("SELECT asset_id FROM almanac.trip_asset WHERE trip_id=%s", (root,))}
         _, hobbies, people = pipe.own(members)
         agreed = [m for m in members if pipe.cloud_allowed(m)]
         own = pipe.own(agreed)[0]  # what somebody typed is sent only with their yes
@@ -160,6 +189,8 @@ class Composer:
         words = {w.casefold() for p in parts for t in p[4].get("titled", []) for w in re.findall(r"[^\W\d_]{3,}", places.spelled(t))} - self.known - set(who)
         self._measure(sets, shots, level, words)
         groups = occasions(sets)
+        albums, givers = self._albums(root, who)
+        feasts = events(groups, albums)
         chapters = [p for p in parts if p[1] == "chapter"] or [p for p in parts if p[0] == root]
         chapter_of = lambda ms: next((p for p in chapters if in_part[p[0]] & ms), next(p for p in parts if p[0] == root))
         rows, cards, choices = [], {}, []
@@ -175,13 +206,19 @@ class Composer:
             again = {t: v for t, v in back.items() if level in ("name", "coordinates") and any(t in s["context"].get("towns", []) for s in o)}
             card["matched"] += [f"{t.split(', ')[0]}: photos show {n} earlier visit{'s' if n > 1 else ''}, the last in {last}" for t, (n, last, *_) in again.items()]
             card["hints"] += [f"the occasion {label} this one: {g[0]['day']}, {self._gist(g, own)}" for label, g in near]
+            mine = next((e for e in feasts if n in e["parts"]), {"names": (), "parts": []})
+            card["confirmed"] += [self._called(x) for x in sorted(mine["names"])]
+            rest = [groups[k] for k in mine["parts"] if k != n]
+            if rest:
+                card["matched"].append("one celebration with: " + "; ".join(f"{_clock(min(s['start'] for s in g), max(s['end'] for s in g))}, {self._gist(g, own, bool(mine['names']))}" for g in rest))
             told = self._nearest_place(o, groups) if not any(s["towns"] for g in (o, *(g for _, g in near)) for s in g) else []
             card["hints"] += [f"where this was is not known; the nearest place that is, {g[0]['day']}: {next(t for s in g for t in s['towns'])}" for g in told]
+            card["true"] = sorted({s["state"] for g in (o, *(g for _, g in near), *told) for s in g if s["state"] and s["towns"]})  # not told, so not sent
             cid = self._id(root, "occasion", sorted(ms))
             sha = o[0]["sha"] if len(o) == 1 else self._draw(cid, tiles)
-            basis = ms | {s["id"] for g in [*(g for _, g in near), *told] for s in g} | {m for _, _, old, _ in again.values() for m in old}
+            basis = ms | {s["id"] for g in [*(g for _, g in near), *told, *rest] for s in g} | {m for _, _, old, _ in again.values() for m in old}
             rows.append({"basis": basis, "id": cid, "part": part[0], "kind": "occasion", "position": n, "moments": sorted(ms), "photos": tiles,
-                         "owners": sorted({s["owner"] for s in sets if s["id"] in basis}.union(*(whose for *_, whose in again.values()), *(s["givers"] for s in sets if s["id"] in basis))), "on": [], "card": card, "sha": sha, "names": names})
+                         "owners": sorted({s["owner"] for s in sets if s["id"] in basis}.union(*(whose for *_, whose in again.values()), *(s["givers"] for s in sets if s["id"] in basis), givers if mine["names"] else ())), "on": [], "card": card, "sha": sha, "names": names})
             cards[cid] = card
             day = o[0]["start"].date()
             for s in o:
@@ -234,10 +271,45 @@ class Composer:
             # only knows who saved it last. So it is sent with everybody's yes.
             tell = typed and not private and set(members) <= set(agreed)
             card = self._album_card(kind, first, last, saved, inside, who, title if tell else None, sets, in_part[tid], own, tid == root and len(parts) > 1)
+            here = [(e, [groups[k] for k in e["parts"] if {s["id"] for s in groups[k]} & in_part[tid]]) for e in feasts]
+            called = sorted({x for e, g in here if g for x in e["names"]})
+            card["confirmed"] += [f"the family's own albums from these days are called: {'; '.join(called)}. Where such a name says what it was about, that is the heart of it"] if called else []
+            if kind == "day" and (heart := self._heart(here, own)):
+                card["matched"].append(heart)
             rows.append({"basis": {m for r in inside for m in r["basis"]}, "id": self._id(root, "album", [tid]), "part": tid, "kind": "album", "position": k, "photos": [], "card": card, "sha": None, "names": names,
-                         "moments": sorted({m for r in inside for m in r["moments"]}), "owners": sorted({o for r in inside for o in r["owners"]} | (set(members) if tell else set())), "on": [r["id"] for r in inside]})
+                         "moments": sorted({m for r in inside for m in r["moments"]}), "owners": sorted({o for r in inside for o in r["owners"]} | (set(members) if tell else set()) | (givers if called else set())), "on": [r["id"] for r in inside]})
         self._save(root, rows, {m: sha for _, _, old, _ in back.values() for m, sha in old.items()} | {s["id"]: s["sha"] for s in sets}, level)
         return dict(Counter(r["kind"] for r in rows))
+
+    def _albums(self, root, who) -> tuple[list[tuple[str, set, list]], set]:
+        """([(name, photos, when and where)], who made them) of the albums all of them can see that name something of this trip. The best source there is for
+        what an occasion was: somebody who was there wrote it. Only from people who agreed, and never one that Almanac made."""
+        # Counted over everything of this trip, also what no model has looked at yet.
+        day = dict(self.conn.execute("SELECT a.asset_id, m.starts_at::date FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id JOIN almanac.trip_moment x ON x.moment_id = m.id WHERE x.trip_id=%s", (root,)))
+        out, givers = [], set()
+        for album, name, ids in self.pipe.named_albums(self.members):
+            days = Counter(day[a] for a in ids if a in day)
+            # The few days most of it is from. A stray photo of another day neither spoils the name nor carries it there.
+            core = max(({d for d in days if 0 <= (d - first).days < SPAN} for first in days), key=lambda c: sum(days[d] for d in c), default=set())
+            by = self.db.album_owner(album)
+            if days.total() >= FEW and days.total() >= MOSTLY * len(ids) and sum(days[d] for d in core) >= 0.9 * days.total() and by and self.pipe.cloud_allowed(by) and name.strip():
+                mine = {a for a in ids if day.get(a) in core}
+                taken = [{"start": a.astimezone(timezone.utc), "end": b.astimezone(timezone.utc), "spot": spot and tuple(spot)} for a, b, spot in self.conn.execute(
+                    "SELECT m.starts_at, m.ends_at, m.context->'spot' FROM almanac.moment m WHERE EXISTS (SELECT 1 FROM almanac.moment_asset a WHERE a.moment_id = m.id AND a.asset_id = ANY(%s))", (list(mine),))]
+                out.append((self._said(" ".join(name.split())[:80], who), mine, taken))
+                givers.add(by)
+        return out, givers
+
+    @staticmethod
+    def _called(name: str) -> str:
+        return f'the family\'s own album with pictures of this is called "{name}". Where that says what the occasion was, it is right, whatever a small model called it'
+
+    def _heart(self, here, own) -> str | None:
+        """What a big day was about: the celebration, before anything else that also happened."""
+        named, feast = max(((bool(e["names"]), g) for e, g in here if g and any(k.startswith(FEAST) for s in g[0] for k in s["labels"].get("activity", {}).get("yes", []))), key=lambda x: sum(len(s["photos"]) for o in x[1] for s in o), default=(False, None))
+        if not feast:
+            return None
+        return "the heart of this day: " + "; ".join(f"{_clock(min(s['start'] for s in o), max(s['end'] for s in o))}, {self._gist(o, own, named)}" for o in feast) + ". The very first sentence is about it, and so is most of the text. What came before it that day is left out, or gets half a sentence near the end; here that goes above the order of time"
 
     def _told(self, sets, agreed) -> None:
         """Keep only the tags that may go on each set and be sent, and note who added them: a text with their word needs their yes too."""
@@ -267,6 +339,10 @@ class Composer:
             if mid in untold:
                 continue
             answers = detect.current(self.conn, mid)
+            if owner not in self.members:  # from a shared album: only what was shared, and only if nothing else is on the sheet
+                photos = [a for a in photos if a in self.kept]
+                if not photos or not set(tiles or photos) <= self.kept:
+                    continue
             tiles = tiles or _even(photos)  # as on the sheet that was looked at
             saw = dict(self.conn.execute("SELECT source, tiles FROM almanac.answer WHERE moment_id=%s", (mid,)).fetchall())
             best = Counter()
@@ -347,8 +423,8 @@ class Composer:
         measured.append(f"{len(photos)} photos" + (f", taken by {' and '.join(by)}" if by else ""))
         if old := sum(a in self.prints for a in photos):
             measured.append(f"{old} of them are photos of old printed photographs, copied that day: what is on the prints happened long before, somewhere else")
-        if owners:
-            measured.append("the album belongs to " + " and ".join(who[context.first(n)] for n in owners.values()))
+        if whose := [n for u, n in owners.items() if u in self.members]:
+            measured.append("the album belongs to " + " and ".join(who[context.first(n)] for n in whose))
         towns = list(dict.fromkeys(t for x in o for t in x["towns"]))
         near = placed["near"] if placed else []
         if placed and placed["village"]:
@@ -409,10 +485,11 @@ class Composer:
         known = [g for g in groups if any(s["towns"] for s in g) and away(g) <= timedelta(days=2)]
         return [min(known, key=away)] if known else []
 
-    def _gist(self, o, own) -> str:
+    def _gist(self, o, own, named=False) -> str:
+        """named: their own album says what was celebrated, so what a small model took it for is not repeated."""
         towns = [t.split(",")[0] for s in o for t in s["towns"]][:1]
         told = taxonomy.names(own)
-        acts = [describe.short(k, own) for s in o for k in s["labels"].get("activity", {}).get("yes", []) if k != "other/other" and k in told][:2]
+        acts = [describe.short(k, own) for s in o for k in s["labels"].get("activity", {}).get("yes", []) if k != "other/other" and k in told and not (named and k.startswith("celebration/"))][:2]
         return ", ".join(dict.fromkeys(acts + towns)) or "nothing known"
 
     def _where_in(self, parts, part, root, o, groups, facts) -> str:
@@ -465,7 +542,7 @@ class Composer:
         if title:  # names in it stay here, like all others
             title = self._said(title, who)
         confirmed = [f"they call it: {title}"] if title else []
-        return {"measured": measured, "confirmed": confirmed, "matched": matched, "hints": [], "whole": whole, "plain": ""}
+        return {"measured": measured, "confirmed": confirmed, "matched": matched, "hints": [], "true": sorted({s["state"] for s in mine if s["state"] and s["towns"]}), "whole": whole, "plain": ""}
 
     # --- pictures and storage -----------------------------------------------------------------------------------
 

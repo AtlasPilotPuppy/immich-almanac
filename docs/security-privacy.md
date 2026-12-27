@@ -27,6 +27,21 @@ even under zero data retention.
 Adding one user's photos to an album another can see discloses them. A pool therefore holds only photos every
 member already sees in Immich ([decision 0005](decisions/0005-shared-pools.md)), checked again at approval.
 
+Photos that somebody else put into a shared album of a trip stay on the server, unless it is told otherwise (`send_shared`, off by default). Then they are sent like
+those of the people on the trip, with three limits: only photos that are in the shared album, no contact sheet with anything else of that person on it, and
+never against that person's own no to the cloud. Tell the people on the server before switching it on.
+
+**Photos somebody did not share.** A trip's page says how many photos somebody else took while with the people on it: from occasions where one of them was
+recognised, or close in time and place (closer in a large city). The usual way is to ask that person. With `admins_lend` (off by default) an admin of Immich (not just anybody with access to the page) can say yes for
+them: Almanac makes a shared album with these photos in that person's Immich, with their key, and records who said so (`almanac.lent`). From then on they count like
+any shared photos. Photos held back as private are never offered, and it can be taken back, which deletes the album unless somebody added to it.
+
+**Who reads what the models said.** Only the people on a trip, and about a guest's photo only the guest, unless `open_words` is on (off by default): then everybody who can see the trip.
+
+## What is written into Immich
+Albums and stacks a person asked for. With `write_back` (off by default) also tags under `Almanac/` and stars on photos of these albums, each with the photo owner's own
+key. Immich copies both into an XMP file beside the photo. Stars a person gave are never replaced, and switching it off takes all of it away again. The photo's own file is never changed.
+
 ## Sensitive events
 Births, accidents, illness, bereavement: stored as sensitive, shown only to the owner, never put
 in shared albums or titles automatically.
@@ -37,7 +52,9 @@ Keys come from the environment (a secrets manager), never from config files or t
 The SQL writer, when built, gets its own role limited to the columns it changes. An Immich API key needs only the
 permissions listed in `deploy/almanac.example.toml`; never `asset.delete`.
 
-**One Immich key for each person**, in `IMMICH_API_KEYS` as JSON `{user id: key}`. Keys are for making albums and nothing else: all reading goes
+**One Immich key for each person.** By default each person adds theirs on the page: Immich is asked whose it is and what it may do, a key that could do more
+than needed is refused, and it is stored encrypted in Almanac's own database (`almanac/vault.py`). The secret that opens it is `ALMANAC_SECRET`, or `vault.key` in the data folder (0600), and never in
+the database: back it up apart from it. With a secrets manager the worker can get `IMMICH_API_KEYS` instead, as JSON `{user id: key}`, which comes first. Keys are for making albums and nothing else: all reading goes
 through the read-only database role and the thumbnails. An album is made with the key of whoever said yes. A server admin can create the keys for
 people who agreed (with wider ones only for those who want stacks) by adding their hashes to Immich's `api_key` table, as Immich does itself; each person sees the key in their account and can
 delete it.

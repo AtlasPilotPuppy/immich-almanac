@@ -20,8 +20,31 @@ send = 5.0             # worth a paid look from this value on. On one trip, 1 in
 second = 0.6           # a second model is asked when the first puts a photo this near to the line of the album, or finds it nearly priceless
 occasion = 4.4         # the best photo of an occasion that would otherwise be missing, if it is worth this much
 occasion_photos = 4    # and the occasion has at least so many photos
-print_quality = 5.0    # the best place and the best moment of a trip deserve a print from this quality
-print_family = 4.0     # the best family picture from this one
+print_quality = 5.0    # the best view and the best moment of a trip deserve a print from this quality
+print_family = 4.0     # the best family picture, and the best of a big occasion, from this one
+big = [[2.5, 4], [1.8, 3], [1.3, 1]]  # an occasion that matters this much (0 to 3) gets up to so many prints
+big_more = 25          # and one more for each so many good photos of it, if it is one of the first two sorts
+print_small = [11, 8]  # cm that are enough for a picture of a big occasion: the only one there is may have come as a message
+standout = [7, 8]      # quality and feeling of a moment to remember: a print wherever it happened, one for each occasion
+near = 2               # of each big occasion so many more are shown as nearly a print, for a person to decide
+print_apart = 0.88     # of two prints of one occasion this alike, only the better one
+view_days = 5          # one view for a trip, and one more for each so many days
+views = 6              # but no more than this
+# What a trip was about: whole groups of contracts/taxonomy/activities.toml, or single activities. Photos that show it come before the views,
+# up to each_doing of one activity (as many as it had occasions, one more if one of them was big), and no more than doing[0] plus one for each doing[1] days.
+about = ["snow", "air", "mountain", "water", "trail/hiking", "trail/backpacking", "trail/trail_running", "wheels/mountain_biking", "wheels/bike_packing", "wheels/off_road", "sport/horse_riding"]
+not_about = ["air/small_plane", "air/airshow", "air/drones", "water/beach"]
+each_doing = 3
+doing = [3, 3]
+led = 0.25             # from this part of its occasions the trip was about that, and has half as many views
+other = ["people posing for a photo", "a portrait of a person", "people eating at a table", "food on a plate", "a car"]  # with scenic and plain: what a photo shows instead
+# How large an album is by itself: so many photos a day, for a whole trip and for a part of one or a big day, and never more than most.
+album_day = 8
+part_day = 20
+most = 100
+# A view for the wall, or a room and things that happen to have a window: told apart on this server, for prints only.
+scenic = ["a mountain landscape", "a wide scenic view of nature", "a lake or the sea", "a sunset sky", "a waterfall or a river", "a city skyline", "a beautiful building or monument", "a temple or a church", "a charming street in an old town", "a garden or a forest"]
+plain = ["the inside of a room", "laundry hanging to dry", "a messy room with clothes and bags", "a bed or a sofa", "a kitchen or a table with things on it", "a parking lot with cars", "a corridor, an elevator or a bathroom", "a construction site", "a shop shelf"]
 print_cm = [18, 13]    # and enough pixels for this size
 
 [reasons]
@@ -33,4 +56,5 @@ birthday = { points = 2, says = "Somebody in it had their birthday" }
 day = { points = 2, says = "A special day, and it looks like it" }
 celebration = { points = 2, says = "A celebration or ceremony" }
 highlight = { points = 2, says = "One of the big occasions of its trip" }
+doing = { points = 1, says = "Shows what the trip was about" }
 trip = { points = 1, says = "On a trip" }

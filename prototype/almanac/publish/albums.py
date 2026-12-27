@@ -45,12 +45,91 @@ def _half_made(conn, api, trip, ids):
     for a in [target["album_id"]] if "album_id" in target else [a["id"] for a in api.my_albums() if a["albumName"] == after["title"]]:
         now = _look(api, a) if a not in known else None
         if now and now["title"] == after["title"] and now["description"] == (after["description"] or "") and not now["link"] \
-                and {u for u, role in now["users"]} == set(after["members"]) and api.album_assets(a) <= set(target["asset_ids"]) | set(ids):
+                and {u for u, role in now["users"]} >= set(after["members"]) and api.album_assets(a) <= set(target["asset_ids"]) | set(ids):
             return change, a
     return change, None
 
 
-def make(conn: psycopg.Connection, api: ImmichAPI, trip: str) -> str | None:
+def wanted(conn, trip: str) -> tuple[str, str, list[str]]:
+    """(name, text, photos) of the album as a person has it on the page now."""
+    title, text = conn.execute("SELECT title, description FROM almanac.trip WHERE id=%s", (trip,)).fetchone()
+    # Immich has no albums within albums: the album of a part says which journey it belongs to.
+    whole = conn.execute("SELECT p.title FROM almanac.trip t JOIN almanac.trip p ON p.id = t.parent AND p.status IN ('approved','published') AND p.title IS NOT NULL WHERE t.id=%s", (trip,)).fetchone()
+    if whole:
+        text = f"{(text or '').strip()}\n\nPart of “{whole[0]}”.".strip()
+    return title, text or "", [str(a) for a, in conn.execute("SELECT asset_id FROM almanac.trip_asset WHERE trip_id=%s AND short AND (chosen IS NOT NULL OR value IS NULL) ORDER BY position", (trip,))]
+
+
+def _made(conn, trip: str):
+    """(change id, whose album, target, words) of the album that was made for a trip, if it still stands."""
+    return conn.execute("SELECT id, owner_id, target, after FROM almanac.change WHERE op='create_album' AND status='applied' AND target->>'trip'=%s ORDER BY id DESC LIMIT 1", (trip,)).fetchone()
+
+
+def behind(conn, trip: str) -> bool:
+    """Whether the album in Immich differs from what a person has chosen here since."""
+    row = _made(conn, trip)
+    if not row:
+        return False
+    title, text, ids = wanted(conn, trip)
+    return (title, text) != (row[3]["title"], row[3]["description"] or "") or set(ids) != set(row[2].get("wanted", row[2]["asset_ids"]))
+
+
+def _guests(conn, api, trip: str, album: str, missing: dict[str, str], guest) -> dict[str, str]:
+    """Immich lets nobody add photos of a third person, though they were shared. So their owner is asked into the album, and adds them with
+    their own key. guest: somebody's API by their id, or None. Returns what is still missing."""
+    whose: dict[str, list[str]] = {}
+    for a, o in conn.execute("SELECT DISTINCT asset_id::text, facts->>'owner' FROM almanac.trip_asset WHERE trip_id=%s AND asset_id = ANY(%s::uuid[]) AND facts->>'owner' IS NOT NULL", (trip, list(missing))) if guest and missing else ():
+        whose.setdefault(o, []).append(a)
+    if not whose:
+        return missing
+    inside, left = {u["user"]["id"] for u in api.album(album)["albumUsers"]}, dict(missing)
+    for o, ids in whose.items():
+        if (theirs := guest(UUID(o))) is None:
+            continue
+        if o not in inside:
+            api.add_users(album, [o])
+        still = theirs.add_assets(album, ids)
+        left = {a: w for a, w in left.items() if a not in ids or a in still}
+    return left
+
+
+def update(conn: psycopg.Connection, api: ImmichAPI, trip: str, guest=None) -> bool:
+    """Bring an album that was made before to what was chosen here since. What people did in Immich stays: photos they added are not taken
+    out, photos they took out do not come back, and a name or text they changed is theirs. Cut off halfway, it can be run again."""
+    row = _made(conn, trip)
+    if not row:
+        return False
+    change, owner, target, words = row
+    if UUID(api.me()) != owner:
+        raise PermissionError("only the album's owner can change it")
+    album, (title, text, ids) = target["album_id"], wanted(conn, trip)
+    before = _look(api, album)
+    if before is None:
+        raise Changed("the album is no longer in Immich")
+    if not ids:
+        return False
+    there, half, made = api.album_assets(album), set(target.get("adding", [])), target["made"]
+    ours = (set(target["asset_ids"]) - set(target.get("not_added", []))) | half & there
+    add = [a for a in ids if a not in there and (a not in target["asset_ids"] or a in target.get("not_added", []))]
+    drop = sorted((ours & there) - set(ids))
+    say = {k: v for k, v, old in (("title", title, words["title"]), ("description", text, words["description"] or "")) if v != old and before[k] in (made[k], v)}
+    conn.execute("UPDATE almanac.change SET target=%s WHERE id=%s", (Jsonb({**target, "adding": sorted(half | set(add))}), change))
+    if say:
+        api.update_album(album, **say)
+    missing = _guests(conn, api, trip, album, api.add_assets(album, add), guest) if add else {}
+    if drop:
+        api.remove_assets(album, drop)
+    now = _look(api, album)
+    # What a person changed stays different from what we remember, so that taking the album back still stops at it.
+    made = {k: now[k] if before[k] == made.get(k) or k in say else made.get(k) for k in now}
+    kept = [a for a in {**dict.fromkeys(target["asset_ids"]), **dict.fromkeys(target.get("adding", [])), **dict.fromkeys(add)} if a not in drop and (a in ids or a in there)]
+    target = {k: v for k, v in target.items() if k != "adding"} | {"asset_ids": kept, "wanted": ids, "made": made,
+                                                                    "not_added": {**{a: w for a, w in dict(target.get("not_added") or {}).items() if a in kept and a not in add}, **missing}}
+    conn.execute("UPDATE almanac.change SET target=%s, after=%s WHERE id=%s", (Jsonb(target), Jsonb({**words, "title": title, "description": text}), change))
+    return True
+
+
+def make(conn: psycopg.Connection, api: ImmichAPI, trip: str, guest=None) -> str | None:
     """Create the album of an approved trip. Returns its id, or None if the trip is no longer approved.
 
     A trip cannot be reopened while its job runs (Pipeline.decide), so nothing changes underneath."""
@@ -66,8 +145,7 @@ def make(conn: psycopg.Connection, api: ImmichAPI, trip: str) -> str | None:
         raise PermissionError("this key is not of the person who asked for the album")
     if owner not in members:
         raise PermissionError("this key belongs to somebody who is not part of the trip")
-    ids = [str(r[0]) for r in conn.execute("SELECT asset_id FROM almanac.trip_asset WHERE trip_id=%s AND (chosen IS NOT NULL OR value IS NULL) "
-                                           "ORDER BY position", (trip,))]
+    title, text, ids = wanted(conn, trip)
     if not ids:
         return None
     after = {"title": title, "description": text, "members": sorted(map(str, members))}
@@ -87,7 +165,9 @@ def make(conn: psycopg.Connection, api: ImmichAPI, trip: str) -> str | None:
         album = api.create_album(title, text, [str(m) for m in members if m != owner])
     target["album_id"] = album
     conn.execute("UPDATE almanac.change SET target=%s WHERE id=%s", (Jsonb(target), change))
-    missing = api.add_assets(album, ids)
+    front = conn.execute("SELECT a::text FROM almanac.trip t, unnest(t.cover) WITH ORDINALITY c(a, n) WHERE t.id=%s AND a = ANY(%s::uuid[]) ORDER BY n LIMIT 1", (trip, ids)).fetchone()
+    missing = api.add_assets(album, [*front, *(a for a in ids if a not in front)] if front else ids)  # Immich shows an album by the first photo it is given
+    missing = _guests(conn, api, trip, album, missing, guest)
     with conn.transaction():
         ledger.applied(change, {**target, "not_added": missing, "made": _look(api, album)})
         conn.execute("UPDATE almanac.trip SET status='published', updated_at=now() WHERE id=%s", (trip,))

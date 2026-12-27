@@ -91,6 +91,11 @@ class Settings:
     # The next ones are defaults for everybody, which an admin sets on the page: see almanac.instance.
     every_hours: float = 12            # between two looks for changes in Immich
     everybody: bool = False            # work on every library, not only of those who have been through the setup page
+    album_owner: str = "most"          # whose albums of several people are: "most" photos in it, whoever "asked", or a user id
+    send_shared: bool = False          # photos others added to a shared album of a trip go to the models too, as far as their owner allows the cloud
+    admins_lend: bool = False          # an admin may say yes for somebody who was on a trip and did not share their photos of it
+    open_words: bool = False           # whoever sees a trip also reads what the models and the others said about its photos
+    write_back: bool = False           # scores of album photos go into Immich as tags and stars
     least: int | None = None           # new photos of all people together that a run by itself needs; None: worked out from the prices
     longest: int = 14                  # days after which fewer are sent too
     auto: dict | None = None           # {"usd" a month, "to" providers, "unseen" sheets may go, "since"}: new photos are worked on without asking. None: only runs started on the page cost money

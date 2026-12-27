@@ -1,5 +1,7 @@
 """The stages against a real (schema-only) Immich database, with synthetic people and pictures."""
 import json
+from uuid import uuid4
+from collections import Counter
 import uuid
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -10,7 +12,7 @@ import pytest
 from PIL import Image
 from psycopg.types.json import Jsonb
 
-from almanac import places, profile, worker
+from almanac import choose, places, profile, work as runs, worker
 from almanac.config import ModelSpec, ProviderSpec, Route, Settings
 from almanac.jobs import Queue
 from almanac.models import Reply
@@ -196,6 +198,39 @@ def test_photos_in_a_shared_album_join_the_trip_only_when_everyone_is_in_the_alb
     assert guest in in_trip()
 
 
+def test_what_a_guest_shared_is_worked_on_only_where_the_server_says_so_and_never_the_rest(world):
+    from dataclasses import replace
+    from almanac.quality import score
+    guest = world.stranger
+    photos = [world.photo(guest, 31, FAR, "Faraway", "Beyond", minutes=90 + 3 * n) for n in range(6)]
+    given, own = photos[:5], photos[5]
+    album = uuid.uuid4()
+    world.conn.execute('INSERT INTO public.album (id, "albumName", description) VALUES (%s,\'Friends\',\'\')', (album,))
+    for p in given:
+        world.conn.execute('INSERT INTO public.album_asset ("albumId","assetId") VALUES (%s,%s)', (album, p))
+    for u, role in ((guest, "owner"), (world.a, "editor"), (world.b, "editor")):
+        world.conn.execute('INSERT INTO public.album_user ("albumId","userId",role) VALUES (%s,%s,%s)', (album, u, role))
+    world.consent(world.a)
+    world.consent(guest)
+    pipe, group = world.pipe, world.group()
+    pipe.build_moments(guest)
+    pipe.build(group, 0)
+    theirs = lambda: [r[0] for r in world.conn.execute("SELECT DISTINCT m.id FROM almanac.moment m JOIN almanac.trip_moment x ON x.moment_id = m.id JOIN almanac.trip t ON t.id = x.trip_id WHERE m.owner_id=%s AND t.members=%s", (guest, list(group.members)))]
+    trips = [t for t, in world.conn.execute("SELECT id FROM almanac.trip WHERE members=%s AND parent IS NULL AND source <> 'album'", (list(group.members),))]
+    sent = lambda: {a for a, o in score.waiting(pipe, world.a, trips) if o == guest}
+    assert not theirs() and not sent()
+    pipe.settings = replace(pipe.settings, send_shared=True)
+    pipe.build_trips(group)
+    ids = theirs()
+    assert ids and sent() and sent() <= set(given)
+    pipe.prepare(ids)
+    tiles = {a for t, in world.conn.execute("SELECT tiles FROM almanac.moment WHERE id = ANY(%s)", (ids,)) for a in t}
+    assert tiles and tiles <= set(given) and own not in tiles, "what they did not share is on no sheet"
+    assert pipe.viewable(world.a, ids) == set(ids)
+    world.conn.execute('DELETE FROM public.album_asset WHERE "assetId"=%s', (next(iter(tiles)),))
+    assert not pipe.viewable(world.a, ids), "taken out of the album again: nothing about it is shown"
+
+
 def test_kept_here_stays_so_when_an_earlier_photo_gives_the_moment_a_new_id(world, dsn):
     world.consent(world.a)
     pipe, group = world.pipe, world.group()
@@ -265,7 +300,7 @@ def test_an_album_waits_for_a_fresh_look_at_sharing(world, dsn, monkeypatch):
     pipe.build(group, 0)
     trip, = pipe.trips(group.members, "partners")
     made = []
-    monkeypatch.setattr(worker.albums, "make", lambda conn, api, tid: made.append(tid))
+    monkeypatch.setattr(worker.albums, "make", lambda conn, api, tid, guest=None: made.append(tid))
     monkeypatch.setenv("KEY", "k")
     settings = replace(world.settings, immich_url="http://immich.test", immich_keys={str(world.a): "KEY"})
 
@@ -284,6 +319,76 @@ def test_an_album_waits_for_a_fresh_look_at_sharing(world, dsn, monkeypatch):
     world.conn.execute('DELETE FROM public.partner WHERE "sharedById"=%s', (world.b,))
     pipe.recheck(world.a)
     assert world.conn.execute("SELECT status FROM almanac.trip").fetchone()[0] == "proposed"
+
+
+def test_an_album_can_be_changed_after_it_was_asked_for_and_after_it_was_made(world, dsn, monkeypatch):
+    pipe, group = world.pipe, world.group()
+    pipe.build(group, 0)
+    site = Site(pipe, world.a)
+    trip, = site.trips()
+    tid, act = trip["id"], lambda **more: site.post("trip", {"id": trip["id"], **more})["trip"]
+    act(action="approve", title="T", description="")
+    photo = world.conn.execute("SELECT asset_id FROM almanac.trip_asset WHERE trip_id=%s ORDER BY position LIMIT 1", (tid,)).fetchone()[0]
+    now = lambda: world.conn.execute("SELECT title, status, (SELECT chosen FROM almanac.trip_asset WHERE trip_id=t.id AND asset_id=%s) FROM almanac.trip t", (photo,)).fetchone()
+    choose.pick(pipe, world.a, world.a, photo, None)
+    assert act(action="save", title="Better", description="")["status"] == "approved" and now() == ("Better", "approved", None)
+    size = site.post("size", {"trip": tid, "n": 3})["trip"]
+    assert size["size"]["wish"] == 3 and size["chosen"] == min(3, size["size"]["good"]) and size["wait"] == ""
+    pipe.build(group, 0)
+    assert now() == ("Better", "approved", None)                             # an update of the library leaves it as it is
+    with pytest.raises(ValueError):
+        act(action="update", title="Better", description="")                 # there is nothing in Immich yet
+    ids = worker.albums.wanted(world.conn, tid)[2]
+    run = world.conn.execute("INSERT INTO almanac.run (id, stage, dry_run) VALUES (gen_random_uuid(),'albums',false) RETURNING id").fetchone()[0]
+    world.conn.execute("INSERT INTO almanac.change (run_id, owner_id, op, target, after, status) VALUES (%s,%s,'create_album',%s,%s,'applied')",
+                       (run, world.a, json.dumps({"trip": tid, "asset_ids": ids}), json.dumps({"title": "Better", "description": ""})))
+    world.conn.execute("UPDATE almanac.trip SET status='published'")
+    world.conn.execute("UPDATE almanac.job SET state='done'")
+    assert not site.trips()[0]["behind"]
+    choose.pick(pipe, world.a, world.a, photo, "album")
+    assert site.trips()[0]["behind"]
+    assert act(action="update", title="Best", description="")["wait"] == "" and now() == ("Best", "published", "album")
+    did = []
+    monkeypatch.setattr(worker.albums, "update", lambda conn, api, t, guest=None: did.append(t))
+    monkeypatch.setenv("KEY", "k")
+    queue = Queue(world.conn)
+    worker.handle(world.conn, replace(world.settings, immich_url="http://immich.test", immich_keys={str(world.a): "KEY"}), {}, queue, queue.claim("publish"))
+    assert did == [tid]
+
+
+def test_whose_an_album_is_follows_the_rule_and_everybody_on_the_trip_can_change_it(world):
+    pipe, group = world.pipe, world.group()
+    pipe.build(group, 0)
+    trip, = pipe.trips(group.members, "partners")
+    tid, n = trip["id"], Counter(pipe.db.owner_of([a for a, in world.conn.execute("SELECT asset_id FROM almanac.trip_asset WHERE short")]).values())
+    most, least = sorted(group.members, key=lambda m: (-n[m], m != world.b))
+    rule = lambda r: setattr(pipe, "settings", replace(pipe.settings, album_owner=r))
+    has = lambda *who: runs.alive(world.conn, "worker", {"albums": [str(x) for x in who]})
+    has(world.a, world.b)
+    assert pipe.album_owner(tid, group.members, least) == most
+    rule("asked")
+    assert pipe.album_owner(tid, group.members, least) == least
+    rule(str(least))
+    assert pipe.album_owner(tid, group.members, most) == least
+    has(most)
+    assert pipe.album_owner(tid, group.members, most) == most, "somebody without a key cannot have an album made"
+    has(world.a, world.b)
+    stranger = uuid4()
+    assert pipe.album_owner(tid, group.members, stranger) == stranger
+    pipe.decide(tid, group.members, "approve", "T", "", by=most)
+    assert world.conn.execute("SELECT approved_by, asked_by FROM almanac.trip").fetchone() == (least, most) and pipe.trip(tid)["owner"] == str(least)
+    world.conn.execute("UPDATE almanac.trip SET status='published'"), world.conn.execute("UPDATE almanac.job SET state='done'")
+    run = world.conn.execute("INSERT INTO almanac.run (stage, dry_run) VALUES ('albums',false) RETURNING id").fetchone()[0]
+    world.conn.execute("INSERT INTO almanac.change (run_id, owner_id, op, target, after, status) VALUES (%s,%s,'create_album',%s,'{\"title\": \"T\", \"description\": \"\"}','applied')",
+                       (run, least, json.dumps({"trip": tid, "asset_ids": worker.albums.wanted(world.conn, tid)[2]})))
+    # A photo that comes later waits beside the album, and what is held back later leaves it.
+    gone = world.conn.execute("DELETE FROM almanac.trip_asset WHERE asset_id = (SELECT asset_id FROM almanac.trip_asset ORDER BY position LIMIT 1) RETURNING asset_id").fetchone()[0]
+    pipe.build(group, 0)
+    assert world.conn.execute("SELECT short, chosen FROM almanac.trip_asset WHERE asset_id=%s", (gone,)).fetchone() == (False, None)
+    assert next(x for x in choose.page(pipe, most, tid)["photos"] if x["id"] == str(gone))["chosen"] == "more"
+    choose.pick(pipe, most, pipe.db.owner_of([gone])[gone], gone, "album")
+    assert str(gone) in worker.albums.wanted(world.conn, tid)[2]
+    assert pipe.decide(tid, group.members, "update", "T", "", by=most), "not only its owner"
 
 
 def test_agreeing_again_sends_what_was_dropped(world, dsn):
@@ -399,11 +504,49 @@ def test_a_bad_key_is_never_repeated_in_an_error():
 
 
 def test_a_missing_file_does_not_spoil_a_sheet(tmp_path):
+    import io
+
     from almanac.sheets import sheet
     Image.new("RGB", (250, 250), "red").save(tmp_path / "a.jpg")
-    assert sheet([tmp_path / "gone.jpg", tmp_path / "a.jpg"], 4, 256)
+    made = Image.open(io.BytesIO(sheet([tmp_path / "gone.jpg", tmp_path / "a.jpg"], 4, 256)))
+    assert made.getpixel((128, 128)) == (0, 0, 0) and made.getpixel((384, 128))[0] > 200  # the second one is still the second one
     with pytest.raises(OSError):
         sheet([tmp_path / "gone.jpg"], 4, 256)
+
+
+def test_a_photo_of_which_the_file_is_gone_is_in_no_album_until_it_is_back(world):
+    c, pipe = world.conn, world.pipe
+    pipe.build(world.group(), 10)
+    trip = pipe.trips(world.group().members, "partners")[0]["id"]
+    c.execute("INSERT INTO almanac.caption (id, trip_id, part_id, kind, position, moments, photos, owners, builds_on, card, people, sheets) VALUES ('c', %s, %s, 'album', 0, '{}', '{}', '{}', '{}', '{}', '{}', '{}')", (trip, trip))
+    c.execute("INSERT INTO almanac.caption_text (caption_id, variant, answer) VALUES ('c', 'x', '{}')")
+    album = lambda: {a for a, in c.execute("SELECT asset_id FROM almanac.trip_asset WHERE trip_id=%s", (trip,))}  # it stays the same trip, although its first photo is gone
+    on_sheets = lambda: {a for t, in c.execute("SELECT tiles FROM almanac.moment WHERE tiles IS NOT NULL") for a in t}
+    before, two = album(), [a for a, in c.execute("SELECT asset_id FROM almanac.trip_asset WHERE trip_id=%s ORDER BY position LIMIT 2", (trip,))]
+    states = [pipe.db.state([world.a, world.b], pipe.settings.date_floor)]
+
+    def again():
+        states.append(pipe.db.state([world.a, world.b], pipe.settings.date_floor))
+        pipe._libraries.clear()
+        pipe.build(world.group(), 10)
+    c.execute("UPDATE public.asset_file SET path='/up/gone.jpg', \"updateId\"=immich_uuid_v7() WHERE type='preview' AND \"assetId\" = ANY(%s)", (two,))
+    again()
+    assert album() == before - set(two) and not on_sheets() & set(two)
+    assert {w for w, in c.execute("SELECT left_out FROM almanac.moment_asset WHERE asset_id = ANY(%s)", (two,))} == {"no file"}
+    c.execute("UPDATE public.asset_file SET path='/up/small.jpg', \"updateId\"=immich_uuid_v7() WHERE type='preview' AND \"assetId\" = ANY(%s)", (two,))
+    again()
+    assert c.execute("SELECT trip_id FROM almanac.caption_text JOIN almanac.caption ON id = caption_id").fetchall() == [(trip,)]
+    assert album() == before and len(set(states)) == 3  # and the runner sees by itself that something has changed
+
+
+def test_a_folder_that_is_not_there_takes_nothing_out(world):
+    world.pipe.build(world.group(), 10)
+    kept = world.conn.execute("SELECT count(*) FROM almanac.moment_asset WHERE left_out IS NULL").fetchone()
+    world.pipe._libraries.clear()
+    (world.folder / "small.jpg").rename(world.folder / "away.jpg")
+    with pytest.raises(OSError, match="folder"):
+        world.pipe.build(world.group(), 10)
+    assert world.conn.execute("SELECT count(*) FROM almanac.moment_asset WHERE left_out IS NULL").fetchone() == kept
 
 
 def test_a_photo_locked_in_immich_takes_its_set_out_of_reach(world, dsn):
@@ -622,12 +765,13 @@ def test_a_trip_belongs_to_who_was_on_it(world):
 
 def test_the_album_is_made_with_the_key_of_whoever_said_yes(world, monkeypatch):
     group = world.group()
+    world.pipe.settings = replace(world.pipe.settings, album_owner="asked")
     world.pipe.build(group, 0)
     trip, = world.pipe.trips(group.members, "partners")
     used = []
     monkeypatch.setattr(worker, "ImmichAPI", lambda url, key: key)
-    monkeypatch.setattr(worker.albums, "make", lambda conn, api, tid: used.append(api))
-    monkeypatch.setattr(worker.albums, "take_back", lambda conn, api, tid: used.append(api))
+    monkeypatch.setattr(worker.albums, "make", lambda conn, api, tid, guest=None: used.append(api))
+    monkeypatch.setattr(worker.albums, "take_back", lambda conn, api, tid, guest=None: used.append(api))
     monkeypatch.setenv("IMMICH_API_KEYS", json.dumps({str(world.a): "of-a", str(world.b): "of-b"}))
     for who, key in ((world.a, "of-a"), (world.b, "of-b")):
         world.pipe.decide(trip["id"], group.members, "approve", "T", "", by=who)
