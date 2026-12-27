@@ -121,6 +121,8 @@ Who somebody is counts only in a person's own photos and only for that person. A
 **What goes into an album** (`almanac.choose`, on every update): a person's own choice first; then photos from the album score above; of two views
 alike on one occasion only the better; and the best photo of an occasion of four or more that would otherwise be missing. Papers and records need
 the quality themselves. What stays out is listed on the Trips page and can be put back. Photos nobody could judge are in.
+**Why a photo stayed out** (`almanac.left`) is worked out when the page asks, not stored: left out by hand, below the line, a sign or paper, or a better one
+of the same view is in, and which one. Another photo can take its place. If that is a frame of the same shot, it stands for the shot from then on.
 
 Checked against about a hundred answers of one person: quality alone gives their choice in 89%, both together in 93%. The points for group pictures were
 set with these same answers, so new ones will agree a little less. Where nobody scored a photo the server guesses its quality from the craft

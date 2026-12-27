@@ -8,7 +8,7 @@ from uuid import UUID
 import numpy as np
 from psycopg.types.json import Jsonb
 
-from almanac import detect, quality, taxonomy
+from almanac import detect, quality, taxonomy, worth
 from almanac.context import seconds
 from almanac.quality import ask
 
@@ -54,14 +54,14 @@ def _still_shown(conn, moment: str) -> set[str]:
                                        (moment, moment))}
 
 
-def page(pipe, user: UUID, trip: str, skip: int = 0, unsure: bool = False, members=(), looks: bool = False, order: str = "time") -> dict:
+def page(pipe, user: UUID, trip: str, skip: int = 0, unsure: bool = False, members=(), looks: bool = False, order: str = "time", only: str | None = None) -> dict:
     """The occasions of a trip in time order (or order "new": the latest first, "moment": what mattered most first), as far as this person can open every photo in them. Whether they may see the trip is for
-    the caller to check. unsure: only those where the models did not agree on what was done. members: who was on
+    the caller to check. unsure: only those where the models did not agree on what was done. only: just this occasion. members: who was on
     it. looks: this person only looks, through an album or as a guest. Then, and on photos of somebody who is no member, they get no words
     that only others have: neither added tags nor the sentences of the models."""
     conn, open_ = pipe.conn, pipe.settings.open_words
     rows = conn.execute("SELECT m.id, m.owner_id, m.context, to_char(m.starts_at AT TIME ZONE 'UTC', 'FMDay, FMDD FMMonth, HH24:MI') FROM almanac.moment m JOIN almanac.trip_moment x ON x.moment_id = m.id "
-                        "WHERE x.trip_id=%s AND EXISTS (SELECT 1 FROM almanac.moment_asset a WHERE a.moment_id = m.id AND a.left_out IS NULL) ORDER BY m.starts_at, m.id", (trip,)).fetchall()
+                        "WHERE x.trip_id=%(t)s AND (%(only)s::text IS NULL OR m.id=%(only)s) AND EXISTS (SELECT 1 FROM almanac.moment_asset a WHERE a.moment_id = m.id AND a.left_out IS NULL) ORDER BY m.starts_at, m.id", {"t": trip, "only": only}).fetchall()
     can, said = pipe.viewable(user, [r[0] for r in rows]), {}
     rows = [r for r in rows if r[0] in can]
     theirs, may = {r[0]: open_ or r[1] in members and not looks for r in rows}, {}
@@ -138,7 +138,7 @@ def mark(pipe, user: UUID, owner: UUID, asset: UUID, said: dict | None) -> None:
     """A person's word on one photo; None takes it back. The next run chooses frames and albums by it."""
     conn = pipe.conn
     if said is not None:
-        fine = isinstance(said, dict) and all(k == "kind" and v in quality.KINDS or k == "top" and v is True or k == "print" and v is False or k in ("score", "feeling") and ask.points(v) or k in quality.QUESTIONS and v in quality.QUESTIONS[k]["options"] for k, v in said.items())
+        fine = isinstance(said, dict) and all(k == "kind" and v in quality.KINDS or k == "top" and v is True or k == "print" and v is False or k in ("score", "feeling") and ask.points(v) or k == "reasons" and isinstance(v, dict) and v and all(x in worth.RULES["reasons"] and type(y) is bool for x, y in v.items()) or k in quality.QUESTIONS and v in quality.QUESTIONS[k]["options"] for k, v in said.items())
         if not said or not fine:
             raise ValueError("unknown answer")
     with conn.transaction():

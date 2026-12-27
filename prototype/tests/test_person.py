@@ -112,6 +112,7 @@ def test_the_page_about_somebody_tells_what_one_can_open(trip):
     assert [(p["name"], p["photos"], p["trips"]) for p in got["people"]] == [("Leo Park", 2, 1)]
     t, = got["trips"]
     assert (t["id"], t["photos"], t["took"], t["people"]) == (w.trip, 6, False, [got["people"][0]["id"]]) and t["picture"]
+    assert t["with"] == {got["people"][0]["id"]: 2} and site.post("photos", {"faces": [str(mine), str(leo)], "trip": w.trip})["of"] == 2, "a dot tells as many photos as open"
     assert got["places"][0]["name"] == "Faraway" and got["first"] == got["last"]
     other = site.post("person", {"id": got["people"][0]["id"]})
     assert other["name"] == "Leo Park" and other["contacts"][0]["id"] == other["contact"] and other["count"] == 8 and len(other["also"]) == 2
@@ -130,3 +131,15 @@ def test_the_page_leads_to_immich_only_for_a_face_of_ones_own(trip):
     assert site.post("person", {"id": str(mine)})["immich"] == f"https://photos.example.org/people/{mine}"
     assert site.post("person", {"id": str(leo)})["immich"] is None
     assert guests.FEW == 2 and UUID(site.post("person", {"id": str(leo)})["person"]) == leo
+
+
+def test_an_address_is_kept_with_a_face_that_is_named_in_another_library_only(trip):
+    w, site, mine, leo = trip
+    keep = lambda: site.post("contact", {"name": "Leo Park", "email": "leo@example.org", "owner": str(w.b), "person": str(leo)})["contacts"]
+    w.conn.execute("DELETE FROM almanac.face_name WHERE person=%s", (leo,))
+    with pytest.raises(ValueError, match="no name yet"):
+        keep()
+    who = uuid4()
+    w.conn.execute("INSERT INTO almanac.face_name (owner_id, person, who, name) VALUES (%s,%s,%s,'Leo Park')", (w.b, leo, who))
+    assert keep()[0]["person"] == str(leo)
+    assert next(p for p in site.post("company", {"trip": w.trip})["people"] if p["person"] == str(leo))["contact"], "known on every trip from now on"

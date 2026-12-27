@@ -25,7 +25,7 @@ export type Health = {
   lives: Life[]; together: Record<string, { guess: string | null; shared: string }>;
 };
 export type Me = {
-  user: string; admin: boolean; adding: string[]; names: Record<string, string>; groups: { source: string; members: string[] }[]; profile: Profile; everyone: Everyone; alerts: string[];
+  user: string; ties: "rows" | "grid"; admin: boolean; adding: string[]; names: Record<string, string>; groups: { source: string; members: string[] }[]; profile: Profile; everyone: Everyone; alerts: string[];
   consent_default: "opt_in" | "opt_out";
   scoring: { to: string[]; what: string; usd: number; on: boolean; least: number }; graph: { on: boolean; occasions: number; changed: string | null; nodes: Record<string, number> };
   activities: Record<string, { name: string; activities: Record<string, string> }>; facets: Record<string, { name: string; ask: string; min: number; max?: number; options: Record<string, string> }>;

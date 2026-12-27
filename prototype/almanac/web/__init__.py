@@ -23,7 +23,7 @@ from uuid import UUID
 
 import psycopg
 
-from almanac import captions, choose, compose, costs, graph, guests, instance, late, lend, linked, people, person, profile, readers, tags, taxonomy, vault, where, work, worth
+from almanac import captions, choose, compose, costs, graph, guests, instance, late, left, lend, linked, people, person, profile, readers, tagged, tags, taxonomy, vault, where, work, worth
 from almanac.jobs import Queue
 from almanac.ledger import Ledger
 from almanac.pipeline import Pipeline
@@ -143,7 +143,7 @@ class Site:
                 days.add((c["trip"], c["at"]))
                 t = next((t for t in c["texts"] if t["better"]), c["texts"][0])
                 out.append({"id": c["id"], "trip": c["trip"], "at": c["at"], "title": t["title"], "text": t["text"], "photo": str(there[c["id"]][0])})
-        base = self.address() if own else ""
+        base = self.address() if own and not any(t[5] and str(t[2]) == own for t in self.pipe.db.tags()) else ""  # Immich has no page about whom only Almanac knows
         return {**got, "written": sorted(out, key=lambda c: c["at"] or "", reverse=True), "immich": f"{base}/people/{own}" if base else None, "map": bool(self.pipe.settings.map_url)}
 
     def journeys(self) -> dict:
@@ -256,7 +256,7 @@ class Site:
         s, p = self.pipe.settings, profile.load(self.pipe.conn, self.user)
         own = self.pipe.own([self.user])[0]
         route = self.pipe.route(self.user)
-        return {"version": VERSION, "user": str(self.user), "names": self.names, "groups": [
+        return {"version": VERSION, "ties": p.ties, "user": str(self.user), "names": self.names, "groups": [
                     {"source": g.source, "members": [str(m) for m in g.members]} for g in self.groups],
                 "profile": {k: getattr(p, k) for k in ("hobbies", "own", "household", "apart", "relations", "periods", "route", "places", "names", "signs", "judge_names", "graph", "score", "closeness", "share_trips", "join_faces", "done", "consent")}, "admin": self.pipe.db.is_admin(self.user), "adding": sorted(map(str, lend.adding(self.pipe.conn, self.pipe.settings))), "scoring": {"to": score.to(s), "what": ask.WHAT, "usd": score.usd(s) if score.judges(s) else 0, "on": score.standing(s, p), "least": score.least(replace(s, least=None)) if score.judges(s) else 0}, "everyone": instance.shown(s), "graph": graph.summary(self.pipe.conn, self.user),
                 "alerts": profile.alerts(p, s, self.pipe.cloud_allowed(self.user)), "consent_default": s.consent_mode.value,
@@ -294,6 +294,9 @@ class Site:
             path = self.pipe.db.face_picture(self.user, UUID(key)) if kind == "face" else self.pipe.db.thumbnails([UUID(key)])[0] if self.pipe.db.owners_of([UUID(key)]) == {self.user} and self.pipe.db.visible_to(self.user, [UUID(key)]) else None
             path = path and map_path(path, self.pipe.settings.path_map)
             return Path(path).read_bytes() if path and Path(path).is_file() else None
+        if kind == "cut" and re.fullmatch(r"[0-9a-f-]{36}", key):  # one face on one photo
+            face = next(iter(self.pipe.db.single_faces([UUID(key)])), None)
+            return self._cut(face) if face and self._still_open(face[1]) else None
         if kind == "seen" and re.fullmatch(r"[0-9a-f-]{36}", key):  # a face from a trip of theirs, also from the library of somebody else on it
             if self._company[0] < time.monotonic() - 300:
                 self._company = (time.monotonic(), guests.faces_open(self.pipe, self.user))
@@ -360,14 +363,56 @@ class Site:
             return ours, ours and row[1] != "album", row[0]
         return self.pipe.open_to(self.user, trip), False, row[0]
 
+    def _who(self, body: dict) -> dict:
+        """Who is on a photo. {"photo"}: everybody on it. With "with" or "name": somebody more, see almanac.tagged.add. "remove": takes that back."""
+        photo, trip, one = body.get("photo") and UUID(str(body["photo"])), body.get("trip") and str(body["trip"]), [UUID(str(x)) for x in body.get("remove") or body.get("rename") or ()]
+        if photo and not self._still_open(photo):
+            raise ValueError("not a photo you can open")
+        more = {}
+        if body.get("remove"):
+            tagged.remove(self.pipe, self.user, photo, (one[0], one[1]))
+        elif body.get("rename"):
+            tagged.rename(self.pipe, self.user, (one[0], one[1]), str(body.get("name") or ""))
+        elif body.get("name") or body.get("with"):
+            seen = self._around()[1].who.keys() | guests.faces_on(self.pipe, self.user, trip)
+            if body.get("with") and (UUID(str(body["with"][0])), UUID(str(body["with"][1]))) not in seen:  # perhaps named only just now
+                self._near = (float("-inf"), None)
+                seen = self._around()[1].who.keys()
+            tagged.add(self.pipe, self.user, body, seen)
+            if trip and body.get("faces"):
+                more = {"alike": tagged.alike(self.pipe, [UUID(str(f)) for f in body["faces"]], guests.open_on(self.pipe, self.user, trip))}
+        if len(body) > 1 and not (body.keys() <= {"photo", "trip"}):
+            self._company, self._near = (float("-inf"), {}), (float("-inf"), None)
+        if not photo:
+            return more
+        # On a trip of theirs they may see everybody. Asked anew each time, so that who was named a minute ago has a name.
+        theirs = self.pipe.conn.execute("SELECT 1 FROM almanac.moment_asset a JOIN almanac.trip_moment x USING (moment_id) JOIN almanac.trip t ON t.id = x.trip_id "
+                                        "WHERE a.asset_id=%s AND a.left_out IS NULL AND %s = ANY(t.members) AND t.status <> 'refused' LIMIT 1", (photo, self.user)).fetchone()
+        return {**tagged.on(self.pipe, self.user, photo, None if theirs else self._around()[1].who.keys()), **more}
+
     def _cut_out(self, owner: UUID, person: UUID) -> bytes | None:
         """A face for which Immich made no picture, cut out of the photo where it is largest and that this person can open."""
+        by_hand = [t for t in self.pipe.db.tags() if t[1:3] == (owner, person)]
+        faces = sorted(self.pipe.db.single_faces([t[3] for t in by_hand if t[3]]), key=lambda r: r[5] - r[7])
+        for face in faces:
+            if self._still_open(face[1]) and (picture := self._cut(face)):
+                return picture
+        for photo, *_ in by_hand if not faces else ():  # no face of theirs was found: the photo they are on
+            path = self.pipe.db.thumbnails([photo])[0] if self._still_open(photo) else None
+            path = path and map_path(path, self.pipe.settings.path_map)
+            if path and Path(path).is_file():
+                return Path(path).read_bytes()
         for asset, x1, y1, x2, y2 in self.pipe.db.largest_faces(owner, person):
             path = self.pipe.db.previews([asset])[0] if self.pipe.db.visible_to(self.user, [asset]) else None
             path = path and map_path(path, self.pipe.settings.path_map)
             if path and Path(path).is_file():
                 return cut_out(path, (x1, y1, x2, y2))
         return None
+
+    def _cut(self, face: tuple) -> bytes | None:
+        path = self.pipe.db.previews([face[1]])[0]
+        path = path and map_path(path, self.pipe.settings.path_map)
+        return cut_out(path, face[4:8], 400) if path and Path(path).is_file() else None
 
     def _readers(self, trip: str, body: dict) -> dict:
         if body.get("user"):
@@ -425,8 +470,11 @@ class Site:
             see, change, members = self._tagged(str(body["trip"]))
             if not see:
                 raise ValueError("not a trip of yours")
+            only = self.pipe.conn.execute("SELECT moment_id FROM almanac.moment_asset WHERE asset_id=%s", (UUID(str(body["photo"])),)).fetchone() if body.get("photo") else None
+            if body.get("photo") and not only:
+                raise ValueError("not a photo of this trip")
             said, now = tags.page(self.pipe, self.user, str(body["trip"]), max(0, int(body.get("skip") or 0)), body.get("unsure") is True,
-                                        members, not change, str(body.get("order") or "time")), time.monotonic()
+                                        members, not change, str(body.get("order") or "time"), only[0] if only else None), time.monotonic()
             self._listed = {a: t for a, t in self._listed.items() if now - t < LISTED} | {UUID(a): now for s in said["sets"] for x in s["photos"] for a in x["frames"]}
             return {**said, "change": change}
         if path == "picks":
@@ -434,7 +482,7 @@ class Site:
             if not see:
                 raise ValueError("not a trip of yours")
             said, now = choose.page(self.pipe, self.user, str(body["trip"])), time.monotonic()
-            self._listed = {a: t for a, t in self._listed.items() if now - t < LISTED} | {UUID(x["id"]): now for x in said["photos"]}
+            self._listed = {a: t for a, t in self._listed.items() if now - t < LISTED} | {UUID(a): now for x in said["photos"] for a in (x["id"], *x.get("frames", ()))}
             open_ = self.pipe.conn.execute("SELECT status <> 'refused' FROM almanac.trip WHERE id=%s", (str(body["trip"]),)).fetchone()[0]
             wait = self.pipe.conn.execute("SELECT count(*) FROM almanac.photo_score s JOIN almanac.trip_asset a USING (asset_id) WHERE a.trip_id=%s AND s.draft IS NULL AND s.stopped_by IS NULL AND %s IN (s.user_id, s.owner_id)", (str(body["trip"]), self.user)).fetchone()[0]
             paused = self.pipe.conn.execute("SELECT count(*) FROM almanac.photo_score s JOIN almanac.trip_asset a USING (asset_id) WHERE a.trip_id=%s AND s.draft IS NULL AND s.owner_id=%s AND s.stopped_by <> s.owner_id", (str(body["trip"]), self.user)).fetchone()[0]
@@ -452,8 +500,18 @@ class Site:
             asset = UUID(str(body["photo"]))
             if not (owner := self._tag_photo(asset) or self._of_others(asset)):
                 raise ValueError("not a photo of yours")
-            choose.pick(self.pipe, self.user, owner, asset, body.get("chosen", ""), **{k: body[k] for k in ("score", "feeling") if k in body})
+            choose.pick(self.pipe, self.user, owner, asset, body.get("chosen", ""), **{k: body[k] for k in ("score", "feeling", "kind", "reasons") if k in body})
+            if "weight" in body:
+                choose.matters(self.pipe, self.user, asset, body["weight"], lambda m: self._tag_set(m) is not None)
             scores.queue(self.pipe.conn, self.pipe.settings.write_back, [owner])
+            return {"ok": True}
+        if path == "swap":
+            photo, instead = UUID(str(body["photo"])), UUID(str(body["instead"]))
+            whose, owner = (self._tag_photo(x) or self._of_others(x) for x in (photo, instead))
+            if not whose or not owner or not self._tagged(str(body["trip"]))[1]:
+                raise ValueError("not a photo of yours")
+            left.swap(self.pipe, self.user, str(body["trip"]), photo, instead, owner, whose)
+            scores.queue(self.pipe.conn, self.pipe.settings.write_back, [*{owner, whose}])
             return {"ok": True}
         if path == "why":
             see, change, _ = self._tagged(str(body["trip"]))
@@ -477,13 +535,20 @@ class Site:
             if any(body.get(k) for k in ("face", "faces", "maybe", "pairs")):
                 self._company = (float("-inf"), {})
                 return guests.link(self.pipe, self.user, body)
-            return guests.company(self.pipe, self.user, trip=str(body["trip"]) if body.get("trip") else None)
+            return guests.company(self.pipe, self.user, trip=str(body["trip"]) if body.get("trip") else None, seen=lambda: self._around()[1].who.keys())
         if path == "person":
             return self._person(UUID(str(body["id"])))
         if path == "spots":
             return {**where.spots(self._where(), body, self._among(body)), "names": {str(u): n for u, n in self.pipe.db.user_names().items()}, "map": bool(self.pipe.settings.map_url)}
         if path == "photos":
-            return where.photos(self.pipe, self.user, self._where(), body, self._among(body))
+            got = where.photos(self.pipe, self.user, self._where(), body, self._among(body))
+            if body.get("look") and body.get("faces"):  # and where on each photo the first of them is
+                crowd = self._around()[1]
+                at = self.pipe.db.face_ids([UUID(p["id"]) for p in got["photos"]], crowd.faces_of(UUID(str(body["faces"][0]))))
+                got["photos"] = [{**p, "face": str(at[UUID(p["id"])]) if UUID(p["id"]) in at else None} for p in got["photos"]]
+            return got
+        if path == "who":
+            return self._who(body)
         if path == "testmail":
             guests.test(self.pipe, self.user)
             return {"ok": True}
@@ -509,13 +574,18 @@ class Site:
             return {"ok": True}
         if path == "views":
             me = profile.load(self.pipe.conn, self.user)
-            me.views = where.pick(body.get("views"))
+            if "ties" in body:
+                if body["ties"] not in where.TIES:
+                    raise ValueError("unknown view")
+                me.ties = body["ties"]
+            else:
+                me.views = where.pick(body.get("views"))
             profile.save(self.pipe.conn, self.user, me)
-            return {"views": where.chosen(me.views)}
+            return {"views": where.chosen(me.views), "ties": me.ties}
         if path == "profile":
             now = profile.load(self.pipe.conn, self.user)
             p = profile.clean({"apart": now.apart, "relations": now.relations, "periods": now.periods, "names": now.names, "signs": now.signs, "judge_names": now.judge_names, "graph": now.graph, "score": now.score, "closeness": now.closeness, "share_trips": now.share_trips, "join_faces": now.join_faces} | body | {"voice": now.voice, "voices": now.voices}, self.pipe.settings)
-            p.stacks, p.bursts, p.views = now.stacks, now.bursts, now.views
+            p.stacks, p.bursts, p.views, p.ties = now.stacks, now.bursts, now.views, now.ties
             profile.save(self.pipe.conn, self.user, p)
             if self.user not in lend.adding(self.pipe.conn, self.pipe.settings):
                 lend.withdraw(self.pipe, self.user, no=p.share_trips is False)
@@ -681,7 +751,7 @@ class People:
 
 
 SHOWN = ("journeys", "state", "progress", "trips", "sets", "captions", "quality", "stacks")
-SAID = ("views", "company", "person", "readers", "guests", "contact", "testmail", "spots", "photos", "profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "why", "lend", "faces", "words", "albums", "adding", "day", "score",
+SAID = ("who", "swap", "views", "company", "person", "readers", "guests", "contact", "testmail", "spots", "photos", "profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "why", "lend", "faces", "words", "albums", "adding", "day", "score",
         "everyone", "costs", "keys", "size", "immich")
 COOKIE, MARK = "almanac", "almanac_away"
 WEB = Path(os.environ.get("ALMANAC_WEB") or Path(__file__).parents[3] / "web" / "out")  # the built pages: cd web && npm ci && npm run build

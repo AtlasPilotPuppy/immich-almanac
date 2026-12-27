@@ -135,6 +135,11 @@ def test_everybody_chooses_their_own_views(world):  # noqa: F811
     assert a.post("views", {"views": ["rows", "weeks"]})["views"] == ["weeks", "rows"] == a.journeys()["views"] and b.journeys()["views"] == usual
     a.post("profile", {})
     assert a.journeys()["views"] == ["weeks", "rows"], "saving the page about oneself keeps them"
+    assert a.state()["ties"] == "rows" and a.post("views", {"ties": "grid"}) == {"views": ["weeks", "rows"], "ties": "grid"}
+    a.post("profile", {})
+    assert (a.state()["ties"], b.state()["ties"]) == ("grid", "rows"), "each their own, and kept"
+    with pytest.raises(ValueError):
+        a.post("views", {"ties": "else"})
     assert a.post("views", {"views": []})["views"] == [] and a.post("views", {"views": None})["views"] == usual
     with pytest.raises(ValueError):
         a.post("views", {"views": ["else"]})

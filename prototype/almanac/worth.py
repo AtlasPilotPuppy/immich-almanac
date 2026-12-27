@@ -72,6 +72,12 @@ def _kin(pipe, me, named: dict[str, str]) -> tuple[set[str], set[str]]:
     return {w for w, n in near.items() if n}, {w for w, n in near.items() if n == 2}
 
 
+def adjusted(why, said: dict | None) -> list[str]:
+    """The reasons that hold when a person has taken some away or added some: {reason: whether it holds}."""
+    said = said or {}
+    return [k for k in RULES["reasons"] if said.get(k, k in why)]
+
+
 def points(why=(), feeling: float | None = None) -> int:
     """feeling: what the photo expresses, 0 to 10, if somebody said."""
     felt = next((n for least, n in RULES["feeling"] if feeling is not None and feeling >= least), 0)

@@ -11,13 +11,18 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Photo } from "@/components/bits";
+import { Gallery } from "@/components/gallery";
+import { PHONE } from "@/components/viewer";
 import { Add, type Contact } from "@/components/readers";
 import { post, tell } from "@/lib/api";
 import { count, list } from "@/lib/format";
+import { cn } from "@/lib/utils";
 
 export type Piece = { owner: string; person: string; of: string; name: string; photos?: number; sure?: boolean };
 export type Row = { person: string; owner: string; name: string; photos: number; also: Piece[]; trips: { id: string; title: string; day: string }[]; contact?: string | null; albums?: number; user?: string; of?: string; may?: boolean };
-export type Company = { people: Row[]; accounts: Row[]; unnamed: Row[]; contacts: Contact[]; same: boolean; asks: Asked[]; open: boolean; asked: string[]; names: { kept: number; gone: number; back: number } };
+export type Company = { people: Row[]; accounts: Row[]; unnamed: Row[]; loose: Loose[]; contacts: Contact[]; same: boolean; asks: Asked[]; open: boolean; asked: string[]; names: { kept: number; gone: number; back: number } };
+/** Faces of which Immich made no person, those alike together. on: the photo of each. */
+export type Loose = { face: string; faces: string[]; on: string[]; photos: number; of: string; may: boolean; like: { owner: string; person: string; name: string } | null };
 export type Asked = { mine: boolean; by: string; for: string[]; faces: (Piece & { hidden: boolean })[] };
 /** Everybody recognised on this person's trips. */
 export const useCompany = () => useSWR<Company, Error>("company", () => post<Company>("company"), { revalidateOnFocus: false });
@@ -57,7 +62,7 @@ export function Person({ x, contacts, done, close, all, put }: { x: Row; contact
   const c = contacts.find((k) => k.id === x.contact), [change, setChange] = useState(false), [busy, setBusy] = useState(false);
   const say = async (body: object, text: string) => { setBusy(true); const r = await tell("contact", body); setBusy(false); if (r) { done(); toast.success(text); } };
   return (
-    <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-xl">
+    <DialogContent className={cn("max-h-[92dvh] overflow-y-auto sm:max-w-xl", PHONE)}>
       <DialogHeader><div className="flex items-center gap-4"><Photo src={`/api/seen/${x.person}.jpg`} alt="" className="size-20 rounded-full object-cover" /><div className="grid gap-1"><DialogTitle>{x.name}</DialogTitle><DialogDescription>{count(x.photos, "photo")} on {count(x.trips.length, "trip")} with you</DialogDescription><Link href={about(x)} className="inline-flex items-center gap-1 text-sm underline underline-offset-4">Photos, trips and people<ArrowRight className="size-3.5" /></Link></div></div></DialogHeader>
       <div className="grid gap-5 text-sm">
         {!x.user && (c && !change ? <div className="grid gap-3">
@@ -80,7 +85,7 @@ function Change({ x, c, contacts, done, cancel }: { x: Row; c?: Contact; contact
 
 /** A face without a name: who it is, and where they get albums, in one go. */
 export function Unknown({ x, all, contacts, put, close }: { x: Row; all: Row[]; contacts: Contact[]; put: (c: Company, person: string) => void; close: () => void }) {
-  const { data } = useSWR<{ photos: { id: string }[] }, Error>(["with", x.person], () => post<{ photos: { id: string }[] }>("photos", { faces: [x.person] }), { revalidateOnFocus: false });
+  const { data } = useSWR<{ photos: { id: string; face: string | null }[] }, Error>(["with", x.person], () => post<{ photos: { id: string; face: string | null }[] }>("photos", { faces: [x.person], look: true }), { revalidateOnFocus: false });
   const [text, setText] = useState(""), [email, setEmail] = useState(""), [other, setOther] = useState(false), [busy, setBusy] = useState(false), typed = text.trim().toLowerCase();
   const twin = typed ? all.find((r) => r.person !== x.person && r.name.toLowerCase() === typed) : undefined, joins = twin && !other, has = joins && (twin.user ? "account" : contacts.find((c) => c.id === twin.contact)?.email);
   const save = async () => {
@@ -88,11 +93,11 @@ export function Unknown({ x, all, contacts, put, close }: { x: Row; all: Row[]; 
     if (r) { toast.success(wait(r) ?? (joins ? `Joined with ${twin.name}. Both are one person now.` : `Saved. This is ${text.trim()} from now on.`)); put(r, joins ? twin.person : x.person); }
   };
   return (
-    <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-2xl">
-      <DialogHeader><div className="flex items-center gap-4"><Photo src={`/api/seen/${x.person}.jpg`} alt="" className="size-20 rounded-full object-cover" /><div className="grid gap-1"><DialogTitle>Who is this?</DialogTitle><DialogDescription>{x.of ? `Recognised in ${x.of}’s library` : "Recognised in your library"}{data ? `, ${count(data.photos.length, "photo")}${data.photos.length >= 120 ? " or more" : ""}` : ""}</DialogDescription></div></div></DialogHeader>
-      <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-6">{data ? data.photos.slice(0, 12).map((p) => <Photo key={p.id} src={`/api/spot/${p.id}.jpg`} alt="A photo of this person" className="aspect-square w-full rounded-md object-cover" />) : <Loader2 className="col-span-full mx-auto my-8 animate-spin text-muted-foreground" aria-label="Loading" />}</div>
+    <DialogContent className={cn("max-h-[92dvh] overflow-y-auto sm:max-w-2xl", PHONE)}>
+      <DialogHeader><div className="flex items-center gap-4"><div className="grid gap-1 pr-10"><DialogTitle>Who is this?</DialogTitle><DialogDescription>{x.of ? `Recognised in ${x.of}’s library` : "Recognised in your library"}{data ? `, ${count(data.photos.length, "photo")}${data.photos.length >= 120 ? " or more" : ""}` : ""}</DialogDescription></div></div></DialogHeader>
+      <Gallery looks={data?.photos.map((p) => ({ photo: p.id, face: p.face }))} />
       {x.may === false ? <p className="text-sm text-muted-foreground">Only {x.of} can give this face a name: faces in that library are not named by others.</p> : <form className="grid gap-3 text-sm" onSubmit={(e) => { e.preventDefault(); if (text.trim()) void save(); }}>
-        <div className="grid gap-3 sm:grid-cols-2"><div className="grid gap-1.5"><Label htmlFor="who-name">Name</Label><Input id="who-name" value={text} autoComplete="off" autoFocus maxLength={60} list="who-known" onChange={(e) => { setText(e.target.value); setOther(false); }} /><datalist id="who-known">{[...new Set(all.map((r) => r.name))].map((n) => <option key={n} value={n} />)}</datalist></div>
+        <div className="grid gap-3 sm:grid-cols-2"><div className="grid gap-1.5"><Label htmlFor="who-name">Name</Label><Input id="who-name" value={text} autoComplete="off" maxLength={60} list="who-known" onChange={(e) => { setText(e.target.value); setOther(false); }} /><datalist id="who-known">{[...new Set(all.map((r) => r.name))].map((n) => <option key={n} value={n} />)}</datalist></div>
           {!has && <div className="grid gap-1.5"><Label htmlFor="who-mail">Mail address, if you like</Label><Input id="who-mail" type="email" value={email} autoComplete="off" onChange={(e) => setEmail(e.target.value)} /></div>}</div>
         {twin && <div className="flex flex-wrap items-center gap-3 rounded-lg border p-3"><Photo src={`/api/seen/${twin.person}.jpg`} alt="" className={round} /><label htmlFor="who-twin" className="min-w-48 flex-1"><span className="font-medium">The same person as this {twin.name}</span><span className="block text-muted-foreground">On {count(twin.trips.length, "trip")} with you{has === "account" ? ", and with an account here" : has ? `, reached at ${has}` : ""}. Switch it off if this is somebody else with the same name.</span></label><Switch id="who-twin" checked={!other} onCheckedChange={(v) => setOther(!v)} /></div>}
         <p className="text-xs text-muted-foreground">{x.of ? `This name stays in Almanac: ${x.of}’s Immich is not changed, and it gives nobody an album by itself.` : "The name is also written into your Immich, if your key may change names there."} With an address, you can send them albums of trips they were on. Nothing is sent now.</p>

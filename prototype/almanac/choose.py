@@ -14,7 +14,7 @@ from uuid import UUID
 import numpy as np
 from psycopg.types.json import Jsonb
 
-from almanac import captions, detect, quality, tags, taxonomy, worth
+from almanac import captions, detect, left, quality, tags, taxonomy, worth
 from almanac.context import seconds
 from almanac.moments.chapters import MATTERS
 from almanac.moments import describe, segment
@@ -50,6 +50,8 @@ class Photo:
     doing: str | None = None                  # what the trip was about, if this photo shows it
     owner: str | None = None
     no_print: bool = False                    # a person took it out of the prints
+    marked: dict = field(default_factory=dict)  # {reason: whether it holds}, by a person
+    was: dict = field(default_factory=dict)   # kind, weight and reasons without a person's word, to go back to
 
     @property
     def value(self) -> float:
@@ -233,7 +235,8 @@ def words(conn, members, source: str, ids: list[UUID]) -> dict[str, dict]:
                LEFT JOIN almanac.moment_asset a ON a.asset_id = x.asset LEFT JOIN almanac.moment m ON m.id = a.moment_id
                WHERE x.who = m.owner_id OR %(source)s <> 'album' AND x.who = ANY(%(members)s) ORDER BY x.n, x.at NULLS FIRST""",
             {"ids": ids, "source": source, "members": list(members)}):
-        out[a] = out.get(a, {}) | said
+        before = out.get(a, {})
+        out[a] = before | said | ({"reasons": before.get("reasons", {}) | said["reasons"]} if "reasons" in said else {})
     return out
 
 
@@ -278,7 +281,8 @@ def look(pipe, members, source: str, ids: list[str]) -> dict[str, Photo]:
         for i, kind in zip(at, kinds):
             a = p.rows["id"][i]
             you, them = person.get(a, {}), models.get(a, {})
-            kind = you.get("kind") or them.get("kind") or kind
+            alone = them.get("kind") or kind
+            kind = you.get("kind") or alone
             if "keep" not in you and (kind is None or a not in said and not them and "score" not in you):
                 continue  # nobody can say yet: it is no reason to leave it out
             kind = kind or "detail"
@@ -289,7 +293,8 @@ def look(pipe, members, source: str, ids: list[str]) -> dict[str, Photo]:
             cm = facts.prints(size.get(a, {}).get("width"), size.get(a, {}).get("height"))
             out[a] = Photo(a, where.get(a), kind, round(float(score), 2), by, [k for k in worth.RULES["reasons"] if k in reasons], you.get("feeling", _whole(them.get("feeling"))),
                            you.get("keep"), p.vecs[i], tuple(cm["hand"]) if cm else (0, 0),
-                           raw=None if raw is None else float(raw), craft=craft, occasion=where.get(a), owner=str(owner), no_print=you.get("print") is False)
+                           raw=None if raw is None else float(raw), craft=craft, occasion=where.get(a), owner=str(owner), no_print=you.get("print") is False,
+                           marked=you.get("reasons", {}), was={"kind": alone or kind})
     views = [q for q in out.values() if q.kind in VIEWS and q.vec is not None]
     try:
         fine = scenic(np.array([q.vec for q in views]), pipe.tagger.text) if views else []
@@ -334,7 +339,7 @@ def printed(why: str, own: bool) -> str:
 def shown(p: Photo, near: bool = False) -> dict:
     """What the choice was made from, kept beside it: for the page, and for what is written back to Immich."""
     return {"kind": p.kind, "quality": p.quality, "raw": p.raw, "feeling": p.feeling, "craft": None if p.craft is None else round(p.craft, 1), "by": p.by, "owner": p.owner, "occasion": p.occasion, "weight": round(p.weight, 2),
-            "doing": p.doing, "cm": list(p.cm), "near": near}
+            "doing": p.doing, "cm": list(p.cm), "near": near, "was": p.was}
 
 
 SEEN = ("kind", "quality", "feeling", "by", "weight", "occasion", "doing", "near")
@@ -344,19 +349,35 @@ def page(pipe, user: UUID, trip: str) -> dict:
     """What goes in and what stays out, with the reasons in words. Who somebody is, is only said to the person whose photo it is."""
     rows = pipe.conn.execute("SELECT asset_id, CASE WHEN (chosen IS NOT NULL OR value IS NULL) AND NOT short THEN 'more' WHEN value IS NULL AND chosen IS NULL THEN 'album' ELSE chosen END, why, value, facts "
                              "FROM almanac.trip_asset WHERE trip_id=%s ORDER BY position", (trip,)).fetchall()
-    open_ = ask.open_photos(pipe, user, [r[0] for r in rows])
-    mine = set(pipe.library(user, vectors=False).rows["id"])
-    names, out = taxonomy.names(), []
+    ids = [r[0] for r in rows]
+    more = left.frames(pipe, ids)
+    open_ = ask.open_photos(pipe, user, [*ids, *(a for v in more.values() for a in v)])
+    rows = [r for r in rows if r[0] in open_]
+    ids, mine = [r[0] for r in rows], set(pipe.library(user, vectors=False).rows["id"])
+    names, own_score, out = taxonomy.names(), left.itself(pipe.conn, ids), []
+    lost = _lost(pipe, trip, rows)
     for a, chosen, why, value, facts_ in rows:
-        if a not in open_:
-            continue
         why, facts_ = why or [], facts_ or {}
         own = str(a) in mine
         heads = [printed(w[6:], own) for w in why if w.startswith("print:") and chosen == "print"] or [ALBUM[w[6:]] for w in why if w.startswith("album:") and chosen]
         reasons = [w for w in why if w in worth.RULES["reasons"] and (w not in OWN or own)]
         out.append({"id": str(a), "chosen": chosen, "why": heads + [worth.RULES["reasons"][w]["says"] for w in reasons], "marks": reasons, "value": None if value is None else round(value, 1),
-                    **{k: v for k in SEEN if (v := facts_.get(k))}, "doing": describe.short(facts_["doing"], {}) if facts_.get("doing") in names else None})
+                    **{k: v for k in SEEN if (v := facts_.get(k))}, "doing": describe.short(facts_["doing"], {}) if facts_.get("doing") in names else None,
+                    **({"by": "like"} if facts_.get("by") == "models" and a not in own_score else {}), **({"lost": lost[str(a)]} if str(a) in lost else {}),
+                    **({"frames": some} if (some := [str(x) for x in more.get(str(a), ()) if x in open_]) else {})})
     return {"photos": out}
+
+
+def _lost(pipe, trip: str, rows: list) -> dict[str, dict]:
+    """Why each of these stayed out, see almanac.left."""
+    if not (gone := [r[0] for r in rows if r[1] is None]):
+        return {}
+    members, source = pipe.conn.execute("SELECT members, source FROM almanac.trip WHERE id=%s", (trip,)).fetchone()
+    moment = dict(pipe.conn.execute("SELECT asset_id, moment_id FROM almanac.moment_asset WHERE asset_id = ANY(%s)", ([r[0] for r in rows],)).fetchall())
+    said, some = words(pipe.conn, members, source, gone), {moment.get(a) for a in gone} - {None}
+    vecs = pipe.db.vectors_of([r[0] for r in rows if moment.get(r[0]) in some])
+    return left.lost([{"id": str(a), "moment": moment.get(a), "in": chosen is not None, "said": said.get(str(a), {}).get("keep") in ("keep", "out"), "value": value, **{k: (facts_ or {}).get(k) for k in ("kind", "quality", "by")}}
+                      for a, chosen, _, value, facts_ in rows], {a: segment.unit(np.asarray(v, np.float32)) for a, v in vecs.items()})
 
 
 def detail(pipe, user: UUID, trip: str, photo: UUID, looks: bool = False) -> dict:
@@ -380,6 +401,11 @@ def detail(pipe, user: UUID, trip: str, photo: UUID, looks: bool = False) -> dic
            "expresses": [quality.FEELING["options"][x]["name"] for x in draft.get("expresses", []) if x in quality.FEELING["options"]],
            "points": [*([["What it expresses", felt]] if felt else []), *([worth.RULES["reasons"][w]["says"], worth.RULES["reasons"][w]["points"]] for w in why or [] if w in worth.RULES["reasons"] and (w not in OWN or own))],
            "said": {k: said[k] for k in ("score", "feeling") if k in said}, "occasion": None}
+    mine = (conn.execute("SELECT said FROM almanac.photo_mark WHERE asset_id=%s AND said_by=%s", (photo, user)).fetchone() or ({},))[0]
+    told = mine.get("reasons", {})  # those one may not read about are told only as far as one said them oneself
+    out["felt"], out["reasons"] = felt, [{"key": k, "says": x["says"], "points": x["points"], "on": told.get(k, k in (why or [])) if k in told else k in (why or []), "you": k in told}
+                                         for k, x in worth.RULES["reasons"].items() if k in told or k not in OWN or own]
+    out["weighed"] = conn.execute("SELECT 1 FROM almanac.moment_weight w JOIN almanac.moment_asset a USING (moment_id) WHERE a.asset_id=%s", (photo,)).fetchone() is not None
     told = conn.execute("SELECT c.moments, c.sheets, x.answer FROM almanac.caption c JOIN almanac.caption_text x ON x.caption_id = c.id WHERE c.id=%s AND c.kind='occasion' AND x.verdict IS DISTINCT FROM 'wrong' ORDER BY x.created_at DESC LIMIT 1",
                         (facts_.get("occasion"),)).fetchone()
     if told and not looks and set(told[1]) <= pipe.viewable(user, list(told[1])) and captions.standing(conn, [told[1]])[0]:
@@ -390,8 +416,9 @@ def detail(pipe, user: UUID, trip: str, photo: UUID, looks: bool = False) -> dic
 def pick(pipe, user: UUID, owner: UUID, photo: UUID, chosen: str | None = "", **judged) -> None:
     """A person's choice or judgement: for every trip with this photo where their word counts, and for all updates to come. An album that
     is in Immich already follows when they ask for that. chosen: "print", "album" (in it, and no print), None (out), or "" for no change.
-    judged: score and feeling, 0 to 10; they count when the choice is made again."""
-    if chosen not in ("", None, "album", "print") or not all(k in ("score", "feeling") and ask.points(v) for k, v in judged.items()):
+    judged: score and feeling, 0 to 10; kind; and reasons, {reason: whether it holds}. They count when the choice is made again.
+    None takes any of them back."""
+    if chosen not in ("", None, "album", "print") or judged.keys() - {"score", "feeling", "kind", "reasons"} or not all(judged.get(k) is None or ask.points(judged[k]) for k in ("score", "feeling")):
         raise ValueError("unknown choice")
     conn = pipe.conn
     with conn.transaction():
@@ -399,7 +426,10 @@ def pick(pipe, user: UUID, owner: UUID, photo: UUID, chosen: str | None = "", **
         trips = [r[0] for r in conn.execute("SELECT t.id FROM almanac.trip t WHERE t.status <> 'refused' AND (%s OR t.source <> 'album' AND %s = ANY(t.members)) "
                                             "AND EXISTS (SELECT 1 FROM almanac.trip_asset a WHERE a.trip_id = t.id AND a.asset_id=%s) ORDER BY t.id FOR UPDATE", (user == owner, user, photo))]
         row = conn.execute("SELECT said FROM almanac.photo_mark WHERE asset_id=%s AND said_by=%s", (photo, user)).fetchone()
-        said = {**(row[0] if row else {}), **judged}
+        said = {**(row[0] if row else {}), **{k: v for k, v in judged.items() if k != "reasons"}}
+        if "reasons" in judged:
+            said["reasons"] = {k: v for k, v in {**said.get("reasons", {}), **(judged["reasons"] or {})}.items() if v is not None} if judged["reasons"] else {}
+        said = {k: v for k, v in said.items() if v is not None and v != {}}
         if chosen != "":
             printed_ = conn.execute("SELECT 1 FROM almanac.trip_asset WHERE trip_id = ANY(%s) AND asset_id=%s AND chosen='print'", (trips, photo)).fetchone()
             said |= {"keep": {"print": "best", "album": "album", None: "keep"}[chosen]}
@@ -407,16 +437,51 @@ def pick(pipe, user: UUID, owner: UUID, photo: UUID, chosen: str | None = "", **
                 said.pop("print", None)
             elif printed_:
                 said["print"] = False
-        tags.mark(pipe, user, owner, photo, said)
+        tags.mark(pipe, user, owner, photo, said or None)
         if chosen != "":
             conn.execute("UPDATE almanac.trip_asset a SET chosen=%s, short=true, value=COALESCE(a.value, 0), why = %s || ARRAY(SELECT w FROM unnest(COALESCE(a.why, '{}')) w WHERE w NOT LIKE 'album:%%' AND w NOT LIKE 'print:%%') "
                          "WHERE a.trip_id = ANY(%s) AND a.asset_id=%s", (chosen, [f"{chosen}:yours"] if chosen else [], trips, photo))
         if judged:
-            for tid, why, was in conn.execute("SELECT trip_id, why, facts FROM almanac.trip_asset WHERE trip_id = ANY(%s) AND asset_id=%s", (trips, photo)).fetchall():
-                now = {**(was or {}), **({"quality": judged["score"], "raw": judged["score"], "by": "you"} if "score" in judged else {}), **({"feeling": judged["feeling"]} if "feeling" in judged else {})}
-                if now.get("quality") is not None:
-                    conn.execute("UPDATE almanac.trip_asset SET facts=%s, value=%s WHERE trip_id=%s AND asset_id=%s",
-                                 (Jsonb(now), worth.album_score(now["quality"], [w for w in why or [] if w in worth.RULES["reasons"]], now.get("feeling")), tid, photo))
+            _again(pipe, trips, [photo])
+
+
+def _again(pipe, trips: list[str], photos: list[UUID]) -> None:
+    """What people said of these photos, put into the numbers beside each choice. The choice itself stays until it is made again."""
+    conn = pipe.conn
+    for tid, a, why, facts_, source, members, weight in conn.execute(
+            "SELECT x.trip_id, x.asset_id, x.why, x.facts, t.source, t.members, (SELECT w.weight FROM almanac.moment_weight w JOIN almanac.moment_asset m USING (moment_id) WHERE m.asset_id = x.asset_id) "
+            "FROM almanac.trip_asset x JOIN almanac.trip t ON t.id = x.trip_id WHERE x.trip_id = ANY(%s) AND x.asset_id = ANY(%s)", (trips, photos)).fetchall():
+        why, now = why or [], dict(facts_ or {})
+        you = words(conn, members, source, [a]).get(str(a), {})
+        was = {"why": [w for w in why if w in worth.RULES["reasons"]], "kind": now.get("kind"), "weight": now.get("weight") or 0, **(now.get("was") or {})}
+        now |= {"was": was, "kind": you.get("kind") or was["kind"], "weight": was["weight"] if weight is None else round(weight, 2)}
+        if "score" in you:
+            now |= {"quality": you["score"], "raw": you["score"], "by": "you"}
+        if "feeling" in you:
+            now["feeling"] = you["feeling"]
+        high = weight >= MATTERS if weight is not None else was["weight"] >= MATTERS or not (facts_ or {}).get("was") and "highlight" in was["why"]
+        by_itself = [k for k in was["why"] if k != "highlight"] + ["highlight"] * high
+        reasons = worth.adjusted(by_itself, you.get("reasons"))
+        conn.execute("UPDATE almanac.trip_asset SET facts=%s, value=%s, why=%s WHERE trip_id=%s AND asset_id=%s",
+                     (Jsonb(now), None if now.get("quality") is None else worth.album_score(now["quality"], reasons, now.get("feeling")), [w for w in why if w not in worth.RULES["reasons"]] + reasons, tid, a))
+
+
+def matters(pipe, user: UUID, photo: UUID, weight: float | None, may) -> None:
+    """How much the occasion of this photo matters, 0 to 3, for all of its photos. None: as it was weighed. may(moment): whether this person may say so."""
+    if weight is not None and (type(weight) not in (int, float) or not 0 <= weight <= 3):
+        raise ValueError("from 0 to 3")
+    conn = pipe.conn
+    moment, = conn.execute("SELECT moment_id FROM almanac.moment_asset WHERE asset_id=%s AND left_out IS NULL", (photo,)).fetchone()
+    same = {m for l, in conn.execute("SELECT c.moments FROM almanac.caption c JOIN almanac.trip t ON t.id = c.trip_id WHERE c.kind='occasion' AND %s = ANY(c.moments) AND %s = ANY(t.members)", (moment, user)) for m in l}
+    moments = [m for m in sorted(same | {moment}) if may(m)]
+    with conn.transaction():
+        if weight is None:
+            conn.execute("DELETE FROM almanac.moment_weight WHERE moment_id = ANY(%s)", (moments,))
+        else:
+            conn.execute("INSERT INTO almanac.moment_weight (moment_id, weight, said_by) SELECT unnest(%s::text[]), %s, %s ON CONFLICT (moment_id) DO UPDATE SET weight=excluded.weight, said_by=excluded.said_by, said_at=now()", (moments, weight, user))
+        trips = [t for t, in conn.execute("SELECT DISTINCT t.id FROM almanac.trip t JOIN almanac.trip_moment x ON x.trip_id = t.id WHERE x.moment_id = ANY(%s) AND t.status <> 'refused' ORDER BY 1", (moments,))]
+        conn.execute("SELECT 1 FROM almanac.trip WHERE id = ANY(%s) ORDER BY id FOR UPDATE", (trips,))
+        _again(pipe, trips, [a for a, in conn.execute("SELECT asset_id FROM almanac.moment_asset WHERE moment_id = ANY(%s)", (moments,))])
 
 
 def weigh(conn, members, source: str, known: dict[str, Photo]) -> None:
@@ -427,7 +492,11 @@ def weigh(conn, members, source: str, known: dict[str, Photo]) -> None:
         known[a].occasion, known[a].weight = occasion, max(known[a].weight, float(weight or 0))
         told.add(known[a].moment)
     _beside(conn, known, told)
+    word = dict(conn.execute("SELECT moment_id, weight FROM almanac.moment_weight WHERE moment_id = ANY(%s)", (sorted({p.moment for p in known.values()} - {None}),)).fetchall())
     for p in known.values():
+        p.was["weight"] = round(p.weight, 2)
+        if p.moment in word:
+            p.weight, p.why = float(word[p.moment]), [k for k in p.why if k != "highlight"]
         if p.weight >= MATTERS and "highlight" not in p.why:
             p.why = [k for k in worth.RULES["reasons"] if k in {*p.why, "highlight"}]
 
@@ -513,7 +582,11 @@ def run(pipe, trips: list[str], decided: bool = False) -> int:
                 if tid not in still:
                     continue
                 photos = [known[a] for a in ids if a in known]
+                for p in photos:
+                    p.why = p.was.get("why", p.why)  # from the trip before this one
                 went = about(pipe, photos, labels)
+                for p in photos:
+                    p.was["why"], p.why = p.why, worth.adjusted(p.why, p.marked)
                 into = album(photos)
                 top = prints(photos, into, days, led(photos, went))
                 most, blind = wish or size(days, part), [a for a in ids if a not in known]  # what nobody can judge fills up what is left

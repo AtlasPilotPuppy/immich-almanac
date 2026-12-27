@@ -42,6 +42,11 @@ def photos(pipe, lib, near, crowd, keys: list[UUID], trip: str | None = None) ->
     return {a for a in found or () if (n := lib.n.get(a)) is not None and not lib.out[n]}
 
 
+def key_of_hand(pipe, faces: set, user: UUID) -> list[str] | None:
+    """[library, person] of somebody only Almanac knows and whom this person named first, so that they may give them another name."""
+    return next(([str(o), str(p)] for o, p in pipe.conn.execute("SELECT owner_id, person FROM almanac.somebody WHERE owner_id=%s", (user,)) if (o, p) in faces), None)
+
+
 def page(pipe, lib, near, crowd, key: UUID) -> dict:
     user, me = crowd.user, find(crowd, crowd.user)
     if (who := find(crowd, key)) is None:
@@ -91,7 +96,10 @@ def page(pipe, lib, near, crowd, key: UUID) -> dict:
     kept = guests.contacts(pipe)
     contact = guests.address_of(kept, who, row) if row["name"] and who not in crowd.users else None
     known = {x["id"] for x in others[:OTHERS]}
-    return {**row, "id": str(who), "user": str(who) if who in crowd.users else None, "you": who == me, "contact": contact and contact["id"], "contacts": kept, "count": len(every),
+    together = {UUID(k): on[UUID(k)] for k in known}
+    for t in trips:  # in how many photos of the trip both are
+        t["with"] = {str(w): n for w, x in together.items() if (n := len(x & near.trips[t["id"]][2]))}
+    return {**row, "id": str(who), "user": str(who) if who in crowd.users else None, "you": who == me, "contact": contact and contact["id"], "contacts": kept, "hand": key_of_hand(pipe, faces, user), "count": len(every),
             "together": len(on.get(me, ())) if me and me != who else None, "first": day(at[0]) if len(at) else None, "last": day(at[-1]) if len(at) else None,
             "years": {str(y): int(n) for y, n in zip(*np.unique(lib.year[at], return_counts=True))}, "trips": [{**t, "people": [w for w in t["people"] if w in known]} for t in trips],
             "people": others[:OTHERS], "places": [{"name": n, "country": k, "photos": x, "days": len(days[n, k])} for (n, k), x in towns.most_common(PLACES)], "best": best,

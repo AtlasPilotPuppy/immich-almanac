@@ -302,6 +302,48 @@ def test_a_person_scores_a_photo_and_takes_one_out_of_the_prints(world):  # noqa
         Site(world.pipe, world.stranger).post("why", {"trip": trip, "photo": str(sharp)})
 
 
+def test_a_person_corrects_the_reasons_the_tags_and_how_much_it_mattered(world):  # noqa: F811
+    trip, mid, raw, first, sharp, last, others = laid(world)
+    site, conn = Site(world.pipe, world.a), world.conn
+    conn.execute("UPDATE almanac.trip_asset SET chosen='album', value=6.5, why='{album:good,trip}', facts=jsonb_build_object('quality', 6, 'kind', 'place', 'weight', 1, 'by', 'models', 'owner', %s::text) WHERE trip_id=%s AND asset_id=%s", (str(world.a), trip, sharp))
+    now = lambda: site.post("why", {"trip": trip, "photo": str(sharp)})
+    on = lambda d: {x["key"] for x in d["reasons"] if x["on"]}
+    say = lambda **x: site.post("pick", {"photo": str(sharp), **x})
+    assert on(now()) == {"trip"} and now()["value"] == 6.5 and not now()["weighed"]
+    say(reasons={"closest": True, "celebration": True, "trip": False})
+    d = now()
+    assert on(d) == {"closest", "celebration"} and d["value"] == 8 and {x["key"] for x in d["reasons"] if x["you"]} == {"closest", "celebration", "trip"}
+    assert next(x for x in site.post("picks", {"trip": trip})["photos"] if x["id"] == str(sharp))["why"][0] == "A good photo", "how it came into the album stays"
+    say(reasons={"celebration": None, "trip": None})
+    assert on(now()) == {"closest", "trip"}, "taken back, it is as it was"
+    say(kind="group", feeling=5)
+    assert now()["kind"] == "group"
+    say(kind=None, reasons=None)
+    assert now()["kind"] == "place" and on(now()) == {"trip"}
+    assert conn.execute("SELECT said FROM almanac.photo_mark WHERE asset_id=%s", (sharp,)).fetchone()[0] == {"feeling": 5}
+    # The occasion: for all of its photos, and "one of the big occasions" goes with it.
+    say(weight=3)
+    d = now()
+    assert (d["weight"], d["weighed"]) == (3, True) and "highlight" in on(d)
+    say(weight=None)
+    assert (now()["weight"], now()["weighed"]) == (1, False) and "highlight" not in on(now())
+    for bad in ({"reasons": {"luck": True}}, {"reasons": {"trip": "yes"}}, {"weight": 4}, {"kind": "selfie"}):
+        with pytest.raises(ValueError):
+            say(**bad)
+    # It holds when the choice is made again, on every trip and as often as one likes.
+    say(weight=2.5, reasons={"celebration": True, "trip": False})
+    for _ in range(2):
+        choose.run(world.pipe, [trip])
+        assert {"celebration", "highlight"} <= on(now()) and "trip" not in on(now()) and now()["weight"] == 2.5
+    say(weight=None, reasons=None)
+    assert "trip" in on(now()) and not {"celebration", "highlight"} & on(now())
+    # The tags of just this occasion, for the window with the photo.
+    one, = site.post("tags", {"trip": trip, "photo": str(sharp)})["sets"]
+    assert one["change"] and str(sharp) in {a for x in one["photos"] for a in x["frames"]}
+    with pytest.raises(ValueError):
+        Site(world.pipe, world.stranger).post("pick", {"photo": str(sharp), "weight": 0})
+
+
 def test_a_choice_holds_for_a_photo_nobody_can_judge_and_while_an_update_runs(world, monkeypatch):  # noqa: F811
     trip, mid, raw, first, sharp, last, others = laid(world)
     site, conn, members = Site(world.pipe, world.a), world.conn, world.group().members

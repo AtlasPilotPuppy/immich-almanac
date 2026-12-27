@@ -22,6 +22,9 @@ ASKED = {"kept": "SELECT asset_id FROM almanac.moment_asset WHERE left_out IS NU
 VIEWS = {"lines": True, "replay": True, "pairs": True, "places": True, "weeks": True, "facts": True, "rows": False}  # and whether it is shown until somebody chooses
 
 
+TIES = ("rows", "grid")  # two rows of faces and trips, or who was where
+
+
 def chosen(views: list[str] | None) -> list[str]:
     return [v for v, usual in VIEWS.items() if (usual if views is None else v in views)]
 

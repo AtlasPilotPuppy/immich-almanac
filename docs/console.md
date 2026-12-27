@@ -75,7 +75,7 @@ The new pages are in `web/`: Next.js, exported as plain files, with shadcn/ui, R
 | Tags | what the models saw, and what a person says instead |
 | Queue | what waits, for whom or for what, what failed and why, and "Try again" |
 | Faces | who was on trips with somebody, to search and sort: guests, their address and whether they get albums; people with an account; faces still to name; which faces are one person, with a list of faces that may be somebody known, joined with one click and undone with another; a name somebody has already joins the two, or keeps them apart if it is somebody else |
-| A person (from any face) | your photos of somebody, and what goes with them: who else is in them and on which trips, as a graph in which one picks a companion, a trip or both and the photos follow; the best ones, what was written about occasions with them, places, years, their address. Only from photos you can open, worked out when you look |
+| A person (from any face) | your photos of somebody, and what goes with them: who else is in them and on which trips, as two rows of faces and trips or as a grid of who was where, whichever one prefers. One picks somebody, a trip or both, and the photos follow; the best ones, what was written about occasions with them, places, years, their address. Only from photos you can open, worked out when you look |
 | Map | every photo somebody can open and whose place is known, by person and year |
 | Who, when, where | the trips on a map, with "all together" or "any of them", and views that each person chooses for themselves: life lines, replay, companions, people and places, weeks together, what stands out, timeline |
 | Settings | where to begin, money, defaults for everybody |
@@ -88,8 +88,24 @@ The new pages are in `web/`: Next.js, exported as plain files, with shadcn/ui, R
 - **A trip shows its photos one by one**, not a drawing of them, so that one held back later takes only itself away.
 - **Texts are put aside** when the contact sheets they were written from are drawn again with other photos. The next run writes them again, and its
   price says so.
-- **Who is in it**: each trip shows the faces recognised in it. A face leads to the page about that person; one without a name is asked about there, with photos
-  of it, and gets a name and, if wanted, a mail address in one step.
+- **Who is in it**: each trip shows the faces recognised in it. A face opens a window with that person's photos from this trip and from all others, their trips
+  and what was written about occasions with them; from there one goes on to the next person or to the page about them. A face without a name opens in large,
+  with all others of theirs, and gets a name and, if wanted, a mail address in one step. The same card says who gets the album: a click for those with an account, and for
+  all others an icon under their face that makes them a guest. An address is kept with the face, so it is asked for once and known on every trip.
+- **Who is on it** (`almanac.tagged`): Immich makes a person of a face only after several photos of it, and misses faces under helmets or from the side. So a
+  trip also asks about faces Immich made nobody of (alike ones together, in two photos or more, or large on one), and on any photo somebody can be added by
+  hand, with or without a face. They then count like everybody else: on the trip, on their own page, as a guest of the album, and for names in texts written
+  later. That stays in Almanac; Immich is not changed. Faces that look alike are only suggested. Once Immich makes a person of the same faces, the two are
+  joined. Whoever added somebody, or whose photo it is, can take them off again.
+- **A photo in large** is the same everywhere: arrows, arrow keys or a swipe go on, F or the button fills the screen, and the faces can be shown on it. On a
+  trip it also tells the scores and lets one choose, whether opened from the top of the page or from "What goes in".
+  What it says can be corrected there: the two scores, each reason behind the album score (taken away, added, or given back), how much the occasion mattered,
+  the kind of photo and the tags of its occasion. A person's word counts at once in the numbers, stays when the choice is made again, and can be taken back.
+  Who is in the album changes with "Choose again".
+- **Why a photo stayed out** (`almanac.left`): a chosen photo with others of the same view looks like a pile. It opens into a strip: the chosen one first, then
+  the other photos and the frames of the very same shot. Any of them can be compared side by side with the chosen one and taken instead, or both. "Stays out"
+  can be filtered by reason, and "Whole moment" shows all photos of an occasion with the chosen ones marked. A score with ~ is not the photo's own: it is a
+  guess, or taken from a photo that looks the same.
 - **Costs**: spending by day and step, by model, how the photos scored, and what a whole library would cost.
 - **Rate photos**: a slider for the quality, one for what it expresses, and one for each detail. A small mark shows what the server said, so that one
   corrects only where one disagrees. Keys 0 to 9, T for ten, N for next.

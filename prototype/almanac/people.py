@@ -10,7 +10,7 @@ from uuid import UUID
 import httpx
 import numpy as np
 
-from almanac import profile, taxonomy
+from almanac import profile, tagged, taxonomy
 from almanac.jobs import Queue
 from almanac.source.api import ImmichAPI
 from almanac.source.paths import map_path
@@ -210,12 +210,15 @@ def refresh(pipe) -> int:
     given, users = own_names(pipe, all_=True), pipe.db.user_names()
     linked = [((ao, a), (bo, b)) for ao, a, bo, b in pipe.conn.execute("SELECT a_owner, a, b_owner, b FROM almanac.same_face WHERE waiting = '{}'")]
     rows = [(o, p, given.get((o, p), n), k, v) for o, p, n, k, v in pipe.db.average_faces(FACES)]
+    alone, since = tagged.looks(pipe)
+    linked += since
     there, said = {(r[0], r[1]) for r in rows}, {*given, *(x for two in linked for x in two)}  # what somebody said counts for a face in few photos too
     rows += [(o, p, given.get((o, p), n), k, v) for o, p, n, k, v, _ in pipe.db.named_looks([p for _, p in said]) if (o, p) in said - there]
+    rows += alone
     seen = Counter(_first(n) for n in users.values())
     accounts = {_first(n): (u, n.strip()) for u, n in users.items() if n.strip() and seen[_first(n)] == 1}
     apart = {frozenset(x) for x in pipe.conn.execute("SELECT a, b FROM almanac.not_same")}
-    out = {k: (k[1], n) for k, n in given.items()}
+    out = {k: (k[1], n) for k, n in given.items()} | {(o, p): (p, n) for o, p, n, *_ in alone}
     if pipe.settings.same_people:
         found = groups(rows, apart, linked + [((rows[g[0]][0], rows[g[0]][1]), (rows[i][0], rows[i][1])) for g in joined(rows) for i in g[1:]])
     else:

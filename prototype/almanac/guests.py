@@ -11,7 +11,7 @@ from uuid import UUID
 
 import httpx
 
-from almanac import late, lend, mail, people, readers, taxonomy, vault
+from almanac import late, lend, mail, people, readers, tagged, taxonomy, vault
 from almanac.jobs import NotReady, Queue
 from almanac.publish import albums
 from almanac.source.api import ImmichAPI
@@ -41,8 +41,10 @@ def keep(pipe, user: UUID, body: dict) -> str:
     if not name or not ADDRESS.fullmatch(email):
         raise ValueError("a name and a mail address, please")
     face = (UUID(str(body["owner"])), UUID(str(body["person"]))) if body.get("person") else (None, None)
-    if face[1] and not pipe.db.person_names([face[1]]).get(face) and face not in {(o, p) for o, p in pipe.conn.execute("SELECT owner_id, person FROM almanac.person_name")}:
-        raise ValueError("this face has no name in that library")
+    # Also one whose name comes from another library, where the same person was named: the page shows them by it.
+    if face[1] and not pipe.db.person_names([face[1]]).get(face) and not pipe.conn.execute("SELECT 1 FROM almanac.person_name WHERE (owner_id, person) = (%(o)s, %(p)s) UNION ALL "
+                                                                                           "SELECT 1 FROM almanac.face_name WHERE (owner_id, person) = (%(o)s, %(p)s) AND name <> ''", {"o": face[0], "p": face[1]}).fetchone():
+        raise ValueError("this face has no name yet")
     if body.get("id"):
         row = pipe.conn.execute("UPDATE almanac.contact SET name=%s, email=%s, person_owner=COALESCE(%s, person_owner), person=COALESCE(%s, person) WHERE id=%s RETURNING id", (name, email, *face, UUID(str(body["id"])))).fetchone()
     else:
@@ -147,9 +149,20 @@ def _seen(pipe, user: UUID, only: str | None = None) -> tuple[dict, list]:
     return trips, [x for x in pipe.db.faces_on(list(open_))]
 
 
+def open_on(pipe, user: UUID, trip: str) -> set[UUID]:
+    """The photos of one trip this person can open."""
+    return pipe.db.visible_to(user, [a for a, in pipe.conn.execute("SELECT a.asset_id FROM almanac.trip_moment x JOIN almanac.moment_asset a ON a.moment_id = x.moment_id JOIN almanac.trip t ON t.id = x.trip_id "
+                                                                   "WHERE t.id=%s AND %s = ANY(t.members) AND a.left_out IS NULL", (trip, user))])
+
+
 def faces_open(pipe, user: UUID) -> dict[UUID, UUID]:
     """{person: in whose library} of every face this person may see a picture of: from trips they were on."""
     return {p: o for _, o, p in _seen(pipe, user)[1]}
+
+
+def faces_on(pipe, user: UUID, trip: str | None) -> set[tuple[UUID, UUID]]:
+    """Whoever is on a trip of this person, also on one that is a part of another."""
+    return {(o, p) for _, o, p in _seen(pipe, user, trip)[1]} if trip else set()
 
 
 def link(pipe, user: UUID, body: dict) -> dict:
@@ -217,6 +230,11 @@ class Crowd:
             self.name[a] = self.name.get(a) or self.name[w]
         self.who = {f: alias.get(w, w) for f, w in by.items()}
 
+    def faces_of(self, key: UUID) -> list[tuple[UUID, UUID]]:
+        """All faces of whoever this is, by their account or by one of the faces."""
+        who = key if key in self.who.values() else next((w for (_, p), w in self.who.items() if p == key), None)
+        return [f for f, w in self.who.items() if w == who]
+
     def row(self, who: UUID, faces: dict[tuple[UUID, UUID], int]) -> dict:
         """What a page tells of somebody. The face to show, and to keep an address with: one that has the name in its own library, before one that
         only looks like it."""
@@ -230,9 +248,9 @@ def address_of(kept: list[dict], who: UUID, row: dict) -> dict | None:
     return next((k for k in kept if k["same"] in (str(who), row["person"])), None) or next((k for k in kept if k["name"].casefold() == row["name"].casefold()), None)
 
 
-def company(pipe, user: UUID, asked: set[UUID] = frozenset(), trip: str | None = None) -> dict:
+def company(pipe, user: UUID, asked: set[UUID] = frozenset(), trip: str | None = None, seen=frozenset) -> dict:
     """Everybody recognised on this person's trips: who has an account, who has an address here, and who is still without a name. asked: who has
-    to agree to what was joined just now. trip: only of this one."""
+    to agree to what was joined just now. trip: only of this one. seen(): the faces this person can see anywhere."""
     trips, faces = _seen(pipe, user, trip)
     c, crowd = pipe.conn, Crowd(pipe, user, {(o, p) for _, o, p in faces})
     users, where, them = crowd.users, defaultdict(set), {}
@@ -260,7 +278,9 @@ def company(pipe, user: UUID, asked: set[UUID] = frozenset(), trip: str | None =
                 out["unnamed"].append({**row, "of": "" if o == user else users.get(o, ""), "may": may})
     for v in out.values():
         v.sort(key=lambda r: (-len(r["trips"]), -r["photos"]))
-    return {"people": out["people"], "accounts": out["accounts"], "unnamed": out["unnamed"][:120], "contacts": kept, "names": people.kept(pipe, user, pipe.db.is_admin(user)), "same": pipe.settings.same_people, "asks": people.asks(pipe, user, {(o, p) for _, o, p in faces}), "open": pipe.settings.join_faces, "asked": sorted(users.get(o, "") for o in asked)}
+    if trip:
+        out["loose"] = tagged.loose(pipe, user, open_on(pipe, user, trip), [o for o, in c.execute("SELECT unnest(members) FROM almanac.trip WHERE id=%s", (trip,))], lambda: {(o, p) for _, o, p in faces} | set(seen()))
+    return {"loose": out.get("loose", []), "people": out["people"], "accounts": out["accounts"], "unnamed": out["unnamed"][:120], "contacts": kept, "names": people.kept(pipe, user, pipe.db.is_admin(user)), "same": pipe.settings.same_people, "asks": people.asks(pipe, user, {(o, p) for _, o, p in faces}), "open": pipe.settings.join_faces, "asked": sorted(users.get(o, "") for o in asked)}
 
 
 # --- the worker's part -------------------------------------------------------------------------------------------

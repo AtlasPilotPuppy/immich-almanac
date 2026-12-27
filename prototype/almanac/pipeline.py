@@ -15,7 +15,7 @@ import numpy as np
 import psycopg
 from psycopg.types.json import Jsonb
 
-from almanac import choose, compose, detect, graph, groups, health, household, instance, late, lend, people, places, profile, readers, region, taxonomy
+from almanac import choose, compose, detect, graph, groups, health, household, instance, late, lend, people, places, profile, readers, region, tagged, taxonomy
 from almanac.config import Settings, cloud_allowed
 from almanac.jobs import Queue
 from almanac.context import seconds
@@ -65,6 +65,7 @@ class Pipeline:
     def __init__(self, settings: Settings, db: ImmichDB, conn: psycopg.Connection, index=None):
         self.settings, self.db, self.conn = instance.over(settings, conn), db, conn
         db.called = lambda owner=None: people.names(conn, owner)
+        db.tags = lambda: tagged.rows(conn)
         db.lent, db.settle = lambda: lend.rows(conn, self.settings), lambda here, gone: lend.settle(conn, here, gone)
         self.sheets = settings.data_dir / "sheets"
         self.sheets.mkdir(parents=True, exist_ok=True, mode=0o700)

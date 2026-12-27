@@ -2,7 +2,6 @@
 import { useState } from "react";
 import { Check, ImageOff, Info, Minus, Plus } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
@@ -28,15 +27,11 @@ export const Loading = ({ tall = false }: { tall?: boolean }) => <div className=
 export const Nothing = ({ children }: { children: React.ReactNode }) => <Card><CardContent className="grid place-items-center gap-3 py-10 text-center text-sm text-muted-foreground">{children}</CardContent></Card>;
 
 /** A picture from this person's own library, through the server. It leaves a quiet box behind when it may not be shown any more. */
-export function Photo({ src, alt, className, eager }: { src: string; alt: string; className?: string; eager?: boolean }) {
+export function Photo({ src, alt, className, eager, onLoad }: { src: string; alt: string; className?: string; eager?: boolean; onLoad?: () => void }) {
   const [gone, setGone] = useState("");
   if (gone === src) return <span className={cn("grid place-items-center bg-muted text-muted-foreground", className)}><ImageOff className="size-5" /><span className="sr-only">This picture cannot be shown</span></span>;
   // eslint-disable-next-line @next/next/no-img-element
-  return <img src={src} alt={alt} loading={eager ? "eager" : "lazy"} onError={() => setGone(src)} className={cn("bg-muted", className)} />;
-}
-
-export function Large({ src, alt, about, close }: { src: string | null; alt: string; about?: string; close: () => void }) {
-  return <Dialog open={!!src} onOpenChange={(o) => !o && close()}><DialogContent className="w-fit max-w-[96vw] gap-2 p-2 sm:max-w-[96vw]"><DialogTitle className="sr-only">{alt}</DialogTitle><DialogDescription className={about ? "order-last px-2 pb-1" : "sr-only"}>{about ?? "The photo in large"}</DialogDescription>{src && <Photo eager src={src} alt={alt} className="max-h-[86vh] w-auto max-w-full rounded-lg object-contain" />}</DialogContent></Dialog>;
+  return <img src={src} alt={alt} loading={eager ? "eager" : "lazy"} onLoad={onLoad} onError={() => { setGone(src); onLoad?.(); }} className={cn("bg-muted", className)} />;
 }
 
 /** A photo or a sheet one can mark by a click. */
