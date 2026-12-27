@@ -31,7 +31,12 @@ def all_worth_it(monkeypatch):
     monkeypatch.setitem(choose.RULES, "send", 0)
 
 
+def an_admin(world, user):  # noqa: F811
+    world.conn.execute('UPDATE public."user" SET "isAdmin"=true WHERE id=%s', (user,))
+
+
 def ready(world):  # noqa: F811
+    an_admin(world, world.a)
     world.settings = world.pipe.settings = replace(world.settings, critics=["x", "y"])
     frames = burst(world)
     world.consent(world.a, world.b)

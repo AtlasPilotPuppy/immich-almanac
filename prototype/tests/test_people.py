@@ -1,0 +1,114 @@
+"""One person in several libraries, names given on the page, and how much somebody matters."""
+from dataclasses import replace
+from uuid import UUID, uuid4
+
+import numpy as np
+import pytest
+
+from almanac import people, profile
+from almanac.web import Site
+
+from test_pipeline import FAR, world  # noqa: F401
+
+
+def face(seed, near=None, off=0.3):
+    v = np.random.default_rng(seed).normal(size=512)
+    v /= np.linalg.norm(v)
+    return v if near is None else near + off * v
+
+
+def test_who_is_alike_is_one_person_but_never_two_of_one_library():
+    a, b, mom, bob = 1, 2, face(1), face(2)
+    rows = [(a, 10, "Mom", 50, mom), (a, 11, "Bob", 9, bob), (b, 20, "Ann Lee", 40, face(3, mom)), (b, 21, "", 8, face(4, bob)), (b, 22, "Zoe", 8, face(5))]
+    assert people.groups(rows, set()) == [[0, 2], [1, 3], [4]]
+    assert people.groups(rows, {frozenset((10, 20))}) == [[0], [1, 3], [2], [4]], "somebody said they are two"
+    twins = [(a, 10, "Tim", 50, mom), (a, 11, "Tom", 50, face(6, mom, 0.1)), (b, 20, "Tim", 40, face(7, mom, 0.1))]
+    assert all(not {0, 1} <= set(g) for g in people.groups(twins, set()))
+
+
+def test_the_one_name_is_the_accounts_or_the_one_most_people_would_use():
+    row = lambda name, n=9: (1, 2, name, n, None)
+    ann = (UUID(int=5), "Ann")
+    assert people.called([row("Mom"), row("ann lee")], {"ann": ann}) == ann
+    assert people.called([row("Grandpa Joe", 90), row("Joe Lee")], {})[1] == "Joe Lee" and people.called([row("Mom")], {})[1] == "Mom"
+    assert people.called([row("")], {}) == (None, "")
+
+
+@pytest.fixture
+def two(world):  # noqa: F811
+    """The same person in two libraries, named in one."""
+    world.pipe.settings = replace(world.pipe.settings, same_people=True)
+    them = face(1)
+
+    def seen(owner, name, look, n=6):
+        group, = world.conn.execute('INSERT INTO public.person_group (id, "clusterGroupId") SELECT %s, "clusterGroupId" FROM public."user" WHERE id=%s RETURNING id', (uuid4(), owner)).fetchone()
+        world.conn.execute('INSERT INTO public.person ("ownerId", "personGroupId", name, "thumbnailPath") VALUES (%s,%s,%s,%s)', (owner, group, name, "/x.jpg"))
+        for i in range(n):
+            photo, f = world.photo(owner, 31, FAR, "Faraway", "Beyond", minutes=20 + i), uuid4()
+            world.conn.execute('INSERT INTO public.asset_face (id, "assetId", "ownerId", "personGroupId", "assetVisibility") VALUES (%s,%s,%s,%s,\'timeline\')', (f, photo, owner, group))
+            world.conn.execute('INSERT INTO public.face_search ("faceId", embedding) VALUES (%s,%s::real[]::halfvec)', (f, [float(x) for x in face(100 + i, look)]))
+        return group
+    return world, seen(world.a, "Aunt Mia", them), seen(world.b, "", face(2, them)), seen(world.b, "Leo", face(9))
+
+
+def test_a_name_given_in_one_library_counts_in_the_other(two):
+    world, mine, theirs, leo = two
+    named = lambda o: {n for *_, n in world.pipe.db.named_faces(o, world.pipe.settings.date_floor)}
+    assert named(world.b) == {"Leo"}
+    people.refresh(world.pipe)
+    assert named(world.b) == {"Leo", "Aunt Mia"} and "aunt mia" in world.pipe.db.names_of({str(theirs)})
+    site = Site(world.pipe, world.b)
+    shown = site.post("faces", {})
+    assert [x["person"] for x in shown["unnamed"]] == [str(theirs)] and shown["unnamed"][0]["others"] == [{"user": str(world.a), "person": str(mine), "name": "Aunt Mia"}]
+    assert len(site.post("faces", {"person": str(theirs), "photos": True})["photos"]) == 6
+    # Named here: it counts at once, for both, and waits for the worker to write it into Immich.
+    said = site.post("faces", {"person": str(theirs), "name": " Mia  Lee "})
+    assert "Mia Lee" in {x["name"] for x in said["named"]} and named(world.a) == {"Mia Lee"} and named(world.b) == {"Leo", "Mia Lee"}
+    assert world.conn.execute("SELECT count(*) FROM almanac.job WHERE kind='name'").fetchone()[0] == 1
+    site.post("faces", {"person": str(theirs), "not": str(mine)})
+    assert named(world.a) == {"Aunt Mia"} and named(world.b) == {"Leo", "Mia Lee"}
+    with pytest.raises(ValueError):
+        site.post("faces", {"person": str(mine), "name": "Not mine"})
+    world.pipe.settings = replace(world.pipe.settings, same_people=False)
+    people.refresh(world.pipe)
+    assert named(world.a) == {"Aunt Mia"}
+
+
+def test_somebodys_pictures_are_for_the_owner_of_the_library_only(two, monkeypatch):
+    world, mine, *_ = two
+    photo, = world.pipe.db.photos_of(world.a, mine, 2)[:1]
+    for user, ok in ((world.a, True), (world.b, False)):
+        asked = []
+        monkeypatch.setattr(world.pipe.db, "thumbnails", lambda ids: asked.append(ids) or [None])
+        Site(world.pipe, user).picture(f"mine/{photo}.jpg")
+        assert bool(asked) == ok
+
+
+def test_a_name_goes_into_immich_with_a_key_that_may(two, monkeypatch):
+    import httpx
+    world, mine, *_ = two
+    people.name(world.pipe, world.a, mine, "Mia")
+    state, sent = lambda: world.conn.execute("SELECT state FROM almanac.person_name").fetchone()[0], []
+
+    class Api:
+        may = False
+
+        def __init__(self, *_): pass
+        def me(self): return str(world.a)
+
+        def name_person(self, person, name):
+            if not self.may:
+                raise httpx.HTTPStatusError("no", request=httpx.Request("PUT", "http://x"), response=httpx.Response(403))
+            sent.append((person, name))
+    monkeypatch.setattr(people, "ImmichAPI", Api)
+    people.do(world.conn, world.pipe.settings, "key", world.a, mine)
+    assert state() == "here" and not sent
+    people.name(world.pipe, world.a, mine, "Mia")
+    Api.may = True
+    people.do(world.conn, world.pipe.settings, "key", world.a, mine)
+    assert state() == "made" and sent == [(str(mine), "Mia")]
+
+
+def test_how_much_somebody_matters_follows_from_who_they_are_unless_one_says():
+    p = profile.Profile(relations={"a": "partner", "b": "aunt", "c": "friend"}, closeness={"b": 2})
+    assert [profile.close(p, x) for x in "abc"] == [2, 2, 0]

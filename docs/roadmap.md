@@ -46,12 +46,16 @@ Videos join moments by time and place from Phase 3; video analysis comes after P
 Built: an album has a size (`trip.size`, by itself 8 photos a day and at most 100; 20 a day for a part); prints cover every big occasion, then what the
 trip was about, then views; albums of a journey and its parts are made together; an album that was asked for or made can still be changed, and
 the one in Immich follows on request, asked by anybody who was on the trip; whose a shared album is follows a rule on the Settings page
-(`album_owner`: whoever has the most photos in it, whoever asks, or one named person); photos that turn up later wait beside a made album; Immich keys are kept encrypted in Almanac's own database (`almanac/vault.py`). Rules: `contracts/worth.toml`.
+(`album_owner`: whoever has the most photos in it, or took the most on the trip, whoever asks, or one named person, with a rule for trips that person was not on); photos that turn up later wait beside a made album; Immich keys are kept encrypted in Almanac's own database (`almanac/vault.py`). Rules: `contracts/worth.toml`.
 A print is in the album too. How many prints an occasion gets follows how much it matters; those that just missed it are listed as "Nearly a print" for a person
 to decide. Each photo shows what spoke for it (`trip_asset.facts`), can be scored by hand, and every list can be sorted. Photos nobody wrote about take the
 occasion of somebody else's of the same hour and place. With `write_back`, scores go into Immich as tags and stars (`publish/scores.py`); with
 `send_shared`, photos others put into a shared album of a trip are scored, labelled and written about too. Photos of somebody who was there but shared none are offered on the trip's page, and with `admins_lend` an admin
-can say yes for them (`almanac/lend.py`); guests' photos go into the album with the guest's own key. A run can be told to start later (`work.starts_at`). Next:
+can say yes for them (`almanac/lend.py`); guests' photos go into the album with the guest's own key. A run can be told to start later (`work.starts_at`).
+Photos of people in `auto_add`, or who said yes themselves, count on the trips of the others who were there (`lent.state='here'`, sorted in at the end of a run's sorting). Albums people
+made are linked to a trip instead of naming it (`almanac/linked.py`), what a day was can be said (`day_name`), a festival kept a day or two off is known by its signs (`days.toml`), and earlier words can be put back (`trip_words`). With `same_people`, one person in
+several libraries is one person (`almanac/people.py`); people are named on the Library check page with their pictures in view. Those closest to somebody count in the worth of a photo
+also at home (`Profile.closeness`). Next:
 - Very small trips (under 8 photos) into one album a year.
 - Propose albums to people in their own Immich.
 - Make the Immich key at sign-in, with the person's yes, instead of asking them to paste one.

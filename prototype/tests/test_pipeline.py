@@ -370,6 +370,11 @@ def test_whose_an_album_is_follows_the_rule_and_everybody_on_the_trip_can_change
     assert pipe.album_owner(tid, group.members, least) == least
     rule(str(least))
     assert pipe.album_owner(tid, group.members, most) == least
+    pipe.settings = replace(pipe.settings, album_owner=str(uuid4()), album_else="asked")
+    assert pipe.album_owner(tid, group.members, least) == least and pipe.album_owner(tid, group.members, most) == most, "the chosen person was not there"
+    rule("taken")
+    assert pipe.album_owner(tid, group.members, least) in group.members
+    rule(str(least))
     has(most)
     assert pipe.album_owner(tid, group.members, most) == most, "somebody without a key cannot have an album made"
     has(world.a, world.b)

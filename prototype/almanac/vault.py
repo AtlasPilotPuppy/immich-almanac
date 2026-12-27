@@ -13,6 +13,7 @@ from almanac.config import Settings, immich_key, immich_people
 
 ALBUMS = {"user.read", "album.create", "album.read", "album.update", "album.delete", "albumAsset.create", "albumAsset.delete", "albumUser.create", "asset.read", "asset.share", "activity.statistics"}
 SCORES = {"tag.create", "tag.read", "tag.asset", "asset.update"}
+NAMES = {"person.update"}  # names given on the page
 STACKS = {"stack.create", "stack.read", "stack.delete", "asset.update"}
 
 
@@ -50,7 +51,7 @@ def check(url: str | None, key: str, user: UUID, transport: httpx.BaseTransport 
         raise ValueError("Immich did not answer") from None
     if who != user:
         raise ValueError("this key belongs to somebody else")
-    if too := may - ALBUMS - STACKS - SCORES:
+    if too := may - ALBUMS - STACKS - SCORES - NAMES:
         raise ValueError(f"this key may do more than Almanac needs: make one without {', '.join(sorted(too)[:5])}")
     if missing := ALBUMS - may:
         raise ValueError(f"this key also needs: {', '.join(sorted(missing))}")
@@ -88,4 +89,4 @@ def state(conn, user: UUID) -> dict:
     """For the page: whether albums can be made in this person's name, and where the key came from."""
     row = conn.execute("SELECT added_at, may FROM almanac.immich_key WHERE user_id=%s", (user,)).fetchone()
     told = conn.execute("SELECT about->'albums' ? %s FROM almanac.alive WHERE name='worker'", (str(user),)).fetchone()
-    return {"here": bool(row), "since": row and row[0].isoformat(), "stacks": bool(row and STACKS <= set(row[1])), "ready": bool(row or told and told[0]), "needs": sorted(ALBUMS), "for_stacks": sorted(STACKS), "scores": bool(row and SCORES <= set(row[1])), "for_scores": sorted(SCORES)}
+    return {"here": bool(row), "since": row and row[0].isoformat(), "stacks": bool(row and STACKS <= set(row[1])), "ready": bool(row or told and told[0]), "needs": sorted(ALBUMS), "for_stacks": sorted(STACKS), "names": bool(row and NAMES <= set(row[1])), "for_names": sorted(NAMES), "scores": bool(row and SCORES <= set(row[1])), "for_scores": sorted(SCORES)}

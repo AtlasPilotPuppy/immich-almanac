@@ -171,36 +171,77 @@ class ImmichDB:
                     WHERE x."albumId" = a.id AND s."deletedAt" IS NULL ORDER BY 1)
             FROM public.album a WHERE a."deletedAt" IS NULL ORDER BY a.id""").fetchall() + [(i, name, sorted({*who, o}), [o]) for i, name, who, o, *_ in self._lent()]
 
+    def albums_with(self, photos: list[UUID]) -> dict[UUID, tuple[int, int]]:
+        """{album: (how many of these photos are in it, how many it has)}"""
+        return {a: (n, of) for a, n, of in self.conn.execute("""SELECT x."albumId", count(*), (SELECT count(*) FROM public.album_asset y WHERE y."albumId" = x."albumId")
+            FROM public.album_asset x WHERE x."assetId" = ANY(%s) GROUP BY 1""", (photos,))}
+
     def album_members_of(self, album: UUID) -> set[str]:
         return {str(r[0]) for r in self.conn.execute('SELECT "assetId" FROM public.album_asset WHERE "albumId"=%s', (album,))} | {str(p) for r in self._lent() if r[0] == album for p in r[4]}
 
-    def people(self, owner: UUID) -> list[tuple[str, str, int, str]]:
-        """(person, name or '', photos, small face picture) for everyone recognised in one person's photos."""
-        return self.conn.execute("""SELECT p."personGroupId"::text, p.name, count(DISTINCT f."assetId"), p."thumbnailPath"
+    # {person: the name that counts for them} in one library, or in all: see almanac.people. Stands above what Immich has.
+    called = staticmethod(lambda owner=None: {})
+
+    def people(self, owner: UUID, own: bool = False) -> list[tuple[str, str, int, str]]:
+        """(person, name or '', photos, small face picture) for everyone recognised in one person's photos. own: only names they gave in Immich."""
+        said = {} if own else {str(p): n for p, n in self.called(owner).items()}
+        return [(p, said.get(p, name), n, pic) for p, name, n, pic in self.conn.execute("""SELECT p."personGroupId"::text, p.name, count(DISTINCT f."assetId"), p."thumbnailPath"
             FROM public.person p JOIN public.asset_face f ON f."personGroupId" = p."personGroupId" AND f."ownerId" = p."ownerId"
             WHERE p."ownerId"=%s AND NOT p."isHidden" AND f."deletedAt" IS NULL AND f."assetDeletedAt" IS NULL AND f."isVisible"
-              AND f."assetVisibility"='timeline' GROUP BY 1, 2, 4 ORDER BY 3 DESC""", (owner,)).fetchall()
+              AND f."assetVisibility"='timeline' GROUP BY 1, 2, 4 ORDER BY 3 DESC""", (owner,)).fetchall()]
+
+    def person_names(self, people: list[UUID]) -> dict[tuple[UUID, UUID], str]:
+        return {(o, p): n for o, p, n in self.conn.execute("""SELECT "ownerId", "personGroupId", name FROM public.person WHERE "personGroupId" = ANY(%s) AND name <> '' AND NOT "isHidden\"""", (people,))}
+
+    def persons_changed(self) -> dict[tuple[UUID, UUID], datetime]:
+        return {(o, p): at for o, p, at in self.conn.execute("""SELECT "ownerId", "personGroupId", "updatedAt" FROM public.person WHERE name <> ''""")}
+
+    def average_faces(self, least: int) -> list[tuple[UUID, UUID, str, int, list[float]]]:
+        """(owner, person, name or '', faces, the average of Immich's face vectors) of everybody seen at least so often."""
+        return self.conn.execute("""SELECT p."ownerId", p."personGroupId", p.name, count(*), avg(s.embedding)::real[]
+            FROM public.person p JOIN public.asset_face f ON f."personGroupId" = p."personGroupId" AND f."ownerId" = p."ownerId" JOIN public.face_search s ON s."faceId" = f.id
+            WHERE NOT p."isHidden" AND f."deletedAt" IS NULL AND f."assetDeletedAt" IS NULL AND f."isVisible" AND f."assetVisibility" = 'timeline'
+            GROUP BY 1, 2, 3 HAVING count(*) >= %s ORDER BY 1, 2""", (least,)).fetchall()
+
+    def face_picture(self, owner: UUID, person: UUID) -> str | None:
+        row = self.conn.execute("""SELECT "thumbnailPath" FROM public.person WHERE "ownerId"=%s AND "personGroupId"=%s AND NOT "isHidden\"""", (owner, person)).fetchone()
+        return row and row[0]
+
+    def photos_of(self, owner: UUID, person: UUID, most: int) -> list[UUID]:
+        """Some of one person's own photos of somebody, spread over the years."""
+        rows = [r[0] for r in self.conn.execute("""SELECT a.id FROM public.asset a WHERE a."ownerId"=%s AND a."deletedAt" IS NULL AND a.visibility='timeline' AND a.type='IMAGE' AND EXISTS (SELECT 1 FROM public.asset_face f
+            WHERE f."assetId" = a.id AND f."personGroupId"=%s AND f."deletedAt" IS NULL AND f."isVisible") ORDER BY a."localDateTime", a.id""", (owner, person))]
+        return rows if len(rows) <= most else [rows[i * (len(rows) - 1) // (most - 1)] for i in range(most)]
+
+    def first_seen(self, owner: UUID) -> dict[str, str]:
+        """{person: month of the first photo of them}, "2019-07", from photos that name their camera (a copy without one often has the day it was copied): the second day counts, as one alone may be a mistake."""
+        return dict(self.conn.execute("""SELECT person, to_char(COALESCE((array_agg(d ORDER BY d))[2], min(d)), 'YYYY-MM') FROM (
+            SELECT DISTINCT f."personGroupId"::text AS person, a."localDateTime"::date AS d FROM public.asset_face f JOIN public.asset a ON a.id = f."assetId" JOIN public.asset_exif e ON e."assetId" = a.id
+            WHERE f."ownerId"=%s AND f."deletedAt" IS NULL AND f."isVisible" AND a."deletedAt" IS NULL AND a.visibility='timeline' AND e.make <> '') x GROUP BY 1""", (owner,)).fetchall())
 
     def names_of(self, people: set[str]) -> set[str]:
         """Names given to these persons, in lower case."""
-        return {r[0].casefold() for r in self.conn.execute(
+        return {n.casefold() for p, n in self.called().items() if str(p) in people} | {r[0].casefold() for r in self.conn.execute(
             """SELECT name FROM public.person WHERE "personGroupId" = ANY(%s::uuid[]) AND name <> ''""", (sorted(people),))} if people else set()
 
     def named_faces(self, owner: UUID, since: date) -> list[tuple[str, str, str]]:
-        """(photo, person, name) for people this person has named."""
-        return self.conn.execute("""SELECT f."assetId"::text, p."personGroupId"::text, p.name
+        """(photo, person, name) for everybody who has a name here."""
+        said = self.called(owner)
+        return self.conn.execute("""SELECT f."assetId"::text, p."personGroupId"::text, COALESCE(s.name, p.name)
             FROM public.asset_face f JOIN public.person p ON p."personGroupId" = f."personGroupId" AND p."ownerId" = f."ownerId"
-            JOIN public.asset a ON a.id = f."assetId"
-            WHERE f."ownerId"=%s AND p.name <> '' AND NOT p."isHidden" AND f."deletedAt" IS NULL AND f."isVisible"
-              AND a."localDateTime" >= %s""", (owner, since)).fetchall()
+            JOIN public.asset a ON a.id = f."assetId" LEFT JOIN unnest(%s::uuid[], %s::text[]) AS s(person, name) ON s.person = p."personGroupId"
+            WHERE f."ownerId"=%s AND COALESCE(s.name, p.name) <> '' AND NOT p."isHidden" AND f."deletedAt" IS NULL AND f."isVisible"
+              AND a."localDateTime" >= %s""", (list(said), list(said.values()), owner, since)).fetchall()
 
     def faces(self, owner: UUID, since: date) -> list[tuple[str, str | None]]:
         """(photo, person name or None) for every visible face."""
-        return self.conn.execute("""SELECT f."assetId"::text, NULLIF(p.name, '')
+        said = self.called(owner)
+        return self.conn.execute("""SELECT f."assetId"::text, NULLIF(COALESCE(s.name, p.name), '')
             FROM public.asset_face f JOIN public.asset a ON a.id = f."assetId"
             LEFT JOIN public.person p ON p."personGroupId" = f."personGroupId" AND p."ownerId" = f."ownerId"
+            LEFT JOIN unnest(%s::uuid[], %s::text[]) AS s(person, name) ON s.person = f."personGroupId"
             WHERE f."ownerId"=%s AND f."deletedAt" IS NULL AND f."isVisible" AND a."deletedAt" IS NULL
-              AND a.visibility='timeline' AND a.type='IMAGE' AND a."localDateTime" >= %s""", (owner, since)).fetchall()
+              AND a.visibility='timeline' AND a.type='IMAGE' AND a."localDateTime" >= %s""", (list(said), list(said.values()), owner, since)).fetchall()
 
     def text_lengths(self, owner: UUID, since: date) -> dict[str, int]:
         """{photo: characters Immich read in it}. Only the amount leaves the database, never the text."""

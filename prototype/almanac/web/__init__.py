@@ -23,7 +23,7 @@ from uuid import UUID
 
 import psycopg
 
-from almanac import captions, choose, compose, costs, graph, instance, lend, profile, tags, taxonomy, vault, work, worth
+from almanac import captions, choose, compose, costs, graph, instance, lend, linked, people, profile, tags, taxonomy, vault, work, worth
 from almanac.jobs import Queue
 from almanac.ledger import Ledger
 from almanac.pipeline import Pipeline
@@ -215,7 +215,7 @@ class Site:
         route = self.pipe.route(self.user)
         return {"version": VERSION, "user": str(self.user), "names": self.names, "groups": [
                     {"source": g.source, "members": [str(m) for m in g.members]} for g in self.groups],
-                "profile": {k: getattr(p, k) for k in ("hobbies", "own", "household", "apart", "relations", "periods", "route", "places", "names", "signs", "judge_names", "graph", "score", "done", "consent")}, "scoring": {"to": score.to(s), "what": ask.WHAT, "usd": score.usd(s) if score.judges(s) else 0, "on": score.standing(s, p), "least": score.least(replace(s, least=None)) if score.judges(s) else 0}, "everyone": instance.shown(s), "graph": graph.summary(self.pipe.conn, self.user),
+                "profile": {k: getattr(p, k) for k in ("hobbies", "own", "household", "apart", "relations", "periods", "route", "places", "names", "signs", "judge_names", "graph", "score", "closeness", "share_trips", "done", "consent")}, "admin": self.pipe.db.is_admin(self.user), "adding": sorted(map(str, lend.adding(self.pipe.conn, self.pipe.settings))), "scoring": {"to": score.to(s), "what": ask.WHAT, "usd": score.usd(s) if score.judges(s) else 0, "on": score.standing(s, p), "least": score.least(replace(s, least=None)) if score.judges(s) else 0}, "everyone": instance.shown(s), "graph": graph.summary(self.pipe.conn, self.user),
                 "alerts": profile.alerts(p, s, self.pipe.cloud_allowed(self.user)), "consent_default": s.consent_mode.value,
                 "activities": taxonomy.activities(own), "facets": taxonomy.facets(own, for_provider=True),
                 "routes": {k: {"about": r.about, "models": r.models, "how": r.how, "usd": s.usd_per_set(k)} for k, r in s.routes.items()},
@@ -239,6 +239,10 @@ class Site:
             if not self._cover(of[1], asset):
                 return None
             path = (self.pipe.db.previews if kind == "hero" else self.pipe.db.thumbnails)([asset])[0]
+            path = path and map_path(path, self.pipe.settings.path_map)
+            return Path(path).read_bytes() if path and Path(path).is_file() else None
+        if kind in ("face", "mine") and re.fullmatch(r"[0-9a-f-]{36}", key):  # of their own library only
+            path = self.pipe.db.face_picture(self.user, UUID(key)) if kind == "face" else self.pipe.db.thumbnails([UUID(key)])[0] if self.pipe.db.owners_of([UUID(key)]) == {self.user} and self.pipe.db.visible_to(self.user, [UUID(key)]) else None
             path = path and map_path(path, self.pipe.settings.path_map)
             return Path(path).read_bytes() if path and Path(path).is_file() else None
         if kind == "people":
@@ -392,9 +396,11 @@ class Site:
             return {"ok": True}
         if path == "profile":
             now = profile.load(self.pipe.conn, self.user)
-            p = profile.clean({"apart": now.apart, "relations": now.relations, "periods": now.periods, "names": now.names, "signs": now.signs, "judge_names": now.judge_names, "graph": now.graph, "score": now.score} | body | {"voice": now.voice, "voices": now.voices}, self.pipe.settings)
+            p = profile.clean({"apart": now.apart, "relations": now.relations, "periods": now.periods, "names": now.names, "signs": now.signs, "judge_names": now.judge_names, "graph": now.graph, "score": now.score, "closeness": now.closeness, "share_trips": now.share_trips} | body | {"voice": now.voice, "voices": now.voices}, self.pipe.settings)
             p.stacks, p.bursts = now.stacks, now.bursts
             profile.save(self.pipe.conn, self.user, p)
+            if self.user not in lend.adding(self.pipe.conn, self.pipe.settings):
+                lend.withdraw(self.pipe, self.user)
             if p.graph and not now.graph:  # from now on with every run
                 graph.update(self.pipe, self.user)
             return self.state()
@@ -417,11 +423,42 @@ class Site:
                 raise ValueError("not a trip of yours")
             choose.resize(self.pipe, trip, body.get("n"))
             return {"trip": self.pipe.trip(trip, viewer=self.user)}
-        if path == "everyone":  # whoever runs this page runs the server; there is no login of others yet
-            if body.get("album_owner", "most") not in ("most", "asked", *map(str, self.pipe.db.user_names())):
+        if path == "faces":
+            if body.get("person"):
+                person = UUID(str(body["person"]))
+                if body.get("photos"):
+                    return {"photos": [str(a) for a in self.pipe.db.photos_of(self.user, person, 24)]}
+                if body.get("not"):
+                    people.not_same(self.pipe, self.user, person, UUID(str(body["not"])))
+                else:
+                    people.name(self.pipe, self.user, person, body.get("name") or "")
+            return people.shown(self.pipe, self.user)
+        if path == "adding":
+            who = UUID(str(body["user"]))
+            if not self.pipe.db.is_admin(self.user) or who not in self.pipe.db.user_names():
+                raise ValueError("only an admin of Immich chooses for others")
+            instance.put(self.pipe.conn, self.user, auto_add=sorted(set(self.pipe.settings.auto_add) - {str(who)} | ({str(who)} if body.get("on") is True else set())))
+            self.pipe.settings = instance.over(self.pipe.settings, self.pipe.conn)
+            if who not in lend.adding(self.pipe.conn, self.pipe.settings):
+                lend.withdraw(self.pipe, who)
+            return self.state()
+        if path == "day":
+            tid = str(body["trip"])
+            if not any(self.user in g.members and self._may(g, tid, "save") for g in self.groups) or not (row := self.pipe.conn.execute("SELECT first_day, last_day FROM almanac.trip WHERE id=%s", (tid,)).fetchone()) or row[0] != row[1]:
+                raise ValueError("a day of a trip you were on")
+            if "name" in body:
+                compose.say_day(self.pipe.conn, self.user, row[0], str(body["name"] or ""))
+            return compose.day(self.pipe, tid)
+        if path == "everyone":
+            if body.get("album_owner", "most") not in (*instance.RULES, *map(str, self.pipe.db.user_names())):
                 raise ValueError("choose somebody who has an account in Immich")
+            now = instance.shown(self.pipe.settings)
+            if any(body.get(k, now[k]) != now[k] for k in instance.OPENS) and not self.pipe.db.is_admin(self.user):
+                raise ValueError("only an admin of Immich changes who sees and sends what")
             instance.save(self.pipe.conn, self.pipe.settings, self.user, body, lambda to, what: to == score.to(self.pipe.settings) and what == ask.WHAT)
             self.pipe.settings = instance.over(self.pipe.settings, self.pipe.conn)
+            if now["same_people"] != self.pipe.settings.same_people:
+                people.refresh(self.pipe)
             scores.queue(self.pipe.conn, self.pipe.settings.write_back)
             return self.state()
         if path == "costs":
@@ -462,6 +499,16 @@ class Site:
                 if self._may(g, str(body["id"]), body["action"]) and self.pipe.decide(str(body["id"]), g.members, body["action"], body.get("title"), body.get("description"), by=self.user):
                     return {"trip": self.pipe.trip(str(body["id"]), viewer=self.user)}
             raise ValueError("not an open proposal of yours")
+        if path in ("words", "albums"):
+            tid = str(body["trip"])
+            if not any(self._may(g, tid, "save") for g in self.groups):
+                raise ValueError("not a trip of yours")
+            if path == "albums":
+                if body.get("album"):
+                    linked.say(self.pipe, tid, self.user, UUID(str(body["album"])), body.get("linked") is True)
+                return {"albums": linked.shown(self.pipe, tid, self.user)}
+            return {"words": [{"title": t, "description": d, "by": by and str(by), "until": at.isoformat()} for t, d, by, at in
+                              self.pipe.conn.execute("SELECT title, description, said_by, until FROM almanac.trip_words WHERE trip_id=%s ORDER BY id DESC LIMIT 20", (tid,))]}
         if path == "voice":
             p = profile.load(self.pipe.conn, self.user)
             profile.choose_voice(p, str(body.get("voice") or ""), body.get("name"), body.get("prompt"))
@@ -512,7 +559,7 @@ class People:
 
 
 SHOWN = ("state", "progress", "trips", "sets", "captions", "quality", "stacks")
-SAID = ("profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "why", "lend", "score",
+SAID = ("profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "why", "lend", "faces", "words", "albums", "adding", "day", "score",
         "everyone", "costs", "keys", "size", "immich")
 COOKIE, MARK = "almanac", "almanac_away"
 WEB = Path(os.environ.get("ALMANAC_WEB") or Path(__file__).parents[3] / "web" / "out")  # the built pages: cd web && npm ci && npm run build

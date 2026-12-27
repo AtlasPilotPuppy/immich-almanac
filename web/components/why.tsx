@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import useSWR from "swr";
-import { BookImage, CalendarDays, Camera, ChevronLeft, ChevronRight, Loader2, Mountain, PartyPopper, Printer, Smile, Users, type LucideIcon } from "lucide-react";
+import { BookImage, CalendarDays, Camera, Check, ChevronLeft, ChevronRight, CircleDashed, EyeOff, Loader2, Mountain, PartyPopper, Plus, Printer, Smile, Users, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Toggle } from "@/components/ui/toggle";
@@ -76,9 +76,17 @@ function Judge({ d, save, change }: { d: Detail; save: (x: { score?: number; fee
 }
 
 /** Print and album are two things: a print is in the album too. */
+/** On the picture itself: where it goes. */
+export function State({ chosen }: { chosen: Pic["chosen"] }) {
+  const [text, Icon, look] = chosen === "print" ? (["Print and album", Printer, "bg-primary text-primary-foreground"] as const) : chosen === "album" ? (["Album", BookImage, "bg-primary text-primary-foreground"] as const) : chosen === "more" ? (["Not in yet", CircleDashed, "bg-background/90"] as const) : (["Left out", EyeOff, "bg-background/90 text-warn"] as const);
+  return <span className={`absolute top-2 left-2 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium shadow-sm ${look}`}><Icon className="size-3.5" />{text}</span>;
+}
+
 export function Choice({ p, pick }: { p: Pic; pick: (id: string, to: For) => void }) {
   const inside = p.chosen === "album" || p.chosen === "print";
-  return <div className="flex gap-1.5"><Toggle variant="outline" size="sm" className="flex-1" pressed={p.chosen === "print"} onPressedChange={(on) => pick(p.id, on ? "print" : "album")} aria-label="Print"><Printer />Print</Toggle><Toggle variant="outline" size="sm" className="flex-1" pressed={inside} onPressedChange={(on) => pick(p.id, on ? "album" : null)} aria-label="In the album"><BookImage />Album</Toggle></div>;
+  // Chosen: filled, with a tick. Not chosen: an empty outline with a plus. Never told apart by colour alone.
+  const look = "flex-1 text-muted-foreground data-[state=on]:border-primary data-[state=on]:bg-primary data-[state=on]:text-primary-foreground data-[state=on]:hover:bg-primary/85";
+  return <div className="flex gap-1.5"><Toggle variant="outline" size="sm" className={look} pressed={p.chosen === "print"} title={p.chosen === "print" ? "A print. Click: only in the album" : "Click: a print too"} onPressedChange={(on) => pick(p.id, on ? "print" : "album")} aria-label="Print">{p.chosen === "print" ? <Check /> : <Plus />}Print</Toggle><Toggle variant="outline" size="sm" className={look} pressed={inside} title={inside ? "In the album. Click: leave it out" : "Left out. Click: into the album"} onPressedChange={(on) => pick(p.id, on ? "album" : null)} aria-label="In the album">{inside ? <Check /> : <Plus />}Album</Toggle></div>;
 }
 
 /** One photo in large, and everything its choice was made from. Arrow keys go on. */

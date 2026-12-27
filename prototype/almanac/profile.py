@@ -20,6 +20,8 @@ class Profile:
     apart: list[str] = field(default_factory=list)      # asked about, and does not live here: not asked again
     relations: dict[str, str] = field(default_factory=dict)  # person or user id -> "mother"; only this person sees them
     periods: dict[str, list] = field(default_factory=dict)   # same ids -> ["2024-07", None]: from when, until when
+    closeness: dict[str, int] = field(default_factory=dict)  # same ids -> 0 to 2: how much a photo with them matters; without: by the relation
+    share_trips: bool | None = None                     # whether their photos of a trip are added for the others on it. None: as an admin chose
     route: str | None = None                            # which models to use; None: the instance default
     places: str | None = None                           # what a model may be told about places
     names: str | None = None                            # what writers of captions are told about people, and about signs
@@ -89,7 +91,18 @@ def clean(body: dict, settings: Settings) -> Profile:
                    relations={str(UUID(k)): v for k, x in list(dict(body.get("relations") or {}).items())[:200]
                               if (v := taxonomy.tidy(str(x)).casefold()[:30])},
                    periods={str(UUID(k)): months for k, x in list(dict(body.get("periods") or {}).items())[:200] if any(months := _months(x))}, route=route, places=places, names=names, signs=signs, judge_names=body.get("judge_names"), voice=body.get("voice"), voices=body.get("voices") or {},
+                   closeness={str(UUID(k)): n for k, n in list(dict(body.get("closeness") or {}).items())[:200] if type(n) is int and 0 <= n <= 2}, share_trips=body["share_trips"] if type(body.get("share_trips")) is bool else None,
                    graph=body.get("graph") is True, score=score, done=True, consent=consent)
+
+
+CLOSEST = {"partner", "wife", "husband", "spouse", "fiancé", "fiancée", "girlfriend", "boyfriend", "son", "daughter", "child"}
+NOT_KIN = {"friend", "colleague", "neighbour", "neighbor", "roommate", "coach", "teacher"}
+
+
+def close(p: Profile, who: str) -> int:
+    """How much a photo with this relative matters: 2 closest, 1 family, 0 like anybody one has named."""
+    rel = p.relations.get(who, "")
+    return p.closeness.get(who, 2 if rel in CLOSEST else 0 if rel in NOT_KIN else 1)
 
 
 def voices(p: Profile) -> dict[str, dict]:

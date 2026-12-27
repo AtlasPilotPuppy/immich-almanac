@@ -50,6 +50,7 @@ print_cm = [18, 13]    # and enough pixels for this size
 [reasons]
 group = { points = 2, says = "Everybody in one picture" }
 family = { points = 2, says = "Family you do not live with" }
+closest = { points = 1, says = "Somebody closest to you" }   # also at home, and besides family
 friends = { points = 1, says = "People you named" }
 together = { points = 1, says = "Several of your people in one picture" }
 birthday = { points = 2, says = "Somebody in it had their birthday" }

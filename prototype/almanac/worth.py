@@ -30,7 +30,7 @@ def reasons(pipe, user: UUID, ids: list[UUID]) -> dict[UUID, list[str]]:
             on[a][who] = name.strip()
         for name, day in pipe.db.birthdays({user}):
             born[name.strip()].add((day.month, day.day))
-    kin = _kin(pipe, me, {w: n for v in on.values() for w, n in v.items()})
+    kin, closest = _kin(pipe, me, {w: n for v in on.values() for w, n in v.items()})
     for a, moment, owner, at, context in rows:
         if any(d["likely"] for d in context.get("days", [])):
             out[a].add("day")
@@ -38,6 +38,8 @@ def reasons(pipe, user: UUID, ids: list[UUID]) -> dict[UUID, list[str]]:
             continue
         people, home = on[str(a)], profile.lived_with(me, f"{at:%Y-%m}")
         away = set(people) - home
+        if set(people) & closest:
+            out[a].add("closest")
         if away & kin:
             out[a].add("family")
         if away - kin - {str(user)}:
@@ -61,12 +63,13 @@ def reasons(pipe, user: UUID, ids: list[UUID]) -> dict[UUID, list[str]]:
     return {a: [k for k in RULES["reasons"] if k in v] for a, v in out.items()}
 
 
-def _kin(pipe, me, named: dict[str, str]) -> set[str]:
-    """The recognised people who are this person's relatives. A relative with an account here is marked by that account, not by a face:
+def _kin(pipe, me, named: dict[str, str]) -> tuple[set[str], set[str]]:
+    """The recognised people who are this person's relatives, and those closest to them. A relative with an account here is marked by that account, not by a face:
     then it is whoever this person named with the same first name."""
     first = lambda n: (n.casefold().split() or [""])[0]
-    accounts = {first(n) for i, n in pipe.db.user_names().items() if str(i) in me.relations} - {""}
-    return set(me.relations) | {w for w, n in named.items() if first(n) in accounts}
+    accounts = {first(n): profile.close(me, str(i)) for i, n in pipe.db.user_names().items() if str(i) in me.relations and first(n)}
+    near = {w: profile.close(me, w) for w in me.relations} | {w: accounts[first(n)] for w, n in named.items() if first(n) in accounts}
+    return {w for w, n in near.items() if n}, {w for w, n in near.items() if n == 2}
 
 
 def points(why=(), feeling: float | None = None) -> int:

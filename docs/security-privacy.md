@@ -34,7 +34,19 @@ never against that person's own no to the cloud. Tell the people on the server b
 **Photos somebody did not share.** A trip's page says how many photos somebody else took while with the people on it: from occasions where one of them was
 recognised, or close in time and place (closer in a large city). The usual way is to ask that person. With `admins_lend` (off by default) an admin of Immich (not just anybody with access to the page) can say yes for
 them: Almanac makes a shared album with these photos in that person's Immich, with their key, and records who said so (`almanac.lent`). From then on they count like
-any shared photos. Photos held back as private are never offered, and it can be taken back, which deletes the album unless somebody added to it.
+any shared photos. Photos held back as private are never offered, and it can be taken back: the photos leave every trip and the albums Almanac made, and the shared
+album is deleted, or, if somebody added to it, only these photos are taken out. What is held back after the yes does not go either.
+
+**Added by themselves.** For people an admin of Immich chose on the People page (`auto_add`, nobody by default), and for whoever switches it on under About you, the photos
+they took on a trip count for the others who were on it, without asking each time. When the trip has a shared album they are asked into it, see all of it, and their photos are
+added with their own key; an album that is in Immich already follows by itself. A person's own choice stands above the admin's: with a no their photos leave other people's trips at
+once, and nobody is asked into an album that holds photos of somebody who said no. Only admins of Immich change the settings that let people see or send more.
+
+**What people say about a trip.** Albums linked to a trip give their names to the caption writers, and so does what somebody says a day was. Both are only sent where names may be.
+
+**One person in several libraries.** Immich recognises faces for each account alone. With `same_people` (off by default) the average faces are compared on this server, so a
+name one person gave is used for the same face in another library: in titles, in captions, and so in what goes to a caption writer if that is allowed. Nothing about faces
+leaves the server. Anybody can say "not the same" for somebody in their own photos. Names given on the page are written into Immich only for the person who gave them.
 
 **Who reads what the models said.** Only the people on a trip, and about a guest's photo only the guest, unless `open_words` is on (off by default): then everybody who can see the trip.
 

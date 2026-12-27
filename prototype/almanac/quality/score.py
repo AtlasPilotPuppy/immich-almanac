@@ -285,7 +285,7 @@ def do(conn: psycopg.Connection, settings, gateway, queue: Queue, job, lease: fl
         if not _covers(settings, told, what) or by_setting and not standing(settings, profile.load(conn, owner)) or not all(cloud_allowed(settings.consent_mode, x.consent) for x in them):
             return
         if not fresh:
-            raise NotReady("sharing is checked once more before a photo is sent: open the page, or run watch")
+            raise NotReady("who may see these photos is checked once more first")
         picture, kind = file.read_bytes(), asked["kind"]
         if hashlib.sha256(picture).hexdigest() != sha:
             return

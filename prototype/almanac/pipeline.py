@@ -14,7 +14,7 @@ import numpy as np
 import psycopg
 from psycopg.types.json import Jsonb
 
-from almanac import choose, compose, detect, graph, groups, health, household, instance, lend, places, profile, region, taxonomy
+from almanac import choose, compose, detect, graph, groups, health, household, instance, lend, people, places, profile, region, taxonomy
 from almanac.config import Settings, cloud_allowed
 from almanac.jobs import Queue
 from almanac.context import seconds
@@ -63,7 +63,8 @@ def _render(job):
 class Pipeline:
     def __init__(self, settings: Settings, db: ImmichDB, conn: psycopg.Connection, index=None):
         self.settings, self.db, self.conn = instance.over(settings, conn), db, conn
-        db.lent, db.settle = lambda: lend.rows(conn), lambda here, gone: lend.settle(conn, here, gone)
+        db.called = lambda owner=None: people.names(conn, owner)
+        db.lent, db.settle = lambda: lend.rows(conn, self.settings), lambda here, gone: lend.settle(conn, here, gone)
         self.sheets = settings.data_dir / "sheets"
         self.sheets.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.tagger = Tagger(settings.ml_url, settings.data_dir / "text-vectors")
@@ -341,10 +342,14 @@ class Pipeline:
 
     # --- trips ----------------------------------------------------------------------------------------------
 
-    def named_albums(self, members) -> list[tuple[UUID, str, set[UUID]]]:
-        """(album, name, photos) of the albums that people made themselves and that all of these can see."""
-        ours = {x for x, in self.conn.execute("SELECT (target->>'album_id')::uuid FROM almanac.change WHERE target ? 'album_id' UNION SELECT album_id FROM almanac.lent WHERE album_id IS NOT NULL UNION SELECT id FROM almanac.lent")}
-        return [(a, name, {UUID(x) for x in self.db.album_members_of(a)}) for a, name, who, _ in self.db.albums() if a not in ours and set(members) <= set(who)]
+    def own_albums(self) -> set[UUID]:
+        """Those Almanac made in Immich."""
+        return {x for x, in self.conn.execute("SELECT (target->>'album_id')::uuid FROM almanac.change WHERE target ? 'album_id' UNION SELECT album_id FROM almanac.lent WHERE album_id IS NOT NULL UNION SELECT id FROM almanac.lent")}
+
+    def named_albums(self, members, also=frozenset()) -> list[tuple[UUID, str, set[UUID]]]:
+        """(album, name, photos) of the albums that people made themselves and that all of these can see. also: those one of them linked."""
+        ours = self.own_albums()
+        return [(a, name, {UUID(x) for x in self.db.album_members_of(a)}) for a, name, who, _ in self.db.albums() if a not in ours and (a in also or set(members) <= set(who))]
 
     def _others(self, group: groups.Group) -> Photos | None:
         people = {*group.contributors, *self.deciders(group)}
@@ -916,6 +921,9 @@ class Pipeline:
                     raise ValueError("an album needs a name")
                 auto = self.trip(tid, as_typed=False, viewer=by)
                 typed = (title, text) != (auto["title"], auto["description"])
+                shown = self.trip(tid, viewer=by)
+                if (title, text) != (shown["title"], shown["description"]):  # what it was called until now can be put back
+                    self.conn.execute("INSERT INTO almanac.trip_words (trip_id, title, description, said_by) SELECT id, %s, %s, CASE WHEN typed THEN typed_by END FROM almanac.trip WHERE id=%s", (shown["title"], shown["description"] or "", tid))
                 if typed or action == "approve" or row[0] in ("approved", "published"):
                     self.conn.execute("UPDATE almanac.trip SET title=%s, description=%s, typed=%s, typed_by=%s, updated_at=now() WHERE id=%s", (title, text, typed, by, tid))
                 elif action == "save":
@@ -931,7 +939,7 @@ class Pipeline:
                 if not self.conn.execute("SELECT 1 FROM almanac.trip_asset WHERE trip_id=%s AND short AND (chosen IS NOT NULL OR value IS NULL) LIMIT 1", (tid,)).fetchone():
                     raise ValueError("no photo is chosen for this album")
                 n = self.conn.execute("SELECT count(*) FROM almanac.job WHERE kind='publish' AND payload->>'trip'=%s", (tid,)).fetchone()[0]
-                Queue(self.conn).enqueue("publish", f"{tid}:{n}", {"trip": tid, **({"update": True} if action == "update" else {})})
+                Queue(self.conn).enqueue("publish", f"{tid}:{n}", {"trip": tid, **({"update": True} if action == "update" else {}), **({"guests": True} if self.settings.admins_lend and by and self.db.is_admin(by) else {})})
             if action == "update":
                 self.conn.execute("UPDATE almanac.trip SET checked_at=now() WHERE id=%s", (tid,))
             whose = self.album_owner(tid, row[1], by) if action == "approve" else None
@@ -949,7 +957,10 @@ class Pipeline:
         if by is not None and by not in members:
             return by
         rule, n = self.settings.album_owner, Counter()
-        ids = [a for a, in self.conn.execute("SELECT asset_id FROM almanac.trip_asset WHERE trip_id=%s AND short AND (chosen IS NOT NULL OR value IS NULL)", (tid,))]
+        if rule not in ("most", "taken", "asked") and rule not in map(str, members):  # the chosen person was not on this trip
+            rule = self.settings.album_else
+        which = "" if rule == "taken" else "AND short AND (chosen IS NOT NULL OR value IS NULL)"
+        ids = [a for a, in self.conn.execute(f"SELECT asset_id FROM almanac.trip_asset WHERE trip_id=%s {which}", (tid,))]
         if rule == "asked" and by is not None:
             return by
         for whose in self.db.owner_of(ids).values():

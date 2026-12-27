@@ -8,6 +8,7 @@ import pytest
 from almanac import compose, lend, work as runs
 from almanac.publish import albums
 from almanac.web import Site
+from psycopg.types.json import Jsonb
 
 from test_pipeline import FAR, world  # noqa: F401
 
@@ -27,6 +28,7 @@ class Immich:
     def album(self, album): return {"albumUsers": [{"user": {"id": u}, "role": "editor"} for u in self.everything[album]["users"]]}
     def add_users(self, album, users): self.everything[album]["users"] += users
     def delete_album(self, album): del self.everything[album]
+    def remove_assets(self, album, ids): self.everything[album]["ids"] = [i for i in self.everything[album]["ids"] if i not in ids]
 
     def create_album(self, title, text, others):
         self.everything[i := str(uuid4())] = {"title": title, "ids": [], "users": [self.user, *others]}
@@ -81,7 +83,7 @@ def test_an_admin_says_yes_for_somebody_who_was_there(there, monkeypatch):
     assert set(near) <= inside() and not set(away) & inside()
     assert not pipe.named_albums([world.a, world.b]), "an album that Almanac makes names no occasion"
     # The worker makes the album with the owner's key; done twice it is still one.
-    i, = [i for i, *_ in lend.rows(world.conn)]
+    i, = [i for i, *_ in lend.rows(world.conn, world.pipe.settings)]
     Immich.everything = {}
     api = Immich(guest, near + away)
     monkeypatch.setattr(lend, "ImmichAPI", lambda url, key: api)
@@ -154,7 +156,125 @@ def test_an_album_they_took_back_what_was_added_to_stays(there, monkeypatch):
     next(iter(Immich.everything.values()))["ids"].append(str(away[0]))
     lend.back(world.pipe, world.a, i)
     lend.do(world.conn, world.pipe.settings, "key", i)
-    assert Immich.everything, "somebody worked on it: it is theirs now"
+    left, = Immich.everything.values()
+    assert left["ids"] == [str(away[0])], "somebody worked on it: it is theirs now, without the photos taken back"
+
+
+def test_what_is_held_back_after_the_yes_does_not_go(there, monkeypatch):
+    world, guest, near, _ = there
+    world.pipe.settings = replace(world.pipe.settings, admins_lend=True)
+    admin(world, world.a)
+    i = UUID(lend.lend(world.pipe, world.a, world.trip, guest))
+    world.conn.execute("UPDATE almanac.moment_asset SET left_out='maybe private' WHERE asset_id=%s", (near[0],))
+    Immich.everything = {}
+    monkeypatch.setattr(lend, "ImmichAPI", lambda url, key: Immich(guest, near))
+    lend.do(world.conn, world.pipe.settings, "key", i)
+    made, = Immich.everything.values()
+    assert set(made["ids"]) == set(map(str, near[1:])) and near[0] not in world.pipe.db.visible_to(world.a, near)
+
+
+def test_what_is_taken_back_leaves_an_album_that_is_made_already(there):
+    world, guest, near, _ = there
+    world.pipe.settings = replace(world.pipe.settings, admins_lend=True)
+    admin(world, world.a)
+    i = UUID(lend.lend(world.pipe, world.a, world.trip, guest))
+    world.conn.execute("UPDATE almanac.trip SET status='published' WHERE id=%s", (world.trip,))
+    lend.back(world.pipe, guest, i)
+    assert not world.conn.execute("SELECT 1 FROM almanac.trip_asset WHERE trip_id=%s AND asset_id = ANY(%s)", (world.trip, near)).fetchone()
+    assert world.conn.execute("SELECT payload FROM almanac.job WHERE kind='publish'").fetchall() == [({"trip": world.trip, "update": True},)]
+
+
+def test_being_on_a_trip_together_can_be_enough(there):
+    world, guest, near, away = there
+    inside = lambda: {a for a, in world.conn.execute("SELECT asset_id FROM almanac.trip_asset WHERE trip_id=%s", (world.trip,))}
+    assert not lend.auto(world.pipe, world.group())
+    world.pipe.settings = replace(world.pipe.settings, auto_add=(str(guest),), send_shared=True)
+    assert lend.auto(world.pipe, world.group())
+    world.pipe.build_trips(world.group())
+    assert set(near) <= inside() and not set(away) & inside() and not lend.auto(world.pipe, world.group())
+    assert not world.conn.execute("SELECT 1 FROM almanac.job WHERE kind='lend'").fetchone(), "nothing is made in Immich"
+    assert [(x["here"], x["n"]) for x in lend.shown(world.pipe, world.a, world.trip)["lent"]] == [(True, len(near))]
+    world.pipe.settings = replace(world.pipe.settings, auto_add=())
+    assert not world.pipe.db.visible_to(world.a, near), "switched off, it ends at once"
+    world.pipe.settings = replace(world.pipe.settings, auto_add=(str(guest),))
+    assert world.pipe.db.visible_to(world.a, near) == set(near)
+    Site(world.pipe, guest).post("profile", {"share_trips": False})
+    assert not world.pipe.db.visible_to(world.a, near) and not set(near) & inside() and not lend.auto(world.pipe, world.group())
+    world.pipe.settings = replace(world.pipe.settings, auto_add=())
+    Site(world.pipe, guest).post("profile", {"share_trips": True})
+    assert lend.auto(world.pipe, world.group()), "their own yes is enough"
+
+
+def test_an_admin_makes_the_shared_album_of_what_counts_already(there):
+    world, guest, near, _ = there
+    world.pipe.settings = replace(world.pipe.settings, auto_add=(str(guest),), admins_lend=True)
+    assert lend.auto(world.pipe, world.group())
+    world.pipe.build_trips(world.group())
+    with pytest.raises(ValueError):
+        lend.lend(world.pipe, world.a, world.trip, guest)
+    admin(world, world.a)
+    i = UUID(lend.lend(world.pipe, world.a, world.trip, guest))
+    assert world.conn.execute("SELECT id, photos FROM almanac.lent WHERE state='asked'").fetchall() == [(i, sorted(near))]
+    assert world.conn.execute("SELECT key FROM almanac.job WHERE kind='lend'").fetchall() == [(str(i),)]
+
+
+def test_switched_off_it_clears_the_trips_and_the_albums_that_are_made(there):
+    world, guest, near, _ = there
+    admin(world, world.a)
+    site = Site(world.pipe, world.a)
+    with pytest.raises(ValueError, match="admin of Immich"):
+        Site(world.pipe, world.b).post("adding", {"user": str(guest), "on": True})
+    assert site.post("adding", {"user": str(guest), "on": True})["adding"] == [str(guest)]
+    assert lend.auto(world.pipe, world.group())
+    world.pipe.build_trips(world.group())
+    inside = lambda: world.conn.execute("SELECT count(*) FROM almanac.trip_asset WHERE trip_id=%s AND asset_id = ANY(%s)", (world.trip, near)).fetchone()[0]
+    assert inside() == len(near)
+    world.conn.execute("UPDATE almanac.trip SET status='published' WHERE id=%s", (world.trip,))
+    assert site.post("adding", {"user": str(guest), "on": False})["adding"] == []
+    assert not inside() and world.conn.execute("SELECT count(*) FROM almanac.job WHERE kind='publish' AND payload ? 'update'").fetchone()[0] == 1
+
+
+def test_an_album_in_immich_takes_them_in_by_itself(there):
+    world, guest, near, _ = there
+    world.conn.execute("UPDATE almanac.trip SET status='published' WHERE id=%s", (world.trip,))
+    jobs = lambda: world.conn.execute("SELECT payload FROM almanac.job WHERE kind='publish'").fetchall()
+    lend.follow(world.pipe, world.trip)
+    assert not jobs(), "no album was made"
+    world.conn.execute("INSERT INTO almanac.run (stage, dry_run) VALUES ('albums', false)")
+    world.conn.execute("INSERT INTO almanac.change (run_id, op, owner_id, target, after, status) SELECT id, 'create_album', %s, %s, '{\"title\": \"T\", \"description\": \"\"}', 'applied' FROM almanac.run",
+                       (world.a, Jsonb({"trip": world.trip, "asset_ids": [], "album_id": "x"})))
+    world.conn.execute("UPDATE almanac.trip SET title='T' WHERE id=%s", (world.trip,))
+    lend.follow(world.pipe, world.trip)
+    assert jobs() == [({"trip": world.trip, "update": True},)]
+
+
+def test_nobody_is_asked_into_an_album_against_the_no_of_someone_in_it(there, monkeypatch):
+    from almanac import profile, worker
+    world, guest, near, _ = there
+    asked = []
+    monkeypatch.setattr(worker.albums, "make", lambda conn, api, trip, guest: asked.append(guest))
+    monkeypatch.setattr(worker.vault, "key", lambda *_: "key")
+    world.conn.execute("UPDATE almanac.trip SET status='approved', approved_by=%s, checked_at=now() WHERE id=%s", (world.a, world.trip))
+    ask = lambda on, **more: (lambda g: g and g(guest))(go(on, **more))
+    go = lambda on, **more: (worker.do_publish(world.conn, replace(world.pipe.settings, auto_add=(str(guest),) if on else (), admins_lend=True, immich_url="http://x"), {"trip": world.trip, **more}), asked.pop())[1]
+    assert not ask(False) and ask(True) and ask(False, guests=True)
+    owner = next(iter(world.pipe.db.owners_of([a for a, in world.conn.execute("SELECT asset_id FROM almanac.trip_asset WHERE trip_id=%s", (world.trip,))])))
+    me = profile.load(world.conn, owner)
+    me.share_trips = False
+    profile.save(world.conn, owner, me)
+    assert not ask(True) and not ask(False, guests=True)
+
+
+def test_only_an_admin_opens_things_for_everybody(there):
+    world, *_ = there
+    site = Site(world.pipe, world.a)
+    now = {k: v for k, v in site.state()["everyone"].items() if k != "choices"}
+    assert site.post("everyone", {**now, "every_hours": 6})["everyone"]["every_hours"] == 6
+    for k in ("same_people", "open_words", "admins_lend"):
+        with pytest.raises(ValueError, match="admin of Immich"):
+            site.post("everyone", {**now, k: True})
+    admin(world, world.a)
+    assert site.post("everyone", {**now, "same_people": True, "album_owner": "taken"})["everyone"]["same_people"]
 
 
 def test_a_guests_photos_are_added_with_the_guests_own_key(there):

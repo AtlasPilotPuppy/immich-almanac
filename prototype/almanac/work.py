@@ -19,7 +19,8 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from almanac import captions, compose, costs, instance, profile
+from almanac import captions, compose, costs, instance, lend, profile
+from almanac.publish import albums
 
 from almanac.ledger import LIMIT, Ledger
 from almanac.moments import describe
@@ -269,6 +270,22 @@ def _due(pipe, run, report) -> bool:
     return pipe.conn.execute("UPDATE almanac.work SET state='sending', went_at=now() WHERE id=%s AND state='ready' AND starts_at <= now()", (run["id"],)).rowcount > 0
 
 
+def _check(pipe, run) -> None:
+    """Once a minute: may everything that waits still be sent? The worker cannot see who shares what in Immich, and waits for this."""
+    if time.time() - run["done"].get("checked", 0) <= CHECK:
+        return
+    c, who, wid = pipe.conn, run["people"], run["id"]
+    # Also of whoever looked at a sheet for somebody else: that yes holds only while they can still open the photos.
+    others = [u for u, in c.execute("SELECT DISTINCT m.allowed_by FROM almanac.job j JOIN almanac.moment m ON m.id = j.payload->>'moment' WHERE j.work_id=%s AND j.kind='detect' "
+                                    "AND j.state IN ('queued','running') AND m.allowed_by <> ALL(%s)", (wid, who))]
+    for u in (*who, *others):
+        pipe.recheck(u)
+        pipe.recall(u, {m for m in pipe.pool_members(u) if pipe.cloud_allowed(m)})
+    for u in who:
+        score.use(pipe, u)
+    _note(c, run, checked=time.time())
+
+
 def _send(pipe, run, report) -> bool:
     c, who, wid = pipe.conn, run["people"], run["id"]
     if c.execute("SELECT 1 FROM almanac.job WHERE work_id=%s AND state='queued' AND last_error LIKE %s LIMIT 1", (wid, LIMIT + "%")).fetchone():
@@ -278,16 +295,7 @@ def _send(pipe, run, report) -> bool:
     if failed >= MANY and failed > fine and not run["done"].get("insist"):
         c.execute("UPDATE almanac.work SET state='paused', problem='most answers failed' WHERE id=%s AND state='sending'", (wid,))
         return False
-    if time.time() - run["done"].get("checked", 0) > CHECK:
-        # Also of whoever looked at a sheet for somebody else: that yes holds only while they can still open the photos.
-        others = [u for u, in c.execute("SELECT DISTINCT m.allowed_by FROM almanac.job j JOIN almanac.moment m ON m.id = j.payload->>'moment' WHERE j.work_id=%s AND j.kind='detect' "
-                                        "AND j.state IN ('queued','running') AND m.allowed_by <> ALL(%s)", (wid, who))]
-        for u in (*who, *others):
-            pipe.recheck(u)
-            pipe.recall(u, {m for m in pipe.pool_members(u) if pipe.cloud_allowed(m)})
-        for u in who:
-            score.use(pipe, u)
-        _note(c, run, checked=time.time())
+    _check(pipe, run)
     laid = run["done"].get("laid", {})
     for step in run["steps"]:
         if step not in laid:
@@ -307,7 +315,12 @@ def _send(pipe, run, report) -> bool:
     new = [t for t, in c.execute("SELECT t.id FROM almanac.trip t WHERE t.status <> 'refused' AND EXISTS (SELECT 1 FROM almanac.job j WHERE j.work_id=%s AND j.kind='weigh' AND j.state='done' "
                                  "AND j.payload->>'trip' IN (t.id, t.parent))", (wid,))]
     if new:
+        # An album in Immich follows by itself only if nothing a person changed is waiting, and what came is of somebody whose photos are added.
+        even, whose = [t for t in new if not albums.behind(c, t)], lend.adding(c, pipe.settings)
         score.choose.run(pipe, new, decided=True)
+        for t, in c.execute("SELECT DISTINCT a.trip_id FROM almanac.trip_asset a JOIN almanac.lent l ON a.asset_id = ANY(l.photos) WHERE a.trip_id = ANY(%s) AND a.short AND a.chosen IS NOT NULL "
+                            "AND l.state='here' AND l.owner_id = ANY(%s)", (even, list(whose))).fetchall():
+            lend.follow(pipe, t)
     score.tidy(pipe)
     c.execute("UPDATE almanac.work SET state='done', ended_at=now() WHERE id=%s AND state='sending'", (wid,))
     return True
@@ -374,6 +387,7 @@ def _write(pipe, run, trips) -> int:
             if len(bad) >= FAILS and len(bad) * 10 > len(trips):
                 raise
         alive(pipe.conn, "runner")
+        _check(pipe, run)  # texts that are lined up already are written meanwhile
     _note(pipe.conn, run, skipped=bad)
     return n
 

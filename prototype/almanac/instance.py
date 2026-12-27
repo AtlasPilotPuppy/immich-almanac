@@ -11,6 +11,9 @@ from psycopg.types.json import Jsonb
 
 from almanac.config import ConsentMode, Settings
 
+RULES = ("most", "taken", "asked")  # whose an album of several people is
+# What lets people see more of each other's photos and words, or send more of them. Only an admin of Immich changes these.
+OPENS = ("send_shared", "admins_lend", "open_words", "same_people", "write_back", "cloud", "score")
 HOURS, LEAST, LONGEST, KEYS = (6, 12, 24), (None, 1, 25, 50, 100, 250), (7, 14, 30), (0, 0.5, 1, 1.5, 2)
 
 
@@ -30,7 +33,8 @@ def over(settings: Settings, conn: psycopg.Connection) -> Settings:
         settings = replace(settings, consent_mode=ConsentMode.OPT_OUT if now["cloud"] else ConsentMode.OPT_IN, every_hours=now["every_hours"], everybody=now["everybody"], score_all=now["score"])
     return replace(settings, date_floor=floor, budget_usd=now.get("budget", settings.budget_usd), auto=now.get("auto"),
                    least=now.get("least"), longest=now.get("longest", settings.longest), keys=now.get("keys", settings.keys), album_owner=now.get("album_owner", settings.album_owner), send_shared=now.get("send_shared", settings.send_shared), write_back=now.get("write_back", settings.write_back),
-                   admins_lend=now.get("admins_lend", settings.admins_lend), open_words=now.get("open_words", settings.open_words))
+                   admins_lend=now.get("admins_lend", settings.admins_lend), open_words=now.get("open_words", settings.open_words),
+                   **{k: now.get(k, getattr(settings, k)) for k in ("same_people", "album_else")}, auto_add=tuple(now.get("auto_add", settings.auto_add)))
 
 
 def recent(settings: Settings, conn: psycopg.Connection) -> date:
@@ -51,7 +55,7 @@ def begin(conn: psycopg.Connection, settings: Settings, by: UUID, start) -> None
 
 def shown(settings: Settings) -> dict:
     return {"cloud": settings.consent_mode is ConsentMode.OPT_OUT, "every_hours": settings.every_hours, "everybody": settings.everybody, "score": settings.score_all,
-            "least": settings.least, "longest": settings.longest, "keys": settings.keys, "album_owner": settings.album_owner, "send_shared": settings.send_shared, "write_back": settings.write_back, "admins_lend": settings.admins_lend, "open_words": settings.open_words, "choices": {"hours": HOURS, "least": LEAST, "longest": LONGEST, "keys": KEYS}}
+            "least": settings.least, "longest": settings.longest, "keys": settings.keys, "album_owner": settings.album_owner, "send_shared": settings.send_shared, "write_back": settings.write_back, "admins_lend": settings.admins_lend, "open_words": settings.open_words, "auto_add": list(settings.auto_add), "same_people": settings.same_people, "album_else": settings.album_else, "choices": {"hours": HOURS, "least": LEAST, "longest": LONGEST, "keys": KEYS}}
 
 
 def save(conn: psycopg.Connection, settings: Settings, by: UUID, body: dict, may_score) -> None:
@@ -62,12 +66,14 @@ def save(conn: psycopg.Connection, settings: Settings, by: UUID, body: dict, may
     if score is not None and not (isinstance(score, dict) and set(score) == {"to", "what"} and may_score(score["to"], score["what"])):
         raise ValueError("who gets the pictures, or what is sent with them, has changed: please load the page again")
     whose = body.get("album_owner", settings.album_owner)
-    if whose not in ("most", "asked"):
+    if whose not in RULES:
         whose = str(UUID(str(whose)))
-    more = {k: body.get(k, getattr(settings, k)) for k in ("send_shared", "write_back", "admins_lend", "open_words")}
+    more = {k: body.get(k, getattr(settings, k)) for k in ("send_shared", "write_back", "admins_lend", "open_words", "same_people")}
+    if (other := body.get("album_else", settings.album_else)) not in RULES:
+        raise ValueError("unknown choice")
     if not all(type(v) is bool for v in more.values()):
         raise ValueError("unknown choice")
-    data = {**more, "album_owner": whose, "cloud": body["cloud"], "every_hours": body["every_hours"], "everybody": body["everybody"], "score": score, "least": body.get("least"), "longest": body.get("longest", 14), "keys": body.get("keys", 1)}
+    data = {**more, "album_owner": whose, "album_else": other, "cloud": body["cloud"], "every_hours": body["every_hours"], "everybody": body["everybody"], "score": score, "least": body.get("least"), "longest": body.get("longest", 14), "keys": body.get("keys", 1)}
     put(conn, by, **data)
 
 

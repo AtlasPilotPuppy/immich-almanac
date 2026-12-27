@@ -1,5 +1,6 @@
 # Days people keep. Public holidays come from python-holidays; here are the ones that are no holiday, such as the eves, and how a kept day looks.
 # on: "month-day" for days that are missing there. where: country codes; without it, everywhere. says: words in the name of the holiday.
+# signs: what models may see of a festival that families also keep a day or two off, each with other words for it. Two of them make it likely.
 # tag: the activity that goes with it. looks: what is often seen. The date alone never means that it was celebrated.
 
 [new_years_eve]
@@ -22,6 +23,7 @@ looks = "a decorated tree, presents, a family dinner, church"
 says = ["christmas day", "christmas"]
 tag = "holiday/christmas"
 looks = "a decorated tree, presents, a family meal"
+signs = [["a Christmas tree", "christmas tree", "decorated tree"], ["presents", "gifts", "wrapping paper", "stockings"], ["santa hats", "santa hat", "santa"]]
 [halloween]
 name = "Halloween"
 on = "10-31"
@@ -63,6 +65,7 @@ looks = "fireworks, parades, barbecues"
 says = ["thanksgiving"]
 tag = "holiday/thanksgiving"
 looks = "a big family dinner, turkey"
+signs = [["a turkey", "turkey", "roast turkey"], ["a set table", "dining table", "table set", "buffet"], ["a pie", "pie", "pumpkin pie"]]
 [easter]
 says = ["easter"]
 tag = "holiday/easter"
@@ -71,10 +74,12 @@ looks = "coloured eggs, church, a family meal"
 says = ["diwali", "deepavali"]
 tag = "holiday/diwali"
 looks = "oil lamps, lights, patterns of coloured powder, sweets, fireworks"
+signs = [["a rangoli", "rangoli"], ["little lamps", "diya", "diyas", "oil lamp", "oil lamps", "tea lights", "candles"], ["strings of lights", "string lights", "fairy lights"], ["a puja", "puja", "pooja", "aarti", "shrine"], ["fireworks", "firecrackers", "sparklers"]]
 [holi]
 says = ["holi"]
 tag = "holiday/holi"
 looks = "coloured powder on faces and clothes"
+signs = [["coloured powder", "colored powder", "color powder"], ["painted faces", "powder on their faces", "faces covered"], ["water guns", "water balloons"]]
 [raksha_bandhan]
 says = ["raksha bandhan", "rakhi"]
 tag = "holiday/raksha_bandhan"

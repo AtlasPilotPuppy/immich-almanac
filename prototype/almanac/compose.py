@@ -14,7 +14,7 @@ from uuid import UUID
 import numpy as np
 from psycopg.types.json import Jsonb
 
-from almanac import captions, context, detect, graph, places, profile, taxonomy
+from almanac import captions, context, detect, graph, linked, places, profile, region, taxonomy
 from almanac.jobs import Queue
 from almanac.moments import describe
 from almanac.moments.timeline import km
@@ -30,7 +30,6 @@ TOWN_KM = 5   # further from its centre than this, a spot goes by the name of it
 FACETS = ("scene", "subject", "light")
 FEAST = ("celebration/", "holiday/")   # activities that make an occasion one worth the day
 ONE_FEAST = timedelta(hours=3)         # celebrations no further apart than this, near each other, are parts of one
-FEW, MOSTLY, SPAN = 5, 0.6, 3          # an album of theirs names an event: at least so many photos, so much of it from this trip, within so many days
 
 
 def occasions(sets: list[dict]) -> list[list[dict]]:
@@ -77,6 +76,32 @@ def events(groups: list[list[dict]], albums: list[tuple[str, set, list[dict]]]) 
         out[home[i]]["names"] |= inside[i]
     # What is no celebration keeps the album's name, but is no part of the feast: the drive there, a walk the next morning.
     return out + [{"names": inside[i], "parts": [i]} for i in range(len(groups)) if not fest[i] and inside[i]]
+
+
+def say_day(conn, user: UUID, day, name: str) -> None:
+    """What this day was, in a person's words; empty: nothing said."""
+    if name := taxonomy.tidy(name):
+        conn.execute("INSERT INTO almanac.day_name (said_by, day, name) VALUES (%s,%s,%s) ON CONFLICT (said_by, day) DO UPDATE SET name=excluded.name, at=now()", (user, day, name))
+    else:
+        conn.execute("DELETE FROM almanac.day_name WHERE said_by=%s AND day=%s", (user, day))
+
+
+def named_days(conn, members, days) -> dict:
+    """{day: what those who were there say it was}, the last word of each day."""
+    return dict(conn.execute("SELECT day, name FROM almanac.day_name WHERE said_by = ANY(%s) AND day = ANY(%s) ORDER BY at", (list(members), list(days))).fetchall())
+
+
+def day(pipe, trip: str) -> dict:
+    """What is said of the day of this trip, and what it may have been: the festivals around it."""
+    members, on, stops = pipe.conn.execute("SELECT members, first_day, facts->'stops' FROM almanac.trip WHERE id=%s", (trip,)).fetchone()
+    towns = [t for t, in pipe.conn.execute("SELECT DISTINCT jsonb_array_elements_text(m.context->'towns') FROM almanac.moment m JOIN almanac.trip_moment x ON x.moment_id = m.id WHERE x.trip_id=%s AND jsonb_typeof(m.context->'towns')='array'", (trip,))]
+    code = next((c for t in towns if (c := pipe.region.code(t.split(", ")[-1]))), None) if pipe.region else None
+    ideas = list(dict.fromkeys([*(region._on(code, on) if code else ()), *(n for n, _, _ in region.around(code, on))]))
+    return {"day": on.isoformat(), "name": named_days(pipe.conn, members, [on]).get(on), "ideas": ideas[:4]}
+
+
+def _day_was(day, name: str, who, composer) -> str:
+    return f'somebody who was there says what {day.day} {day:%B} was: "{composer._said(name, who)}". That is right, whatever a small model called it, and the heart of the day'
 
 
 def special(conn, trip: str) -> dict:
@@ -188,6 +213,11 @@ class Composer:
         # Words of their own album names, except the names of people. Only one that the map confirms is ever used.
         words = {w.casefold() for p in parts for t in p[4].get("titled", []) for w in re.findall(r"[^\W\d_]{3,}", places.spelled(t))} - self.known - set(who)
         self._measure(sets, shots, level, words)
+        self.seen_on = defaultdict(list)  # everything models saw, by day
+        for s in sets:
+            self.seen_on[s["start"].date()] += s["seen"]
+        # What somebody who was there says a day was.
+        days_said = named_days(self.conn, members, {s["start"].date() for s in sets})
         groups = occasions(sets)
         albums, givers = self._albums(root, who)
         feasts = events(groups, albums)
@@ -207,7 +237,7 @@ class Composer:
             card["matched"] += [f"{t.split(', ')[0]}: photos show {n} earlier visit{'s' if n > 1 else ''}, the last in {last}" for t, (n, last, *_) in again.items()]
             card["hints"] += [f"the occasion {label} this one: {g[0]['day']}, {self._gist(g, own)}" for label, g in near]
             mine = next((e for e in feasts if n in e["parts"]), {"names": (), "parts": []})
-            card["confirmed"] += [self._called(x) for x in sorted(mine["names"])]
+            card["confirmed"] += [self._called(x) for x in sorted(mine["names"])] + [_day_was(d, days_said[d], who, self) for d in sorted({s["start"].date() for s in o} & days_said.keys())]
             rest = [groups[k] for k in mine["parts"] if k != n]
             if rest:
                 card["matched"].append("one celebration with: " + "; ".join(f"{_clock(min(s['start'] for s in g), max(s['end'] for s in g))}, {self._gist(g, own, bool(mine['names']))}" for g in rest))
@@ -274,6 +304,7 @@ class Composer:
             here = [(e, [groups[k] for k in e["parts"] if {s["id"] for s in groups[k]} & in_part[tid]]) for e in feasts]
             called = sorted({x for e, g in here if g for x in e["names"]})
             card["confirmed"] += [f"the family's own albums from these days are called: {'; '.join(called)}. Where such a name says what it was about, that is the heart of it"] if called else []
+            card["confirmed"] += [_day_was(d, t, who, self) for d, t in sorted(days_said.items()) if first <= d <= last]
             if kind == "day" and (heart := self._heart(here, own)):
                 card["matched"].append(heart)
             rows.append({"basis": {m for r in inside for m in r["basis"]}, "id": self._id(root, "album", [tid]), "part": tid, "kind": "album", "position": k, "photos": [], "card": card, "sha": None, "names": names,
@@ -282,18 +313,16 @@ class Composer:
         return dict(Counter(r["kind"] for r in rows))
 
     def _albums(self, root, who) -> tuple[list[tuple[str, set, list]], set]:
-        """([(name, photos, when and where)], who made them) of the albums all of them can see that name something of this trip. The best source there is for
+        """([(name, photos, when and where)], who made them) of the albums that name something of this trip: those all of them can see, and those one of them linked to it. The best source there is for
         what an occasion was: somebody who was there wrote it. Only from people who agreed, and never one that Almanac made."""
         # Counted over everything of this trip, also what no model has looked at yet.
-        day = dict(self.conn.execute("SELECT a.asset_id, m.starts_at::date FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id JOIN almanac.trip_moment x ON x.moment_id = m.id WHERE x.trip_id=%s", (root,)))
+        day, words = linked.days(self.conn, root), linked.said(self.conn, root)
         out, givers = [], set()
-        for album, name, ids in self.pipe.named_albums(self.members):
-            days = Counter(day[a] for a in ids if a in day)
-            # The few days most of it is from. A stray photo of another day neither spoils the name nor carries it there.
-            core = max(({d for d in days if 0 <= (d - first).days < SPAN} for first in days), key=lambda c: sum(days[d] for d in c), default=set())
+        for album, name, ids in self.pipe.named_albums(self.members, {a for a, yes in words.items() if yes}):
             by = self.db.album_owner(album)
-            if days.total() >= FEW and days.total() >= MOSTLY * len(ids) and sum(days[d] for d in core) >= 0.9 * days.total() and by and self.pipe.cloud_allowed(by) and name.strip():
-                mine = {a for a in ids if day.get(a) in core}
+            if words.get(album) is False or not by or not self.pipe.cloud_allowed(by) or not name.strip():
+                continue
+            if mine := ids & day.keys() if words.get(album) else linked.about(day, ids):
                 taken = [{"start": a.astimezone(timezone.utc), "end": b.astimezone(timezone.utc), "spot": spot and tuple(spot)} for a, b, spot in self.conn.execute(
                     "SELECT m.starts_at, m.ends_at, m.context->'spot' FROM almanac.moment m WHERE EXISTS (SELECT 1 FROM almanac.moment_asset a WHERE a.moment_id = m.id AND a.asset_id = ANY(%s))", (list(mine),))]
                 out.append((self._said(" ".join(name.split())[:80], who), mine, taken))
@@ -458,6 +487,7 @@ class Composer:
         if self.pipe.region and country:
             said = [t for x in o for t in x["seen"]] + [str(t) for t in confirmed]
             matched += [f"what {name} is, in general: {what}" for _, name, what in self.pipe.region.named(country, said)]
+            matched += self._kept_near(country, first.date())
             hints += [f"in the calendar of {country}: {t}; whether it was celebrated is not known" for t in self.pipe.region.festivals(country, first.date())]
         hints += [f"it is the birthday of {who[n]}" for n, month, day in sorted(birthdays) if n in seen and (month, day) == (first.month, first.day)]
         if level != "off":
@@ -467,6 +497,13 @@ class Composer:
         town = towns[0].split(",")[0] if towns else ""
         return {"measured": measured, "confirmed": list(dict.fromkeys(confirmed)), "matched": list(dict.fromkeys(matched)), "hints": list(dict.fromkeys(hints)),
                 "plain": ", ".join(x for x in (town, f"{first.day} {first:%B}", _part_of_day(first.hour)) if x)}
+
+    def _kept_near(self, country, day) -> list[str]:
+        """A festival a day or two away, when the photos of this day show at least two of its signs: families keep it when they are together."""
+        for name, ago, known in region.around(self.pipe.region.code(country), day):
+            if len(found := region.signs(known, self.seen_on.get(day, ()))) >= 2:
+                return [f"{name} was {abs(ago)} day{'s' if abs(ago) > 1 else ''} {'before' if ago > 0 else 'after'}, and the photos of this day show {' and '.join(found[:3])}: most likely this is the day they kept {name}"]
+        return []
 
     def _labels(self, labels, own, grade, facets=("activity", *FACETS)) -> list[str]:
         # a tag nobody here added, or that is no longer there, is left out: its key alone could tell something

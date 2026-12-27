@@ -198,3 +198,11 @@ def test_open_ski_areas_are_places(tmp_path):
     assert set(found) == {"Small Hill", "Tracks", "Big"} and found["Tracks"][3] == "cross-country ski area"
     assert found["Small Hill"][4] == 1.0 < found["Big"][4] < 5 and found["Big"][:2] == pytest.approx((50.01, 10.01))
     assert places.ski_areas(tmp_path / "none.json") == []
+
+
+def test_a_festival_kept_a_day_later_shows_in_the_photos():
+    from datetime import date
+    name, ago, known = region.around("IN", date(2026, 11, 9))[0]
+    assert "Diwali" in name and ago == 1
+    assert region.signs(known, ["Friends pose beneath strings of lights.", "People around a colorful rangoli"]) == ["a rangoli", "strings of lights"]
+    assert region.signs(known, ["A long dosa on a table, in candlelight"]) == [] and not region.around("IN", date(2026, 11, 24)) and not region.around(None, date(2026, 11, 9))

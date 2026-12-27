@@ -6,7 +6,8 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Intro, Loading, Nothing, Photo } from "@/components/bits";
+import { Intro, Loading, Nothing } from "@/components/bits";
+import { People } from "@/components/faces";
 import { tell, useApi } from "@/lib/api";
 import { count, num } from "@/lib/format";
 import { useMe, type Health } from "@/lib/site";
@@ -40,8 +41,7 @@ export default function Check() {
       <Card><CardHeader><CardTitle>Worth doing first</CardTitle><CardDescription>In Immich, or on your phone.</CardDescription><CardAction>{again}</CardAction></CardHeader><CardContent>{h.advice.length ? <ol className="grid gap-4 md:grid-cols-2">{h.advice.map((a) => <li key={a.what} className="border-l-2 border-primary/40 pl-3 text-sm"><b className="font-medium">{a.what}</b><p className="mt-0.5 text-muted-foreground">{a.do}</p></li>)}</ol> : <p className="text-sm">Nothing important is missing.</p>}</CardContent></Card>
       <Card><CardHeader><CardTitle>Year by year</CardTitle><CardDescription>{count(h.photos, "photo")}. “After filling gaps” borrows the place from a photo taken within half an hour. Received pictures, screens and papers stay out of trips.</CardDescription></CardHeader>
         <CardContent><Table><TableHeader><TableRow><TableHead>Year</TableHead>{["Photos", "With a place", "After filling gaps", "Camera known", "Received", "Screens, papers"].map((x) => <TableHead key={x} className="text-right">{x}</TableHead>)}</TableRow></TableHeader><TableBody>{h.years.map((y) => <TableRow key={y.period}><TableCell className="font-medium">{y.period}</TableCell><TableCell className="text-right tabular-nums">{num(y.photos)}</TableCell><TableCell className="tabular-nums"><Share x={y.place} low={0.3} /></TableCell><TableCell className="tabular-nums"><Share x={y.place_after_filling} low={0.4} /></TableCell><TableCell className="tabular-nums"><Share x={y.camera} low={0.5} /></TableCell><TableCell className="text-right tabular-nums">{num(y.received)}</TableCell><TableCell className="text-right tabular-nums">{num(y.screenshots)}</TableCell></TableRow>)}</TableBody></Table></CardContent></Card>
-      <Card><CardHeader><CardTitle>People</CardTitle><CardDescription>You have named {count(h.people.named, "person", "people")}. {pct(h.people.photos_with_a_name)} of your {num(h.people.photos_with_faces)} photos with faces show somebody you named.</CardDescription></CardHeader>
-        {h.people.name_next.length > 0 && <CardContent className="grid gap-3"><p className="text-sm">Naming these people in Immich helps most:</p><ul className="flex flex-wrap gap-4">{h.people.name_next.map((x) => <li key={x.person} className="grid w-20 justify-items-center gap-1 text-center text-xs text-muted-foreground"><Photo src={`/api/people/${x.person}.jpg`} alt="Somebody without a name" className="size-20 rounded-full object-cover" />{count(x.photos, "photo")}</li>)}</ul></CardContent>}</Card>
+      <People share={`${pct(h.people.photos_with_a_name)} of your ${num(h.people.photos_with_faces)} photos with faces show somebody with a name.`} />
       <Repeated />
       <Button asChild variant="outline" className="justify-self-start"><Link href="/you">About you<ArrowRight /></Link></Button>
     </div>

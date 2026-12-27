@@ -6,7 +6,7 @@ import signal
 import threading
 import time
 
-from almanac import instance, profile, work
+from almanac import instance, lend, people as faces, profile, work
 from almanac.pipeline import Pipeline
 from almanac.quality import score
 
@@ -20,20 +20,22 @@ def people(pipe) -> list:
 
 
 def said(conn, owners: list) -> str:
-    """Changes whenever a person lets a held-back photo in or keeps one out, or photos are lent to a trip: Immich knows nothing of either."""
+    """Changes whenever a person lets a held-back photo in or keeps one out, photos are lent to a trip, or somebody has another name: Immich
+    knows nothing of that."""
     return conn.execute("SELECT concat((SELECT md5(string_agg(asset_id::text || fine, ',' ORDER BY asset_id)) FROM almanac.reviewed_asset WHERE owner_id = ANY(%(o)s)), '|', "
-                        "(SELECT md5(string_agg(concat(id, state = 'back', photos), ',' ORDER BY id)) FROM almanac.lent WHERE owner_id = ANY(%(o)s) OR members && %(o)s))", {"o": owners}).fetchone()[0]
+                        "(SELECT md5(string_agg(concat(id, state = 'back', photos), ',' ORDER BY id)) FROM almanac.lent WHERE state <> 'here' AND (owner_id = ANY(%(o)s) OR members && %(o)s)), '|', (SELECT md5(string_agg(concat(person, name), ',' ORDER BY person)) FROM almanac.face_name WHERE owner_id = ANY(%(o)s)))", {"o": owners}).fetchone()[0]
 
 
 def build(pipe, report=print, who=None, since=None, step=lambda n, of, name: True) -> int | None:
     """Bring the trips of these people up to date (default: of everybody) if photos of theirs, or of those they share with, changed since,
     or if they were not sorted that far back yet. Free, and nothing leaves the server. step: told before each group; False ends it (None)."""
     due, state = {}, {}
+    faces.refresh(pipe)
     since = min(since or pipe.settings.date_floor, pipe.settings.date_floor)
     for u in people(pipe) if who is None else who:
         ours = pipe.groups_of(u)
         owners = sorted({u, *(o for g in ours for o in g.contributors)})
-        now = RULES + pipe.db.state(owners, pipe.settings.date_floor) + "|" + said(pipe.conn, owners)
+        now = f"{RULES}{','.join(sorted(str(u)[:8] for u in lend.adding(pipe.conn, pipe.settings)))}:" + pipe.db.state(owners, pipe.settings.date_floor) + "|" + said(pipe.conn, owners)
         row = pipe.conn.execute("SELECT state, since FROM almanac.watched WHERE user_id=%s", (u,)).fetchone()
         if not row or row[0] != now or who is not None and (row[1] is None or row[1] > since):
             state[u] = (now, [(g.source, g.members, g.pool) for g in ours])
@@ -48,6 +50,14 @@ def build(pipe, report=print, who=None, since=None, step=lambda n, of, name: Tru
             now, _ = state.pop(u)
             pipe.withdraw_unlisted(u)
             pipe.conn.execute("INSERT INTO almanac.watched (user_id, state, since) VALUES (%s,%s,%s) ON CONFLICT (user_id) DO UPDATE SET state=excluded.state, since=excluded.since, at=now()", (u, now, pipe.settings.date_floor))
+    if due:  # when everybody's occasions are known, also those of the others who were there
+        for g in pipe.groups():
+            if not step(len(due), len(due), "trips taken together"):
+                return None
+            if lend.auto(pipe, g):
+                for x in pipe.groups():
+                    if (x.source, x.members) == (g.source, g.members):
+                        pipe.build_trips(x)
     return len(due)
 
 

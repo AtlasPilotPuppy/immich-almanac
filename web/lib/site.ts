@@ -1,4 +1,5 @@
-import { useApi } from "@/lib/api";
+import useSWR from "swr";
+import { post, useApi } from "@/lib/api";
 
 export type Keys = { n: number; auto: number; wish: number | null; top: boolean; days: number; big: number; feasts: number; standout: number };
 export type Trip = {
@@ -11,10 +12,10 @@ export type Sheet = { id: string; sha: string; owner: string; at: string; towns:
 export type Group = { name: string | null; activities: Record<string, string> };
 export type Scoring = { to: string[]; what: string };
 export type Profile = {
-  hobbies: string[]; own: Record<string, Group>; household: string[]; apart: string[]; relations: Record<string, string>; periods: Record<string, [string | null, string | null]>;
+  hobbies: string[]; own: Record<string, Group>; household: string[]; apart: string[]; relations: Record<string, string>; periods: Record<string, [string | null, string | null]>; closeness: Record<string, number>; share_trips: boolean | null;
   route: string | null; places: string | null; names: string | null; signs: string | null; judge_names: string | null; graph: boolean; score: Scoring | false | null; done: boolean; consent: boolean | null;
 };
-export type Everyone = { cloud: boolean; every_hours: number; everybody: boolean; score: Scoring | null; least: number | null; longest: number; keys: number; album_owner: string; send_shared: boolean; write_back: boolean; admins_lend: boolean; open_words: boolean; choices: { hours: number[]; least: (number | null)[]; longest: number[]; keys: number[] } };
+export type Everyone = { cloud: boolean; every_hours: number; everybody: boolean; score: Scoring | null; least: number | null; longest: number; keys: number; album_owner: string; send_shared: boolean; write_back: boolean; admins_lend: boolean; open_words: boolean; auto_add: string[]; same_people: boolean; album_else: string; choices: { hours: number[]; least: (number | null)[]; longest: number[]; keys: number[] } };
 type Jobs = { queued?: number; running?: number; done?: number; dead?: number };
 export type Progress = { build: "" | "running" | "failed"; score: Jobs; detect: Jobs; publish: Jobs; caption: Jobs; budget: number; spent: number; problem: string | null };
 export type Life = { ids: string[]; name: string; partner: boolean; weeks: number; of: number };
@@ -24,13 +25,18 @@ export type Health = {
   lives: Life[]; together: Record<string, { guess: string | null; shared: string }>;
 };
 export type Me = {
-  user: string; names: Record<string, string>; groups: { source: string; members: string[] }[]; profile: Profile; everyone: Everyone; alerts: string[];
+  user: string; admin: boolean; adding: string[]; names: Record<string, string>; groups: { source: string; members: string[] }[]; profile: Profile; everyone: Everyone; alerts: string[];
   consent_default: "opt_in" | "opt_out";
   scoring: { to: string[]; what: string; usd: number; on: boolean; least: number }; graph: { on: boolean; occasions: number; changed: string | null; nodes: Record<string, number> };
   activities: Record<string, { name: string; activities: Record<string, string> }>; facets: Record<string, { name: string; ask: string; min: number; max?: number; options: Record<string, string> }>;
   routes: Record<string, { about: string; models: string[]; how: "vote" | "cascade" | "first"; usd: number }>; providers: string[]; route: string; places: string; names_level: string; signs_level: string; judge_names: string;
   health: Health | null; progress: Progress;
 };
+
+/** Somebody recognised in this person's photos. called: their name in titles; others: what they are called elsewhere. */
+export type Face = { person: string; name: string; called: string; account: string | null; photos: number; first: string | null; state: "here" | "asked" | "made" | null; others: { user: string; person: string; name: string }[] };
+export type Faces = { named: Face[]; unnamed: Face[]; same: boolean };
+export const useFaces = () => useSWR<Faces, Error>("faces", () => post<Faces>("faces", {}), { revalidateOnFocus: false });
 
 /** What the server knows of the person who is signed in, and how far their work is. */
 export const useMe = () => useApi<Me>("state");

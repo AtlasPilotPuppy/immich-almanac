@@ -67,6 +67,9 @@ class ImmichAPI:
     def update_album(self, album: str, title: str | None = None, description: str | None = None) -> None:
         self._call("PATCH", f"/albums/{album}", json={k: v for k, v in (("albumName", title), ("description", description)) if v is not None})
 
+    def name_person(self, person: str, name: str) -> None:
+        self._call("PUT", f"/people/{person}", json={"name": name})
+
     def rate(self, ids: list[str], stars: int | None) -> None:
         """1 to 5, or None for no stars. Immich writes them into an XMP file beside the photo; the photo's own file stays as it is."""
         for a in range(0, len(ids), 500):

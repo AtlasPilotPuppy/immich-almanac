@@ -76,6 +76,18 @@ class Region:
         return sorted(out, key=lambda x: (not x["likely"], not x["looks"]))[:2]
 
 
+def around(code: str | None, day: date) -> list[tuple[str, int, dict]]:
+    """(name, days since, what is known) of the great festivals that people also keep some days before or after, when that is when all are together."""
+    return [(name, n, v) for n in sorted((x for x in range(-NEAR, NEAR + 1) if x), key=lambda x: (abs(x), x)) for name in (_on(code, day - timedelta(n)) if code else ())
+            for v in DAYS.values() if v.get("signs") and code in v.get("where", [code]) and any(re.search(rf"\b{re.escape(w)}\b", name.casefold()) for w in v["says"])]
+
+
+def signs(known: dict, texts) -> list[str]:
+    """Which signs of a festival these texts speak of."""
+    said = " ".join(texts).casefold()
+    return [w[0] for w in known["signs"] if any(re.search(rf"\b{re.escape(x)}\b", said) for x in w)]
+
+
 def _on(code: str, day: date) -> list[str]:
     """The kept days that fall on this date, eves included."""
     said = _calendar(code, day.year).get(day, [])

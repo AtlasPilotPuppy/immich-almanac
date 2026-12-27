@@ -137,9 +137,10 @@
   html {
     @apply font-sans;
   }
-  /* what is chosen has to be seen at once */
-  [data-slot=toggle-group-item][data-state=on] {
-    border-color: var(--primary);
-    background: color-mix(in oklab, var(--primary) 12%, transparent);
-  }
+}
+/* What is chosen has to be seen at once. Outside the layers, so that no utility class hides it. */
+[data-slot=toggle-group-item][data-state=on] {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
 }

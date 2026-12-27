@@ -1,12 +1,12 @@
 "use client";
 import { useCallback, useState } from "react";
 import useSWR from "swr";
-import { ChevronDown, Loader2, Printer, RefreshCw } from "lucide-react";
+import { ChevronDown, Loader2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Loading, Photo } from "@/components/bits";
 import { SortBy } from "@/components/sort";
-import { Choice, Glance, Legend, Signs, Why, type For, type Pic } from "@/components/why";
+import { Choice, Glance, Legend, Signs, State, Why, type For, type Pic } from "@/components/why";
 import { post, tell } from "@/lib/api";
 import { count, list, nice, num, usd } from "@/lib/format";
 import { useMe, type Trip } from "@/lib/site";
@@ -30,11 +30,13 @@ const FIRST = 60;
 export function Picks({ trip, changed, again }: { trip: Trip; changed: (chosen: number, prints: number) => void; again: (t: Trip) => void }) {
   const { data: me } = useMe(), { data: p, mutate, error } = useSWR<Picks, Error>(["picks", trip.id, trip.size.wish], () => post<Picks>("picks", { trip: trip.id }), { revalidateOnFocus: false, refreshInterval: (d) => (d?.scoring ? 15000 : 0) });
   const [big, setBig] = useState<string | null>(null), [many, setMany] = useState(FIRST), [busy, setBusy] = useState(false), [tab, setTab] = useState("album"), [by, setBy] = useState("best"), [open, setOpen] = useState<string[]>([]), [judged, setJudged] = useState(0);
+  // What was changed here stays in view, with its new state, until another tab is opened: so a wrong click is undone where it was made.
+  const [stay, setStay] = useState<string[]>([]);
   // The order stays while somebody goes through the photos, also when a choice takes one out of the tab.
   const [row, setRow] = useState<string[]>([]), go = useCallback((n: number) => setBig((b) => { const i = row.indexOf(b ?? ""); return i < 0 ? b : row[(i + n + row.length) % row.length]; }), [row]);
   if (error) return <p className="text-sm text-warn">{error.message}</p>;
   if (!p || !me) return <Loading />;
-  const pick = async (id: string, chosen: For) => { if (!(await tell("pick", { photo: id, chosen }))) return; const photos = p.photos.map((x) => (x.id === id ? { ...x, chosen, why: ["You chose it", ...x.why.slice(x.why[0] === "You chose it" ? 1 : 0)] } : x)); await mutate({ ...p, photos }, false); changed(photos.filter(inside).length, photos.filter((x) => x.chosen === "print").length); };
+  const pick = async (id: string, chosen: For) => { if (!(await tell("pick", { photo: id, chosen }))) return; if (!stay.includes(id)) setStay([...stay, id]); const photos = p.photos.map((x) => (x.id === id ? { ...x, chosen, why: ["You chose it", ...x.why.slice(x.why[0] === "You chose it" ? 1 : 0)] } : x)); await mutate({ ...p, photos }, false); changed(photos.filter(inside).length, photos.filter((x) => x.chosen === "print").length); };
   const score = async (body: object) => { setBusy(true); if (await tell("score", { trip: trip.id, ...body })) await mutate(); setBusy(false); };
   const judge = async (id: string, x: object) => { if (await tell("pick", { photo: id, ...x })) { setJudged(judged + 1); await mutate(); } };
   const anew = async () => { setBusy(true); const r = await tell<{ trip: Trip }>("size", { trip: trip.id, n: trip.size.wish }); if (r) { setJudged(0); await mutate(); again(r.trip); } setBusy(false); };
@@ -46,13 +48,13 @@ export function Picks({ trip, changed, again }: { trip: Trip; changed: (chosen: 
       {p.paused > 0 && p.change && <div className="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm"><p className="flex-1">Somebody you share with stopped the scoring of {count(p.paused, "photo")} of yours, and can start it again.</p><Button variant="outline" disabled={busy} onClick={() => score({ stop: true })}>Only I may start it again</Button></div>}
       {judged > 0 && <div className="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm"><p className="flex-1">You scored {count(judged, "photo")}. What you chose yourself stays as it is; the rest can be chosen again with your scores.</p><Button variant="outline" disabled={busy} onClick={anew}>{busy ? <Loader2 className="animate-spin" /> : <RefreshCw />}Choose again</Button></div>}
       <Glance photos={p.photos} />
-      <Tabs value={tab} onValueChange={(k) => { setTab(k); setMany(FIRST); }}>
+      <Tabs value={tab} onValueChange={(k) => { setTab(k); setStay([]); setMany(FIRST); }}>
         <div className="flex flex-wrap items-center justify-between gap-3"><TabsList className="h-auto flex-wrap">{HEADS.map(([k, name, , is]) => <TabsTrigger key={k} value={k}>{name} <span className="text-muted-foreground tabular-nums">{num(p.photos.filter(is).length)}</span></TabsTrigger>)}</TabsList><SortBy value={by} all={SORTS} set={(k) => { setBy(k); setMany(FIRST); }} /></div>
-        {HEADS.map(([k, , note, is]) => { const all = sorted(p.photos.filter(is), by); return (
+        {HEADS.map(([k, , note, is]) => { const all = sorted(p.photos.filter((x) => is(x) || (k === tab && stay.includes(x.id))), by); return (
           <TabsContent key={k} value={k} className="grid gap-4 pt-2"><div className="grid gap-2"><p className="text-sm text-muted-foreground">{note}</p>{all.length > 0 && <Legend />}</div>
             {!all.length && <p className="text-sm text-muted-foreground">None.</p>}
-            <ul className="grid grid-cols-2 gap-x-3 gap-y-5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">{all.slice(0, many).map((x) => { const wide = open.includes(x.id); return <li key={x.id} className="grid content-start gap-1.5"><button type="button" onClick={() => { setRow(all.map((y) => y.id)); setBig(x.id); }} className="relative overflow-hidden rounded-lg outline-none focus-visible:ring-3 focus-visible:ring-ring" aria-label="Open large, with everything known about the choice"><Photo src={`/api/tag/${x.id}.jpg`} alt="" className="block aspect-square w-full object-cover transition-transform hover:scale-[1.02]" />
-                {k !== "print" && x.chosen === "print" && <span title="Worth a print" className="absolute top-2 left-2 grid size-7 place-items-center rounded-full bg-background/90 shadow-sm"><Printer className="size-4" /><span className="sr-only">Worth a print</span></span>}{x.value !== null && <span title="Album score, of 10" className="absolute right-2 bottom-2 rounded-md bg-background/90 px-1.5 py-0.5 text-xs font-semibold tabular-nums shadow-sm">{x.value}</span>}</button>
+            <ul className="grid grid-cols-2 gap-x-3 gap-y-5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">{all.slice(0, many).map((x) => { const wide = open.includes(x.id); return <li key={x.id} className="grid content-start gap-1.5"><button type="button" onClick={() => { setRow(all.map((y) => y.id)); setBig(x.id); }} className="relative overflow-hidden rounded-lg outline-none focus-visible:ring-3 focus-visible:ring-ring" aria-label="Open large, with everything known about the choice"><Photo src={`/api/tag/${x.id}.jpg`} alt="" className={cn("block aspect-square w-full object-cover transition-transform hover:scale-[1.02]", x.chosen === null && k !== "out" && "opacity-40")} />
+                <State chosen={x.chosen} />{x.value !== null && <span title="Album score, of 10" className="absolute right-2 bottom-2 rounded-md bg-background/90 px-1.5 py-0.5 text-xs font-semibold tabular-nums shadow-sm">{x.value}</span>}</button>
               <button type="button" aria-expanded={wide} aria-label="Why" onClick={() => setOpen(wide ? open.filter((i) => i !== x.id) : [...open, x.id])} className="flex items-center justify-between gap-2 rounded-md text-left outline-none focus-visible:ring-3 focus-visible:ring-ring"><Signs p={x} /><ChevronDown className={cn("size-4 shrink-0 text-muted-foreground transition-transform", wide && "rotate-180")} /></button>
               {wide && <ul className="grid gap-0.5 text-xs text-muted-foreground">{x.why.length ? x.why.map((w) => <li key={w}>{w}</li>) : <li>Nothing stands out</li>}{x.doing && <li>Shows: {x.doing}</li>}</ul>}
               {p.change && <Choice p={x} pick={pick} />}</li>; })}</ul>

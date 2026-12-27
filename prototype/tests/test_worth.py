@@ -37,6 +37,12 @@ def test_who_is_on_it_counts_for_the_one_who_named_them(world):  # noqa: F811
     assert who((friend, "Bob")) == {"friends"}
     assert who((kin, "Mia Lee")) == {"family", "birthday"}  # she is marked by her account here
     assert who((kin, "Mia"), (friend, "Bob"), (wife, "Ann")) == {"family", "friends", "together"}
+    me.relations |= {wife: "partner"}
+    profile.save(world.conn, world.a, me)
+    assert who((wife, "Ann")) == {"closest"} and who((kin, "Mia"), (wife, "Ann")) == {"family", "closest"}  # also at home
+    me.closeness = {wife: 0, account: 0}
+    profile.save(world.conn, world.a, me)
+    assert who((wife, "Ann")) == set() and who((kin, "Mia")) == {"friends"}
     assert not {"family", "friends", "together"} & set(worth.reasons(world.pipe, world.b, [photo]).get(photo, []))  # not for anybody else
     context = world.conn.execute("SELECT context FROM almanac.moment WHERE id=%s", (moment,)).fetchone()[0]
     for likely in (False, True):
