@@ -126,6 +126,7 @@ The first candidates for Rust are `moments/` and `choose.py`, once libraries of 
 - **A sort reads each thing once** (`ImmichDB.once`), fetches the labels of many occasions together, takes vectors as blocks of numbers, and writes only
   the rows that differ. A look that finds three new photos writes a few rows, not the whole library. Which picture files can be opened is remembered for a day
   (`sheets.Files`); those that could not are looked for each time.
+- **Contact sheets** are files named after the moment and their hash (`almanac.sheets.keep`, `kept`), so none ever takes the place of another. `pipeline.mend` draws again what is gone or wrong: every ten minutes, and before anything is written. Give each database a `data_dir` of its own all the same, also a copy for tests.
 - **Idle workers do not ask.** One of them looks for work every three seconds, for all kinds of jobs at once, and wakes the others when there is some (`worker.Door`).
 - **Indexes** are added where something is asked often and read from start to end: see `0055_quicker`. Never in Immich's tables: its check of its own schema would
   report them, and it has those that are needed.

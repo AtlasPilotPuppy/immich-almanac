@@ -891,7 +891,7 @@ class Site:
                 raise ValueError("not a trip of yours")
             return self.pipe.held(self.user, self.may_judge(), body.get("pile"), max(0, int(body.get("skip") or 0)), order=str(body.get("order") or "time"), trip=str(tid))
         if path == "held":
-            return self.pipe.held(self.user, self.may_judge(), body.get("pile"), max(0, int(body.get("skip") or 0)), order=str(body.get("order") or "likely"))
+            return self.pipe.held(self.user, self.may_judge(), body.get("pile"), max(0, int(body.get("skip") or 0)), order=str(body.get("order") or "likely"), everywhere=body.get("everywhere") is True)
         if path == "review":
             fine, keep, into = ([UUID(str(x)) for x in body.get(k) or ()] for k in ("fine", "keep", "into"))  # into: fine, and into the album of this trip
             trip = str(body.get("trip") or "")

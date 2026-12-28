@@ -19,6 +19,7 @@ RULES = ("most", "taken", "asked")  # whose an album of several people is
 OPENS = ("send_shared", "admins_lend", "open_words", "same_people", "join_faces", "write_back", "write_words", "link_albums", "take_changes", "db_write", "gets", "guest_upload", "mail_to", "cloud", "score")
 PAIRS = (15, 60, 300, 900, 0)  # seconds
 LOOKS = (15, 60, 360, 720, 1440)  # minutes
+FILTERS = ("careful", "balanced")  # see tagger.closer
 WRITES = ("run", "day", "week", "over", "asked")  # see config.write_every
 HOURS, LEAST, LONGEST, KEYS = (6, 12, 24), (None, 1, 25, 50, 100, 250), (7, 14, 30), (0, 0.5, 1, 1.5, 2)
 
@@ -40,7 +41,7 @@ def over(settings: Settings, conn: psycopg.Connection) -> Settings:
     return replace(settings, date_floor=floor, budget_usd=now.get("budget", settings.budget_usd) + grown(now), budget_monthly=now.get("budget_monthly", 0.0), auto=now.get("auto"),
                    least=now.get("least"), longest=now.get("longest", settings.longest), keys=now.get("keys", settings.keys), album_owner=now.get("album_owner", settings.album_owner), send_shared=now.get("send_shared", settings.send_shared), write_back=now.get("write_back", settings.write_back),
                    admins_lend=now.get("admins_lend", settings.admins_lend), open_words=now.get("open_words", settings.open_words),
-                   **{k: now.get(k, getattr(settings, k)) for k in ("write_words", "link_albums", "take_changes", "same_people", "join_faces", "album_else", "db_write", "gets", "guest_upload", "mail_to", "near", "pairs_every", "look_every", "write_every")}, auto_add=tuple(now.get("auto_add", settings.auto_add)))
+                   **{k: now.get(k, getattr(settings, k)) for k in ("write_words", "link_albums", "take_changes", "same_people", "join_faces", "album_else", "db_write", "gets", "guest_upload", "mail_to", "near", "pairs_every", "look_every", "write_every", "private_filter")}, auto_add=tuple(now.get("auto_add", settings.auto_add)))
 
 
 def grown(now: dict, today: date | None = None) -> float:
@@ -68,7 +69,7 @@ def begin(conn: psycopg.Connection, settings: Settings, by: UUID, start) -> None
 
 
 def shown(settings: Settings) -> dict:
-    return {"near": settings.near, "pairs_every": settings.pairs_every, "look_every": settings.look_every, "write_every": settings.write_every, "join_faces": settings.join_faces, "mail_to": settings.mail_to, "cloud": settings.consent_mode is ConsentMode.OPT_OUT, "every_hours": settings.every_hours, "everybody": settings.everybody, "score": settings.score_all,
+    return {"near": settings.near, "pairs_every": settings.pairs_every, "look_every": settings.look_every, "write_every": settings.write_every, "private_filter": settings.private_filter, "join_faces": settings.join_faces, "mail_to": settings.mail_to, "cloud": settings.consent_mode is ConsentMode.OPT_OUT, "every_hours": settings.every_hours, "everybody": settings.everybody, "score": settings.score_all,
             "least": settings.least, "longest": settings.longest, "keys": settings.keys, "album_owner": settings.album_owner, "send_shared": settings.send_shared, "write_back": settings.write_back, "write_words": settings.write_words, "link_albums": settings.link_albums, "take_changes": settings.take_changes, "db_write": settings.db_write, "gets": settings.gets, "guest_upload": settings.guest_upload, "admins_lend": settings.admins_lend, "open_words": settings.open_words, "auto_add": list(settings.auto_add), "same_people": settings.same_people, "album_else": settings.album_else, "choices": {"hours": HOURS, "pairs": PAIRS, "looks": LOOKS, "writes": WRITES, "least": LEAST, "longest": LONGEST, "keys": KEYS}}
 
 
@@ -95,9 +96,11 @@ def save(conn: psycopg.Connection, settings: Settings, by: UUID, body: dict, may
         raise ValueError("unknown choice")
     if type(looks := body.get("look_every", settings.look_every)) is not int or looks not in LOOKS or (writes := body.get("write_every", settings.write_every)) not in WRITES:
         raise ValueError("unknown choice")
+    if (careful := body.get("private_filter", settings.private_filter)) not in FILTERS:
+        raise ValueError("unknown choice")
     if not all(type(v) is bool for v in more.values()):
         raise ValueError("unknown choice")
-    data = {**more, "near": near, "pairs_every": pairs, "look_every": looks, "write_every": writes, "gets": gets, "mail_to": mail_to, "album_owner": whose, "album_else": other, "cloud": body["cloud"], "every_hours": body["every_hours"], "everybody": body["everybody"], "score": score, "least": body.get("least"), "longest": body.get("longest", 14), "keys": body.get("keys", 1)}
+    data = {**more, "near": near, "pairs_every": pairs, "look_every": looks, "write_every": writes, "private_filter": careful, "gets": gets, "mail_to": mail_to, "album_owner": whose, "album_else": other, "cloud": body["cloud"], "every_hours": body["every_hours"], "everybody": body["everybody"], "score": score, "least": body.get("least"), "longest": body.get("longest", 14), "keys": body.get("keys", 1)}
     if more["link_albums"] and (here := body.get("address")) is not None:
         if not isinstance(here, str) or len(here) > 200 or not re.fullmatch(r"https?://[A-Za-z0-9.\-]+(:\d+)?", here):
             raise ValueError("the address of this page looks wrong")

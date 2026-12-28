@@ -29,7 +29,7 @@ from almanac.publish import albums, stacks
 from almanac.sheets import Files, Seen, keep, kept, sheet, write
 from almanac.source.db import ImmichDB
 from almanac.source.paths import map_path
-from almanac.tagger import HOLD, PAPER_LABELS, Tagger
+from almanac.tagger import HOLD, LIKELY, PAPER_LABELS, Tagger
 
 FEWEST = 10     # photos a trip needs to be worth an album
 ASK = " Were you there? Add your own photos."  # in the album of a wider circle, where everybody is an editor
@@ -264,6 +264,14 @@ class Pipeline:
             p.vecs = np.zeros((len(p), 512), np.float32)
         r, ids = p.rows, p.rows["id"]
         private, looks, score = self.tagger.private(p.vecs)
+        private, papery = np.array(private, bool), np.array([bool(x) and k in PAPER_LABELS and n > HOLD for x, k, n in zip(private, looks, score)], bool)
+        if len(some := np.flatnonzero(private)):
+            looks, score = list(looks), np.array(score, float)
+            called, score[some], still = self.tagger.closer(p.vecs[some])
+            for i, k in zip(some, called):
+                looks[i] = k
+            if self.settings.private_filter == "balanced":
+                private[some] = still
         # Medical care the local filter missed and a model then named.
         ill = {str(a) for m, photos in self.conn.execute("SELECT a.answer, a.photos FROM almanac.answer a JOIN almanac.moment m ON m.id = a.moment_id "
                                                          "WHERE m.owner_id=%s AND a.answer ? 'seen'", (owner,)) if detect.medical({"x": m}) for a in photos or ()}
@@ -287,7 +295,7 @@ class Pipeline:
                     if no and said.get(a) is not False:
                         said[a], private[at[a]] = False, True
                     elif not private[at[a]] and a not in looked:
-                        private[at[a]], looks[at[a]], score[at[a]] = True, looks[first], score[first]
+                        private[at[a]], looks[at[a]], score[at[a]], papery[at[a]] = True, looks[first], score[first], papery[first]
         cell = lambda spot: tuple(np.round(spot / 0.005).astype(int))
         days = defaultdict(set)
         for i in np.flatnonzero(~np.isnan(p.every_place[:, 0])):  # a home counts as one whoever's camera saw it
@@ -305,7 +313,7 @@ class Pipeline:
         named = np.array([segment.stray(f, True, True) == "screenshot" for f in r["file"]], bool)
         kind, sure = self.tagger.not_a_memory(p.vecs, np.array([text.get(i, 0) for i in ids]), np.array([bool(m) for m in r["make"]]))
         never = {i: "screenshot" if named[i] else kind[i] or "document" for i in range(len(p)) if said.get(ids[i]) is None
-                 and (named[i] or kind[i] or private[i] and looks[i] in PAPER_LABELS and score[i] > HOLD)}
+                 and (named[i] or kind[i] or papery[i])}
         sure = np.where(named, 1.0, sure)
         paper = {}  # the other version of a paper is one too. Left out after the moments are cut, so that these stay the same
         for s in shots:
@@ -894,7 +902,7 @@ class Pipeline:
 
     def mend(self) -> int:
         """Sheets that are gone, or are not the picture they should be, drawn again from the photos they had. A go-ahead for which nobody looked at the sheet is
-        about those photos: it stays, and so do the texts. Who did look is asked again, unless the very same picture comes out. What cannot be drawn now is
+        about those photos: it stays while they all still count, and so do the texts. Who did look is asked again, unless the very same picture comes out. What cannot be drawn now is
         tried again later."""
         seen = self.files.sheets = getattr(self.files, "sheets", None) or Seen()
         bad = {m: x for m, *x in self.conn.execute(
@@ -904,13 +912,14 @@ class Pipeline:
         some = {m: bad[m][3] or self._tiles(m) for m in list(bad)[:MEND]}
         made = self._draw([(m, self.db.thumbnails(tiles), 4) for m, tiles in some.items() if tiles])
         for m, new in made.items():
-            old, upload, by, _ = bad[m]
+            old, upload, by, same = bad[m]
             if new == old:
                 continue
-            stays = upload == "allowed" and by is None
+            stays = upload == "allowed" and by is None and bool(same)
             with self.conn.transaction():
-                if self.conn.execute("UPDATE almanac.moment SET sheet_sha=%s, tiles=%s, allowed_sha=%s, upload=%s WHERE id=%s AND sheet_sha=%s AND upload=%s",
-                                     (new, some[m], new if stays else None, "allowed" if stays else "waiting", m, old, upload)).rowcount and stays:
+                if self.conn.execute("UPDATE almanac.moment SET sheet_sha=%s, tiles=%s, allowed_sha=%s, upload=%s WHERE id=%s AND sheet_sha=%s AND upload=%s AND looked_by IS NOT DISTINCT FROM %s "
+                                     "AND %s::uuid[] <@ ARRAY(SELECT a.asset_id FROM almanac.moment_asset a WHERE a.moment_id = almanac.moment.id AND a.left_out IS NULL)",
+                                     (new, some[m], new if stays else None, "allowed" if stays else "waiting", m, old, upload, by, some[m])).rowcount and stays:
                     self.conn.execute("UPDATE almanac.caption SET sheets = jsonb_set(sheets, ARRAY[%s::text], to_jsonb(%s::text)), sha = CASE WHEN sha=%s THEN %s ELSE sha END WHERE sheets->>%s = %s",
                                       (m, new, old, new, m, old))
                     # What could not be written from it need not wait for a day.
@@ -987,18 +996,27 @@ class Pipeline:
     # an update adds to, and on the days a trip that still goes on may yet have. What was kept private is listed only for its owner.
     _HELD = """FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id
                WHERE (a.left_out IN ('maybe private','screenshot','document') OR a.left_out = 'kept private' AND m.owner_id = %(user)s)
-               AND m.owner_id = ANY(%(owners)s) AND EXISTS (SELECT 1 FROM almanac.trip t WHERE m.owner_id = ANY(t.members)
+               AND m.owner_id = ANY(%(owners)s) AND (%(everywhere)s OR EXISTS (SELECT 1 FROM almanac.trip t WHERE m.owner_id = ANY(t.members)
                AND t.status <> 'refused' AND (%(trip)s::text IS NULL OR t.id = %(trip)s)
-               AND m.starts_at::date BETWEEN t.first_day AND GREATEST(t.last_day, t.open_until))"""
-    _PILE = f"CASE WHEN a.left_out IN ('screenshot','document') THEN '{OUT_FOR_GOOD}' WHEN a.left_out = 'kept private' THEN '{KEPT}' WHEN a.score <= {HOLD} THEN '{FINE}' ELSE a.why END"
+               AND m.starts_at::date BETWEEN t.first_day AND GREATEST(t.last_day, t.open_until)))"""
+    _PILE = f"CASE WHEN a.left_out IN ('screenshot','document') THEN '{OUT_FOR_GOOD}' WHEN a.left_out = 'kept private' THEN '{KEPT}' WHEN a.score <= {LIKELY} THEN '{FINE}' ELSE a.why END"
 
-    def held(self, user: UUID, owners: set[UUID], pile: str | None = None, skip: int = 0, size: int = 120, order: str = "likely", trip: str | None = None) -> dict:
+    def held_where(self, user: UUID, owners: set[UUID]) -> dict:
+        """What may be private: how many on the days of this person's trips, on their other days, and in libraries they have no word on."""
+        all_, mine, here = self.conn.execute(
+            "SELECT (SELECT count(DISTINCT asset_id) FROM almanac.moment_asset WHERE left_out IN ('maybe private','kept private')), "
+            f"(SELECT count(DISTINCT a.asset_id) {self._HELD.replace('%(everywhere)s', 'true')} AND a.left_out IN ('maybe private','kept private')), "
+            f"(SELECT count(DISTINCT a.asset_id) {self._HELD.replace('%(everywhere)s', 'false')} AND a.left_out IN ('maybe private','kept private'))",
+            {"owners": sorted(owners), "trip": None, "user": user}).fetchone()
+        return {"trips": here, "other": mine - here, "others": all_ - mine}
+
+    def held(self, user: UUID, owners: set[UUID], pile: str | None = None, skip: int = 0, size: int = 120, order: str = "likely", trip: str | None = None, everywhere: bool = False) -> dict:
         """Photos the privacy filter holds back and this person can open in Immich: how many in each pile, and one page
-        of a pile, likely mistakes first, or by "time"; "~" behind it turns the order round. trip: only those of its days that may be private or were
+        of a pile, likely mistakes first, or by "time"; "~" behind it turns the order round. everywhere: also on days without a trip. trip: only those of its days that may be private or were
         kept so, each pile being one reason, and all of them without a pile. under: the first photo on this page that shows the same."""
         by = {"time": "m.starts_at, a.position", "time~": "m.starts_at DESC, a.position DESC", "likely~": "a.score DESC, m.starts_at, a.position"}.get(order, "a.score, m.starts_at, a.position")
         rows = self.conn.execute(f"SELECT a.asset_id, a.why, {self._PILE}, a.moment_id, a.left_out = 'kept private' {self._HELD} ORDER BY {by}",
-                                 {"owners": sorted(owners), "trip": trip, "user": user}).fetchall()
+                                 {"owners": sorted(owners), "trip": trip, "user": user, "everywhere": everywhere and not trip}).fetchall()
         likely = {r[0] for r in rows if r[2] == FINE}
         if trip:
             rows = [(i, why, KEPT if kept else why, moment, kept) for i, why, kind, moment, kept in rows if kind != OUT_FOR_GOOD]

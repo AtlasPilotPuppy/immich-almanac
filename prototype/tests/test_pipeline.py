@@ -50,6 +50,7 @@ class World:
                                  routes={"both": Route(("x", "y"))}, default_route="both")
         self.dsn = dsn
         self.pipe = Pipeline(self.settings, ImmichDB(dsn), conn, places.Index([], []))
+        self.pipe.tagger.closer = lambda vecs: (["Underwear"] * len(vecs), np.full(len(vecs), 0.9), np.ones(len(vecs), bool))
         self.pipe.tagger.private = lambda vecs: (np.zeros(len(vecs), bool), ["Underwear"] * len(vecs), np.zeros(len(vecs)))
         self.pipe.tagger.not_a_memory = lambda vecs, text, camera: (["document" if n >= 100 else None for n in text], np.minimum(text / 200, 1))
         self.pipe.tagger.showing = lambda vecs, when: (np.zeros(len(vecs), bool), np.zeros(len(vecs)))
@@ -480,6 +481,7 @@ def test_a_person_decides_about_photos_the_filter_holds_back(world, dsn):
         held[-3:] = True
         return held, ["Underwear"] * len(vecs), np.array([0.1, *[0.9] * (len(vecs) - 1)][::-1])
     pipe.tagger.private = first_three
+    pipe.tagger.closer = lambda vecs: (["Underwear"] * len(vecs), np.array([0.9, 0.9, 0.1]), np.array([True, True, False]))
     pipe.build(group, 10)
     site = Site(pipe, world.a)
     got = site.post("held", {"pile": "Probably fine"})
@@ -1020,6 +1022,10 @@ def test_sheets_that_are_gone_or_wrong_are_drawn_again_by_themselves(world):  # 
     said = c.execute("SELECT sha, sheets FROM almanac.caption ORDER BY position").fetchall()
     assert said[0] == (rows[2][1], {ids[2]: rows[2][1]}) and said[1][0] == "old", "a text goes with the sheet whose go-ahead stays"
     assert c.execute("SELECT wrote_at < now() - interval '23 hours' FROM almanac.trip WHERE id=%s", (trip,)).fetchone()[0], "what was missing is written with the next run"
+    # One of its photos is held back since: what is drawn now is another set, so nobody has said yes to it.
+    c.execute("UPDATE almanac.moment SET sheet_sha='old', allowed_sha='old' WHERE id=%s", (ids[0],))
+    c.execute("UPDATE almanac.moment_asset SET left_out='maybe private' WHERE moment_id=%s AND asset_id = (SELECT tiles[1] FROM almanac.moment WHERE id=%s)", (ids[0], ids[0]))
+    assert pipe.mend() == 1 and look(ids[0])[0] == "waiting" and look(ids[0])[2] is None
 
 
 def test_another_database_with_the_same_folder_overwrites_nothing(world):  # noqa: F811
@@ -1031,3 +1037,39 @@ def test_another_database_with_the_same_folder_overwrites_nothing(world):  # noq
     (world.pipe.sheets / "0123.jpg").write_bytes(b"another")
     assert kept(world.pipe.sheets, "0123", old) == b"allowed" and kept(world.pipe.sheets, "0123", new) == b"another"
     assert kept(world.pipe.sheets, "0123", "0" * 64) is None and kept(world.pipe.sheets, "0123", None) is None
+
+
+def test_the_balanced_filter_holds_back_only_what_a_closer_look_does_too(world):  # noqa: F811
+    from dataclasses import replace
+    world.consent(world.a, world.b)
+    pipe, c = world.pipe, world.conn
+    few = lambda vecs: (np.arange(len(vecs)) < 3, ["Identity papers", "Breastfeeding", "Breastfeeding", *["Underwear"] * len(vecs)], np.full(len(vecs), 0.9))
+    pipe.tagger.private, pipe.tagger.closer = few, lambda vecs: (["Unclear", "Unclear", "Breastfeeding"], np.array([0.1, 0.1, 0.9]), np.array([False, False, True]))
+    held = lambda: c.execute("SELECT a.left_out, a.why, count(*) FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE m.owner_id=%s AND a.left_out IS NOT NULL GROUP BY 1, 2 ORDER BY 1, 2", (world.a,)).fetchall()
+    pipe.build(world.group(), 0)
+    careful = held()
+    assert [x[0] for x in careful] == ["document", "maybe private", "maybe private"], "what is called unclear is held back all the same"
+    where = pipe.held_where(world.a, {world.a})
+    assert where["trips"] + where["other"] == 2 and where["others"] == 2
+    every = pipe.held(world.a, {world.a}, everywhere=True)["piles"]
+    assert sum(n for k, n in every.items() if k != "Screenshots and documents") == 2 and sum(pipe.held(world.a, {world.a})["piles"].values()) <= sum(every.values())
+    other = pipe.anew()
+    other.settings = replace(pipe.settings, private_filter="balanced")
+    other.build(world.group(), 0)
+    assert [x[0] for x in held()] == ["document", "maybe private"], "papers stay out for good with either"
+
+
+def test_a_closer_look_names_only_what_it_is_sure_of(world):  # noqa: F811
+    from almanac import tagger
+    names = [*tagger.PRIVATE, *tagger.ORDINARY, *tagger.EVERYDAY, *tagger.BESIDE]
+    assert len(set(names)) == len(names)
+    t = tagger.Tagger(None, world.folder)
+    t.text = lambda phrases: np.eye(len(phrases), dtype=np.float32) * 0.1
+    n, feeding, bath, soldiers = len(names), names.index("a woman breastfeeding"), names.index("a baby or child in the bath"), names.index("soldiers in camouflage uniforms")
+    vecs = np.zeros((5, n), np.float32)
+    vecs[0, feeding] = vecs[1, soldiers] = 1
+    vecs[2, [feeding, soldiers]] = .7, .75
+    vecs[3, [bath, soldiers]] = .5, .75
+    called, score, still = t.closer(vecs)
+    assert called[0] == "Breastfeeding" and called[1] == called[2] == called[3] == "Unclear" and called[4] == "Not checked yet"
+    assert score[1] < .05 and still.tolist() == [True, False, True, True, True], "a small sign of bare skin is enough, and so is a photo nobody could check"

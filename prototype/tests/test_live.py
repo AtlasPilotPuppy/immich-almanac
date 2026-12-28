@@ -290,7 +290,7 @@ def test_every_photo_is_counted_once(world, admin):  # noqa: F811
     admin._facts = None
     now = admin.reach()
     assert sum(now["n"].values()) == now["images"] == r["images"] and now["n"]["sent"] == r["n"]["to_send"] and not now["n"].get("to_send") and now["usd"] < r["usd"]
-    assert now is admin.reach(), "counted again only now and then"
+    assert now["at"] == admin.reach()["at"], "counted again only now and then"
     by = admin.counted()["n"]
     for x in by.values():
         assert sum(x["all"].values()) == sum(n for k in where.FATE for n in x.get(k, {}).values()), "one fate for each photo"

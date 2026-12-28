@@ -25,7 +25,7 @@ from almanac.quality import ask, score
 
 MENDS = 600      # seconds between two looks whether every contact sheet is there
 SORT_TURN = 600  # seconds of sorting while a run stands still
-RULES = "8:"  # another number sorts every library once more: what a photo needs to count has changed, or what is noted of a trip
+RULES = "9:"  # another number sorts every library once more: what a photo needs to count has changed, or what is noted of a trip
 NIGHT = timedelta(hours=3)  # the first look after this time of day sorts everything once more
 TURN = 5  # seconds until another choice of how often to look for RAW and finished pictures is noticed
 LOOK, STEP = 60, 3  # seconds between looks at what waits for the worker and at new scores; and at what the page asks for
@@ -43,7 +43,7 @@ class Now:
 
     def __init__(self, pipe):
         c, self.ours = pipe.conn, pipe.own_albums()
-        self.photos, self.names, self.said, self.always = {}, {}, {}, f"{RULES}{(datetime.now() - NIGHT).date()}"
+        self.photos, self.names, self.said, self.always = {}, {}, {}, f"{RULES}{pipe.settings.private_filter}:{(datetime.now() - NIGHT).date()}"
         said = {o: x for o, *x in c.execute(
             """SELECT u.o, concat_ws(',', r.x, l.x), n.x FROM unnest(%s::uuid[]) u(o)
                LEFT JOIN (SELECT owner_id, md5(string_agg(asset_id::text || fine, ',' ORDER BY asset_id)) x FROM almanac.reviewed_asset GROUP BY 1) r ON r.owner_id = u.o

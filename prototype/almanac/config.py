@@ -91,6 +91,7 @@ class Settings:
     # The next ones are defaults for everybody, which an admin sets on the page: see almanac.instance.
     every_hours: float = 12            # between two runs that start by themselves, see auto
     look_every: int = 60               # minutes between two looks for changes in Immich: sorting is free, also without auto
+    private_filter: str = "careful"    # "careful" holds back whatever may be private, and is wrong most of the time; "balanced" looks closer first
     write_every: str = "over"          # when a run by itself also writes: with each ("run"), at most once a "day" or "week", with each but only about trips that are "over", or never ("asked")
     pairs_every: int = 60              # seconds between two looks for RAW and finished pictures to stack, for who wants stacks; 0: only with the look for new photos
     everybody: bool = False            # work on every library, not only of those who have been through the setup page

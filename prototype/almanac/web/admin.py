@@ -171,12 +171,16 @@ class Admin:
         _, at, n, *_ = self._count()
         return {"at": at.isoformat(), "since": self.pipe.settings.date_floor.isoformat(), "n": n}
 
+    def _held(self) -> dict:
+        from almanac.web import Site
+        return self.pipe.held_where(self.user, Site(self.pipe, self.user).may_judge())
+
     def reach(self) -> dict:
         """What became of all photos of this server, and what there is still to send and to pay. Most of them never go anywhere, so the price of all is not
         the price of those that went times all."""
         _, at, by, *_ = self._count()
         if self._reach:
-            return self._reach
+            return {**self._reach, "held": self._held()}
         s, n = self.pipe.settings, Counter()
         for x in by.values():
             for k in where.FATE:
@@ -187,7 +191,7 @@ class Admin:
         left, old = work.price(self.pipe, run), work.price(self.pipe, {**run, "since": date(1800, 1, 1), "until": floor})
         self._reach = {"images": images, "sorted": images - n["older"] - n["rest"] - n["misdated"], "at": at.isoformat(), "since": floor.isoformat(), "n": {k: v for k, v in n.items() if v}, "usd": left["usd"] - left["guessed"], "rest_usd": left["guessed"],
                        "older": {"send": next((r["n"] for r in old["rows"] if r["key"] == "score"), 0), "usd": old["usd"]}}
-        return self._reach
+        return {**self._reach, "held": self._held()}
 
     def queue(self) -> dict:
         return waiting.shown(self.pipe, self.pipe.db.is_admin(self.user))
