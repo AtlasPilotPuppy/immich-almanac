@@ -10,7 +10,7 @@ import { Intro, Loading, Nothing } from "@/components/bits";
 import { People } from "@/components/faces";
 import { tell, useApi } from "@/lib/api";
 import { count, num } from "@/lib/format";
-import { useMe, type Health } from "@/lib/site";
+import { oftenPairs, useMe, type Health } from "@/lib/site";
 import { cn } from "@/lib/utils";
 
 type Stacks = { shots: number; bursts: number; frames: number; on: boolean; with_bursts: boolean; made: number; working: boolean; problem: string | null };
@@ -19,12 +19,12 @@ const pct = (x: number | null) => (x === null ? "–" : `${Math.round(x * 100)}%
 const Share = ({ x, low }: { x: number | null; low: number }) => <span className="flex items-center justify-end gap-2"><span className="h-1.5 w-14 overflow-hidden rounded-full bg-muted max-sm:hidden"><span className={cn("block h-full rounded-full", (x ?? 1) < low ? "bg-warn" : "bg-primary")} style={{ width: pct(x ?? 0) }} /></span><span className={cn("w-9 text-right", x !== null && x < low && "font-medium text-warn")}>{pct(x)}</span></span>;
 
 function Repeated() {
-  const { data: r, mutate } = useApi<Stacks>("stacks", { refreshInterval: (d) => (d?.working ? 5000 : 0) }), [busy, setBusy] = useState(false);
+  const { data: me } = useMe(), { data: r, mutate } = useApi<Stacks>("stacks", { refreshInterval: (d) => (d?.working ? 5000 : 0) }), [busy, setBusy] = useState(false);
   if (!r || (!r.shots && !r.bursts)) return null;
   const ask = async (body: object) => { setBusy(true); const n = await tell<Stacks>("stacks", body); if (n) await mutate(n, false); setBusy(false); };
   return (
     <Card><CardHeader><CardTitle>The same picture several times</CardTitle><CardDescription className="max-w-prose">Albums and models get one of each. You can also stack them in Immich: the best one on top, the others behind it. Stacks you made yourself stay as they are, no photo is deleted, and you can undo it here.</CardDescription></CardHeader>
-      <CardContent className="grid gap-3 text-sm sm:grid-cols-2">{r.shots > 0 && <p><b className="block text-2xl font-semibold">{num(r.shots)}</b>saved both as RAW and as a finished picture</p>}{r.bursts > 0 && <p><b className="block text-2xl font-semibold">{num(r.bursts)}</b>taken several times, {num(r.frames)} photos in all</p>}{r.on && <p className="text-muted-foreground sm:col-span-2">{num(r.made)} stacked in Immich so far.{r.working && ` Still working.${r.problem ? ` Waiting: ${r.problem}.` : ""}`}</p>}</CardContent>
+      <CardContent className="grid gap-3 text-sm sm:grid-cols-2">{r.shots > 0 && <p><b className="block text-2xl font-semibold">{num(r.shots)}</b>saved both as RAW and as a finished picture</p>}{r.bursts > 0 && <p><b className="block text-2xl font-semibold">{num(r.bursts)}</b>taken several times, {num(r.frames)} photos in all</p>}{r.on && <p className="text-muted-foreground sm:col-span-2">{num(r.made)} stacked in Immich so far. {me && `New RAW files and their finished pictures: ${oftenPairs(me.everyone.pairs_every).toLowerCase()}.`}{r.with_bursts && " Repeated pictures: with the look for new photos."}{r.working && ` Still working.${r.problem ? ` Waiting: ${r.problem}.` : ""}`}</p>}</CardContent>
       <CardFooter className="flex flex-wrap gap-2">{r.bursts > 0 && !r.with_bursts && <Button variant="outline" disabled={busy} onClick={() => ask({ on: true, bursts: true })}><Layers />{r.on ? "Stack repeated pictures too" : "Stack all of them in Immich"}</Button>}{!r.on && r.shots > 0 && <Button variant="outline" disabled={busy} onClick={() => ask({ on: true })}>Only RAW and finished picture</Button>}
         {r.on && <AlertDialog><AlertDialogTrigger asChild><Button variant="outline" disabled={busy}>Take the stacks apart</Button></AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Take apart the stacks Almanac made?</AlertDialogTitle><AlertDialogDescription>Stacks you changed since stay. No photo is deleted.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Keep them</AlertDialogCancel><AlertDialogAction onClick={() => ask({ on: false })}>Take apart</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>}</CardFooter></Card>
   );

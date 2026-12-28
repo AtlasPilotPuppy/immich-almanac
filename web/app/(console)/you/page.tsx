@@ -124,7 +124,7 @@ function Options<K extends "route" | "names" | "signs" | "judge_names">({ p, set
   return <RadioGroup aria-label={label} value={p[k] ?? ""} onValueChange={(v) => set(() => ({ [k]: v }) as Partial<Profile>)} className="grid gap-2 sm:grid-cols-2">{all.map(([v, name, about]) => <Pick key={v} id={`${k}-${v}`} about={about} control={<RadioGroupItem id={`${k}-${v}`} value={v} />}>{name}</Pick>)}</RadioGroup>;
 }
 
-type Vault = { here: boolean; since: string | null; stacks: boolean; ready: boolean; needs: string[]; for_stacks: string[]; names: boolean; for_names: string[]; scores: boolean; for_scores: string[] };
+type Vault = { here: boolean; since: string | null; stacks: boolean; ready: boolean; needs: string[]; for_stacks: string[]; names: boolean; for_names: string[]; faces: boolean; for_faces: string[]; scores: boolean; for_scores: string[] };
 
 /** The key albums are made with. It goes to this server, is stored encrypted, and never comes back to the page. */
 function ImmichKey() {
@@ -135,7 +135,7 @@ function ImmichKey() {
     <Section title="Albums in Immich" about="Almanac makes albums in your name, with a key that you create in Immich and can delete there at any time. It cannot delete photos.">
       {v.ready ? <p className="flex flex-wrap items-center gap-3 text-sm"><Check className="size-4 text-good" />{v.here ? `Your key is here${[v.stacks && "stack photos", v.scores && "write scores"].filter(Boolean).length ? `, and may also ${[v.stacks && "stack photos", v.scores && "write scores"].filter(Boolean).join(" and ")}` : ""}. It is stored encrypted.` : "The person who runs this server has set up a key for you."}{v.here && <Button size="sm" variant="outline" disabled={busy} onClick={() => say({ forget: true }, "Removed. Delete it in Immich too.")}>Remove it</Button>}</p>
         : <form className="grid gap-3" onSubmit={(e) => { e.preventDefault(); if (key.trim()) void say({ key }, "Your key works. Albums that were waiting are made now."); }}>
-          <ol className="grid list-decimal gap-1 pl-5 text-sm text-muted-foreground"><li>In Immich, open Account settings, API keys, New API key.</li><li>Tick only these: <span className="text-foreground">{v.needs.join(", ")}</span>. To stack photos too, also {v.for_stacks.join(", ")}. To have scores written on your photos, also {v.for_scores.join(", ")}. To have names you give here written there, also {v.for_names.join(", ")}.</li><li>Paste the key here.</li></ol>
+          <ol className="grid list-decimal gap-1 pl-5 text-sm text-muted-foreground"><li>In Immich, open Account settings, API keys, New API key.</li><li>Tick only these: <span className="text-foreground">{v.needs.join(", ")}</span>. To stack photos too, also {v.for_stacks.join(", ")}. To have scores written on your photos, also {v.for_scores.join(", ")}. To have names you give here written there, also {v.for_names.join(", ")}. So that Immich recognises people you name on a single photo, also {v.for_faces.join(", ")}.</li><li>Paste the key here.</li></ol>
           <div className="flex flex-wrap gap-2"><Input type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} aria-label="Immich key" placeholder="Immich key" className="sm:max-w-sm" /><Button disabled={busy || !key.trim()}>{busy ? <Loader2 className="animate-spin" /> : <Check />}Check and keep</Button></div></form>}
     </Section>
   );

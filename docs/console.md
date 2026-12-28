@@ -95,8 +95,13 @@ The new pages are in `web/`: Next.js, exported as plain files, with shadcn/ui, R
 - **Who is on it** (`almanac.tagged`): Immich makes a person of a face only after several photos of it, and misses faces under helmets or from the side. So a
   trip also asks about faces Immich made nobody of (alike ones together, in two photos or more, or large on one), and on any photo somebody can be added by
   hand, with or without a face. They then count like everybody else: on the trip, on their own page, as a guest of the album, and for names in texts written
-  later. That stays in Almanac; Immich is not changed. Faces that look alike are only suggested. Once Immich makes a person of the same faces, the two are
-  joined. Whoever added somebody, or whose photo it is, can take them off again.
+  later. Faces that look alike are only suggested.
+- **Immich learns them too** (`almanac.known`): with a face, whoever is named becomes a person in Immich, or gets the face if they are there already. From
+  then on Immich recognises them by itself: on each new photo, and on older ones it knew nobody for, which it tries again when new photos arrive. One face is
+  enough; several from different sides help. Each library has its own people, so it is done in each where they are on a photo, with its owner's key
+  (`person.create`, `person.update`, `face.read`, `face.update`; until a key may, or while Immich refuses one that was just replaced, it waits and says so). A face that Immich or its owner gave to somebody is
+  never touched, and what is said in Immich later counts here. Immich has no way to take a face from somebody without giving it to somebody else: so then one
+  says who it is instead. Somebody added to a photo without a face stays in Almanac. When Immich makes a person of the same faces by itself, the two are joined.
 - **A photo in large** is the same everywhere: arrows, arrow keys or a swipe go on, F or the button fills the screen, and the faces can be shown on it. On a
   trip it also tells the scores and lets one choose, whether opened from the top of the page or from "What goes in".
   What it says can be corrected there: the two scores, each reason behind the album score (taken away, added, or given back), how much the occasion mattered,

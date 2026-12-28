@@ -224,7 +224,9 @@ def refresh(pipe) -> int:
     else:
         found = joined(rows)
         at = {(r[0], r[1]): i for i, r in enumerate(rows)}
-        found += [[at[x], at[y]] for x, y in linked if x in at and y in at]
+        for pair in ([at[x], at[y]] for x, y in linked if x in at and y in at):  # somebody known in three libraries is one person, not two pairs
+            some = [g for g in found if set(g) & set(pair)]
+            found = [g for g in found if g not in some] + [sorted({*pair, *(i for g in some for i in g)})]
     given_to = Counter((o, n) for g in found for o, n in {(rows[i][0], rows[i][2].strip().casefold()) for i in g if rows[i][2].strip()})
     twice = {k for k, n in given_to.items() if n > 1}
     for some in found:
@@ -268,7 +270,7 @@ def may_name(pipe, user: UUID, owner: UUID) -> bool:
 
 def name(pipe, user: UUID, person: UUID, text: str, same: tuple[UUID, UUID] | None = None, apart: tuple[UUID, UUID] | None = None, owner: UUID | None = None) -> set[UUID]:
     """same: the face somebody already has under this name, and it is that person. apart: it is somebody else with that name. owner: whose library
-    it is, if not their own. There only a face its owner has not named gets a name, and that stays in Almanac. Returns who has to agree first."""
+    it is, if not their own. There only a face its owner has not named gets a name; if they let others join faces, it goes into their Immich, see almanac.known. Returns who has to agree first."""
     text, one = taxonomy.tidy(text)[:60], (owner or user, person)
     if not text or pipe.db.face_picture(*one) is None:
         raise ValueError("a name for somebody in your own photos")

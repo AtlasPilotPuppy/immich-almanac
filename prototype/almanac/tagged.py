@@ -1,6 +1,7 @@
 """Who is on a photo, said by hand. Immich makes a person out of a face only once it has seen it in several photos (five, as it is set up), and a
 face with a helmet or from the side it often does not find at all. Whoever was there just once could so not be named, and got no album. What
-somebody says here counts everywhere a recognised face counts: on the trip, on the page about them, and for the texts. Immich is not changed."""
+somebody says here counts everywhere a recognised face counts: on the trip, on the page about them, and for the texts. If there is a face, Immich is
+told too, see almanac.known."""
 from __future__ import annotations
 
 from collections import defaultdict
@@ -8,7 +9,7 @@ from uuid import UUID
 
 import numpy as np
 
-from almanac import guests, people, taxonomy
+from almanac import guests, known, people, taxonomy
 
 ALIKE = 0.5   # of two single faces. Finds under half of the pairs that are one person and is wrong now and then: enough to ask, never to decide
 BIG = 0.12    # of the height of the photo: somebody the photo is of, also if it is the only one with them
@@ -42,9 +43,11 @@ def looks(pipe) -> tuple[list[tuple], list[tuple]]:
         some = [faces[f] for f in by[k] if f in faces]
         seen = [r[8] for r in some if r[8] is not None]
         out.append((*k, name, len(by[k]), np.mean(_unit(seen), axis=0).tolist() if seen else [0.0] * 512))
-        now = {(r[2], r[3]) for r in some if r[3] and (fine[r[2]] or by_whom[(*k, r[0])] == r[2])}
-        if len(now) == 1:
-            since.append((k, next(iter(now))))
+        now = defaultdict(set)
+        for r in some:
+            if r[3] and (fine[r[2]] or by_whom[(*k, r[0])] == r[2]):
+                now[r[2]].add((r[2], r[3]))
+        since += [(k, next(iter(there))) for there in now.values() if len(there) == 1]  # one in each library
     return out, since
 
 
@@ -91,14 +94,15 @@ def on(pipe, user: UUID, photo: UUID, seen: set | None = frozenset()) -> dict:
     crowd = guests.Crowd(pipe, user, {k for r in found if (k := key(r))} | {(r[1], r[2]) for r in bare})
     said = {(o, p): by for o, p, by in pipe.conn.execute("SELECT owner_id, person, said_by FROM almanac.photo_person WHERE asset_id=%s", (photo,))}
     whose = pipe.db.owners_of([photo])
-    mine = user in whose
+    mine, there, users = user in whose, known.states(pipe.conn, photo), pipe.db.user_names()
+    of = next((users.get(o, "") for o in whose if o != user), "")
 
     def one(k, face, box, hand):
         if seen is not None and k and k[0] != user and k not in seen and said.get(k) != user and crowd.name.get(crowd.who[k]):
-            return {"face": face and str(face), "box": box, "owner": None, "person": None, "id": None, "name": "", "you": False, "hand": False, "undo": False, "may": False}
+            return {"face": face and str(face), "box": box, "owner": None, "person": None, "id": None, "name": "", "you": False, "hand": False, "undo": False, "there": None, "may": False}
         who = crowd.who[k] if k else None
         return {"face": face and str(face), "box": box, "owner": k and str(k[0]), "person": k and str(k[1]), "id": who and str(who), "name": crowd.name.get(who, "") if who else "", "you": who == user,
-                "hand": hand, "undo": hand and (mine or said.get(k) == user), "may": all(people.may_name(pipe, user, o) for o in ({k[0]} if k else whose))}
+                "hand": hand, "undo": hand and there.get(face, " ")[0] != "made" and (mine or said.get(k) == user), "there": {"state": there[face][0], "why": there[face][2], "of": of} if hand and face in there else None, "may": all(people.may_name(pipe, user, o) for o in ({k[0]} if k else whose))}
     out = [one(key(r), r[0], [round(x, 4) for x in r[4:8]], r[0] in by_hand) for r in found] + [one((r[1], r[2]), None, None, True) for r in bare]
     return {"faces": sorted(out, key=lambda x: (not x["name"], x["box"] is None, x["box"] or []))}
 
@@ -131,7 +135,8 @@ def add(pipe, user: UUID, body: dict, seen: set[tuple[UUID, UUID]]) -> list[UUID
         raise ValueError("somebody from your own photos, or from a trip you were on")
     if not one and not name:
         raise ValueError("a name, please")
-    groups = {(r[2], r[3]) for r in found if r[3]}  # Immich tells this one apart: then the face gets the name, on all photos
+    given = dict(pipe.conn.execute("SELECT face, immich FROM almanac.face_given WHERE face = ANY(%s) AND immich IS NOT NULL", (faces,)).fetchall())  # as somebody said here: that can be said better
+    groups = {(r[2], r[3]) for r in found if r[3] and given.get(r[0]) != r[3]}  # Immich tells this one apart: then the face gets the name, on all photos
     if groups & set(pipe.db.person_names([p for _, p in groups])):
         raise ValueError("this face has a name already")
     for k in groups:
@@ -141,7 +146,7 @@ def add(pipe, user: UUID, body: dict, seen: set[tuple[UUID, UUID]]) -> list[UUID
         if one is None:
             one = (user, pipe.conn.execute("INSERT INTO almanac.somebody (owner_id, name) VALUES (%s,%s) RETURNING person", (user, name)).fetchone()[0])
             pipe.conn.execute("INSERT INTO almanac.face_name (owner_id, person, who, name) VALUES (%s,%s,%s,%s)", (*one, one[1], name))
-        put = [(r[1], r[0]) for r in found if not r[3]] or ([(photo, None)] if photo and not groups else [])
+        put = [(r[1], r[0]) for r in found if not r[3] or given.get(r[0]) == r[3]] or ([(photo, None)] if photo and not groups else [])
         for a, f in put:
             pipe.conn.execute("DELETE FROM almanac.photo_person WHERE face=%s", (f,))  # said differently now
             pipe.conn.execute("INSERT INTO almanac.photo_person (asset_id, owner_id, person, face, said_by) VALUES (%s,%s,%s,%s,%s) ON CONFLICT (asset_id, owner_id, person) DO UPDATE SET "
@@ -154,6 +159,8 @@ def add(pipe, user: UUID, body: dict, seen: set[tuple[UUID, UUID]]) -> list[UUID
 
 def remove(pipe, user: UUID, photo: UUID, one: tuple[UUID, UUID]) -> None:
     """By whoever said it, or whose photo it is."""
+    if pipe.conn.execute("SELECT 1 FROM almanac.photo_person t JOIN almanac.face_given g USING (face) WHERE t.asset_id=%s AND (t.owner_id, t.person) = (%s,%s) AND g.state='made'", (photo, *one)).fetchone():
+        raise ValueError("Immich has them on this photo now: say here who it is instead, or change it in Immich")
     if not pipe.conn.execute("DELETE FROM almanac.photo_person WHERE asset_id=%s AND owner_id=%s AND person=%s AND (said_by=%s OR %s) RETURNING 1", (photo, *one, user, user in pipe.db.owners_of([photo]))).fetchone():
         raise ValueError("only whoever added them, or whose photo it is, can take this back")
     _tidy(pipe)
@@ -162,7 +169,7 @@ def remove(pipe, user: UUID, photo: UUID, one: tuple[UUID, UUID]) -> None:
 def rename(pipe, user: UUID, one: tuple[UUID, UUID], name: str) -> None:
     if not (name := taxonomy.tidy(name)[:60]) or not pipe.conn.execute("UPDATE almanac.somebody SET name=%s, at=now() WHERE owner_id=%s AND person=%s AND owner_id=%s RETURNING 1", (name, *one, user)).fetchone():
         raise ValueError("a name for somebody you named first")
-    pipe.conn.execute("UPDATE almanac.face_name SET name=%s WHERE owner_id=%s AND person=%s", (name, *one))
+    pipe.conn.execute("UPDATE almanac.face_name SET name=%s WHERE (owner_id, person) = (%s,%s) OR (owner_id, person) IN (SELECT library, immich FROM almanac.known_there WHERE (owner_id, person) = (%s,%s))", (name, *one, *one))
 
 
 def _tidy(pipe) -> None:

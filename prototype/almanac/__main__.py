@@ -86,7 +86,7 @@ def main(argv=None) -> None:
         db.require_supported_version()
         if a.command == "watch":
             from almanac import watch
-            return watch.run(settings, db, conn, a.every, a.once)
+            return watch.run(settings, db, conn, a.every, a.once, lambda: (psycopg.connect(dsn, autocommit=True), ImmichDB(env_secret("IMMICH_DSN"))))
         names = db.user_names()
         found = [u for u, name in names.items() if a.user.casefold() in (name.casefold(), str(u))]
         if len(found) != 1:

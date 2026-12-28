@@ -85,6 +85,7 @@ class ImmichDB:
 
     # Who is on a photo by the word of a person (almanac.tagged): (photo, owner, person, face or None, name, whether only Almanac knows them).
     tags = staticmethod(lambda: [])
+    unsaid = staticmethod(lambda: ([], [], []))  # faces and people in Immich that only others gave a name, see almanac.known
 
     def _lent(self) -> list[tuple]:
         rows = self.lent()
@@ -137,6 +138,16 @@ class ImmichDB:
         return self.conn.execute(_LIBRARY + """
             WHERE a."ownerId"=%s AND a.visibility='timeline' AND a.type='IMAGE' AND a."deletedAt" IS NULL
               AND a."localDateTime" >= %s ORDER BY a."localDateTime", a.id""", (owner, since)).fetchall()
+
+    def arrived(self, owner: UUID, since: date) -> list[tuple]:
+        """What came into this library within a day, and what was taken on the same days: (photo, file, when, liked, stacked, whether it is
+        new). Only what has a preview: Immich makes it after it read the file, and before that the time of a photo can still change."""
+        return self.conn.execute("""
+            SELECT a.id::text, a."originalFileName", extract(epoch FROM a."localDateTime")::float8, a."isFavorite"::int, a."stackId" IS NOT NULL, a."createdAt" > now() - interval '1 day'
+            FROM public.asset a WHERE a."ownerId"=%(o)s AND EXISTS (SELECT 1 FROM public.asset_file f WHERE f."assetId" = a.id AND f.type='preview') AND a.visibility='timeline' AND a.type='IMAGE' AND a."deletedAt" IS NULL AND a."localDateTime" >= %(since)s
+              AND (a."localDateTime" AT TIME ZONE 'UTC')::date = ANY(ARRAY(SELECT DISTINCT (n."localDateTime" AT TIME ZONE 'UTC')::date FROM public.asset n
+                                                                            WHERE n."ownerId"=%(o)s AND n."createdAt" > now() - interval '1 day'))
+            ORDER BY a."localDateTime", a.id""", {"o": owner, "since": since}).fetchall()
 
     def album_photos(self, albums: list[UUID], since: date) -> list[tuple]:
         """Photos in these albums, whoever owns them. Locked and hidden ones never."""
@@ -201,6 +212,11 @@ class ImmichDB:
         some = set(people)
         return {(o, p): n for _, o, p, _, n, new in self.tags() if new and p in some} | {(o, p): n for o, p, n in self.conn.execute(
             """SELECT "ownerId", "personGroupId", name FROM public.person WHERE "personGroupId" = ANY(%s) AND name <> '' AND NOT "isHidden\"""", (people,))}
+
+    def in_library(self, owner: UUID, people: list[UUID]) -> dict[UUID, int]:
+        """{person: faces} of those that are in this library."""
+        return dict(self.conn.execute("""SELECT p."personGroupId", (SELECT count(*) FROM public.asset_face f WHERE f."personGroupId" = p."personGroupId" AND f."ownerId" = p."ownerId" AND f."deletedAt" IS NULL)
+            FROM public.person p WHERE p."ownerId"=%s AND p."personGroupId" = ANY(%s::uuid[]) AND NOT p."isHidden" """, (owner, people)).fetchall())
 
     def persons_changed(self) -> dict[tuple[UUID, UUID], datetime]:
         return {(o, p): at for o, p, at in self.conn.execute("""SELECT "ownerId", "personGroupId", "updatedAt" FROM public.person WHERE name <> ''""")}
@@ -290,12 +306,14 @@ class ImmichDB:
         tags = {(t[0], t[2]): t[4] for t in self.tags() if t[4]} if said is None else {}
         if tags:
             here = {r[0] for r in self.conn.execute('SELECT id FROM public.asset WHERE id = ANY(%s) AND "ownerId"=%s AND "localDateTime" >= %s', ([a for a, _ in tags], owner, since))}
+        faces, people, names = self.unsaid() if said is not None else ([], [], [])  # only what the owner said
         said = self.called(owner) if said is None else said
         found = self.conn.execute("""SELECT f."assetId"::text, p."personGroupId"::text, COALESCE(s.name, p.name)
             FROM public.asset_face f JOIN public.person p ON p."personGroupId" = f."personGroupId" AND p."ownerId" = f."ownerId"
             JOIN public.asset a ON a.id = f."assetId" LEFT JOIN unnest(%s::uuid[], %s::text[]) AS s(person, name) ON s.person = p."personGroupId"
             WHERE f."ownerId"=%s AND COALESCE(s.name, p.name) <> '' AND NOT p."isHidden" AND f."deletedAt" IS NULL AND f."isVisible"
-              AND a."localDateTime" >= %s""", (list(said), list(said.values()), owner, since)).fetchall()
+              AND a."localDateTime" >= %s AND NOT (f.id = ANY(%s::uuid[]) OR s.name IS NULL AND EXISTS (SELECT 1 FROM unnest(%s::uuid[], %s::text[]) AS x(person, name) WHERE (x.person, x.name) = (p."personGroupId", p.name)))""",
+            (list(said), list(said.values()), owner, since, faces, people, names)).fetchall()
         return found + sorted({(str(a), str(p), n) for (a, p), n in tags.items() if a in here} - set(found)) if tags else found
 
     def faces(self, owner: UUID, since: date) -> list[tuple[str, str | None]]:
@@ -382,12 +400,14 @@ class ImmichDB:
     def face_boxes(self, ids: list, said: dict | None = None) -> list[tuple[UUID, str | None, float]]:
         """(photo, name or None, middle of the face from 0 at the left to 1) for every visible face. said: instead of the names that count for all;
         {} for only those the photo's owner gave in Immich."""
+        faces, people, names = self.unsaid() if said is not None else ([], [], [])
         said = self.called() if said is None else said
-        return self.conn.execute("""SELECT f."assetId", CASE WHEN p."isHidden" THEN NULL ELSE NULLIF(COALESCE(s.name, p.name), '') END,
+        return self.conn.execute("""SELECT f."assetId", CASE WHEN p."isHidden" OR f.id = ANY(%s::uuid[]) OR s.name IS NULL AND EXISTS (SELECT 1 FROM unnest(%s::uuid[], %s::text[]) AS x(person, name)
+                WHERE (x.person, x.name) = (p."personGroupId", p.name)) THEN NULL ELSE NULLIF(COALESCE(s.name, p.name), '') END,
               (f."boundingBoxX1" + f."boundingBoxX2") / 2.0::float8 / GREATEST(f."imageWidth", 1)
             FROM public.asset_face f JOIN public.asset a ON a.id = f."assetId" AND a."ownerId" = f."ownerId"
             LEFT JOIN public.person p ON p."personGroupId" = f."personGroupId" AND p."ownerId" = f."ownerId" LEFT JOIN unnest(%s::uuid[], %s::text[]) AS s(person, name) ON s.person = f."personGroupId"
-            WHERE f."assetId" = ANY(%s::uuid[]) AND f."deletedAt" IS NULL AND f."isVisible" ORDER BY f."assetId", f."boundingBoxX1", f.id""", (list(said), list(said.values()), ids)).fetchall()
+            WHERE f."assetId" = ANY(%s::uuid[]) AND f."deletedAt" IS NULL AND f."isVisible" ORDER BY f."assetId", f."boundingBoxX1", f.id""", (faces, people, names, list(said), list(said.values()), ids)).fetchall()
 
     def face_frames(self, ids: list) -> list[tuple]:
         """(photo, left, top, right, bottom) from 0 to 1, for every visible face."""

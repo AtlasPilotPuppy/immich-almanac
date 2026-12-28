@@ -16,6 +16,10 @@ deleted photos, and a favourite that would end up behind another stay untouched.
 changed it since. The key then also needs `stack.create`, `stack.read`, `stack.delete` and `asset.update`, which Immich asks for on every stacked photo
 and which could also edit details of photos. So only people who want stacks should get such a key.
 
+For them the runner looks every minute, or as often as an admin chose (`pairs_every`), for photos that arrived within a day (`almanac.watch.pairs`), beside the builds and also when those are
+switched off. A RAW file and its finished picture are stacked as soon as Immich has made previews of both. Bursts need the build, which compares pictures; a burst then
+takes in the pairs made before, if nobody changed them (`almanac.publish.stacks`). A stack that a person took apart is not made again.
+
 For the other passes, run a variant pass first: the same filename stem within 1 s (RAW+JPEG, edits), and camera
 burst metadata (`asset_exif.autoStackId`). These are near-certain and need no image comparison.
 

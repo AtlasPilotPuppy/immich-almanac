@@ -15,7 +15,7 @@ import numpy as np
 import psycopg
 from psycopg.types.json import Jsonb
 
-from almanac import choose, compose, detect, graph, groups, health, household, instance, late, lend, people, places, profile, readers, region, tagged, taxonomy
+from almanac import choose, compose, detect, graph, groups, health, household, instance, known, late, lend, people, places, profile, readers, region, tagged, taxonomy
 from almanac.config import Settings, cloud_allowed
 from almanac.jobs import Queue
 from almanac.context import seconds
@@ -24,7 +24,7 @@ from almanac.similarity import frames, raw
 from almanac.ledger import Ledger
 from almanac.moments import chapters, describe, nearby, origin, segment, trips
 from almanac.moments.trips import Photos
-from almanac.publish import albums
+from almanac.publish import albums, stacks
 from almanac.sheets import readable, sheet
 from almanac.source.db import ImmichDB
 from almanac.source.paths import map_path
@@ -66,6 +66,7 @@ class Pipeline:
         self.settings, self.db, self.conn = instance.over(settings, conn), db, conn
         db.called = lambda owner=None: people.names(conn, owner)
         db.tags = lambda: tagged.rows(conn)
+        db.unsaid = lambda: known.unsaid(conn)
         db.lent, db.settle = lambda: lend.rows(conn, self.settings), lambda here, gone: lend.settle(conn, here, gone)
         self.sheets = settings.data_dir / "sheets"
         self.sheets.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -699,13 +700,12 @@ class Pipeline:
                 queue.enqueue("stack", f"{owner}:undo", {"owner": str(owner), "undo": True}, again=True)
         if me.stacks:
             p = self.library(owner, vectors=False)
-            loose = {i for i, spare, s in zip(p.rows["id"], p.rows["spare"], p.rows["stacked"]) if not s and not spare}
+            stacked, made = {i for i, s in zip(p.rows["id"], p.rows["stacked"]) if s}, stacks.ours(self.conn, owner)
             many = self.together(owner) if me.bursts else []
             inside = {a for s in many for a in s}
-            todo = [s for s in [*many, *(s for s in p.shots() if inside.isdisjoint(s))] if on is not None or loose.issuperset(s)]
+            todo = [s for s in [*many, *(s for s in p.shots() if inside.isdisjoint(s))] if on is not None or stacks.is_open(s, stacked, made)]
             for n in range(0, len(todo), SHOTS):
-                part = todo[n:n + SHOTS]
-                queue.enqueue("stack", f"{owner}:{hashlib.sha256(json.dumps(part).encode()).hexdigest()[:24]}", {"owner": str(owner), "shots": part}, again=on is True)
+                stacks.ask(self.conn, owner, todo[n:n + SHOTS], again=on is True)
 
     # --- choosing what to look at -----------------------------------------------------------------------------
 

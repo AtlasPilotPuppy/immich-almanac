@@ -90,6 +90,16 @@ class ImmichAPI:
     def name_person(self, person: str, name: str) -> None:
         self._call("PUT", f"/people/{person}", json={"name": name})
 
+    def make_person(self, name: str) -> str:
+        return self._call("POST", "/people", json={"name": name})["id"]
+
+    def faces(self, asset: str) -> dict[str, str | None]:
+        """{face on this photo: who it is, or None}."""
+        return {f["id"]: f["person"] and f["person"]["id"] for f in self._call("GET", "/faces", params={"id": asset})}
+
+    def give_face(self, face: str, person: str) -> None:
+        self._call("PUT", f"/faces/{person}", json={"id": face})
+
     def rate(self, ids: list[str], stars: int | None) -> None:
         """1 to 5, or None for no stars. Immich writes them into an XMP file beside the photo; the photo's own file stays as it is."""
         for a in range(0, len(ids), 500):

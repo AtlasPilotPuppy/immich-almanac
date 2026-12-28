@@ -15,7 +15,7 @@ import { Intro, Loading, Pick } from "@/components/bits";
 import { Warn } from "@/components/run";
 import { tell, useApi, useHome, type Home, type Person } from "@/lib/api";
 import { always, from, inside, list, nice, num, usd } from "@/lib/format";
-import { useMe, type Everyone, type Me } from "@/lib/site";
+import { oftenPairs, useMe, type Everyone, type Me } from "@/lib/site";
 
 const ALL = "1900-01-01", today = () => new Date().toISOString().slice(0, 10);
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -78,6 +78,7 @@ function Defaults({ me, put, writes, mail }: { me: Me; put: (m: Me) => void; wri
         <Choose id="gets" name="Who gets the album of a trip" about="Each person is asked in once. Whoever leaves an album in Immich is not put back, and somebody’s no to sharing their photos always holds." value={e.gets} all={["there", "ask", "members"] as const} say={(k) => ({ there: "Everybody who was there", ask: "Ask on each trip", members: "Only the people whose trip it is" })[k]} set={(gets) => set({ gets })} />
         <Choose id="near" name="Big moments near home" about="Birthdays, festivals, visits and evenings with friends that were no trip. A day counts when several signs come together: far more photos than usual, a celebration, a birthday, rare visitors, many people, or several of you taking photos." value={e.near} all={[0, 1, 2, 3]} say={(n) => ["Off", "Only the clearest", "The usual ones", "Many, also doubtful ones"][n]} set={(near) => set({ near })} />
         <Choose id="hours" name="Look for new photos" about="How often the server compares with Immich. This is free." value={e.every_hours} all={c.hours} say={(n) => `Every ${n} hours`} set={(every_hours) => set({ every_hours })} />
+        <Choose id="pairs" name="Stack RAW and JPEG" about="How often the server looks for a new RAW file and its finished picture, for people who switched stacks on under Library check. This is free. Repeated pictures are always stacked with the look for new photos." value={e.pairs_every} all={c.pairs} say={oftenPairs} set={(pairs_every) => set({ pairs_every })} />
         {s.to.length > 0 && <><Choose id="least" name="Send new photos" about="Many at once cost less each, because the question stays the same and is only paid in full once. Counted over everybody." value={e.least} all={c.least} say={(n) => (n === null ? `Once it pays off (${s.least} photos)` : n === 1 ? "As soon as there are any" : `Once there are ${n}`)} set={(least) => set({ least })} />
           <Choose id="longest" name="But wait no longer than" about="After this time a small number goes too." value={e.longest} all={c.longest} say={(n) => `${n} days`} set={(longest) => set({ longest })} /></>}
         <Choose id="keys" name="Key pictures of a trip" about="Each gets a caption of its own, on special trips by the best and dearest writer. You can also set the number for one trip, on its page." value={e.keys} all={c.keys} say={(n) => ({ 0: "None", 0.5: "Half as many", 1: "As many as it is special", 1.5: "Half as many again", 2: "Twice as many" })[n] ?? String(n)} set={(keys) => set({ keys })} />

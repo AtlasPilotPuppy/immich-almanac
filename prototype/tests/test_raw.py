@@ -1,3 +1,4 @@
+import threading
 from uuid import uuid4
 
 import httpx
@@ -5,7 +6,7 @@ import numpy as np
 import pytest
 from test_pipeline import FAR, World, world  # noqa: F401
 
-from almanac import profile, worker
+from almanac import profile, watch, worker
 from almanac.jobs import Queue
 from almanac.publish import stacks
 from almanac.similarity import raw
@@ -139,6 +140,8 @@ class Immich:
     def create_stack(self, ids):
         if not self.may:
             self._no(403)
+        for old in [s for s, has in self.stacks.items() if has[0] in ids]:  # as Immich does it: a stack goes into the new one whole
+            ids = [*ids, *(i for i in self.stacks.pop(old) if i not in ids)]
         s = str(uuid4())
         self.stacks[s] = list(ids)
         for i in ids:
@@ -227,3 +230,131 @@ def test_albums_use_the_finished_picture_and_stacking_is_a_choice(world, monkeyp
     assert not immich.stacks and site.stacks()["made"] == 0
     with pytest.raises(ValueError):
         site.post("stacks", {"on": "yes"})
+
+
+def arrive(world, i, ago="1 minute", read=True):  # noqa: F811
+    world.conn.execute("UPDATE public.asset SET \"createdAt\"=now() - %s::interval WHERE id=%s", (ago, i))
+    if not read:
+        world.conn.execute("DELETE FROM public.asset_file WHERE \"assetId\"=%s AND type='preview'", (i,))
+
+
+def asked(world):  # noqa: F811
+    return [s for p, in world.conn.execute("SELECT payload->'shots' FROM almanac.job WHERE kind='stack' ORDER BY id") for s in p]
+
+
+def test_a_new_pair_is_stacked_at_once_for_people_who_want_stacks(world):  # noqa: F811
+    world.conn.execute("UPDATE public.asset SET \"createdAt\"=now() - interval '3 days'")
+    dng, jpg = pair(world, 31, 90, "PXL_20230601_101112123")
+    alone, early = pair(world, 31, 95, "PXL_20230601_101612123")
+    old = pair(world, 31, 99, "PXL_20230601_102012123")
+    look = lambda: watch.pairs(world.conn, world.pipe.db, world.settings)
+    for i in (dng, jpg, alone):
+        arrive(world, i)
+    arrive(world, early, read=False)                    # Immich has not read this one yet
+    for i in old:
+        arrive(world, i, "2 days")                      # for the next build
+    assert look() == 0 and not asked(world)             # nobody asked for stacks
+    me = profile.load(world.conn, world.a)
+    me.stacks = True
+    profile.save(world.conn, world.a, me)
+    assert look() == 1 and look() == 0 and asked(world) == [[str(jpg), str(dng)]]
+    world.conn.execute("INSERT INTO public.asset_file (\"assetId\", type, path) VALUES (%s,'preview','/up/small.jpg')", (early,))
+    assert look() == 1 and asked(world)[1:] == [[str(early), str(alone)]]
+    late = pair(world, 31, 105, "PXL_20230601_102612123")
+    arrive(world, late[1], "9 days"), arrive(world, late[0])  # the RAW file comes days after the picture
+    assert look() == 1 and asked(world)[2:] == [[str(late[1]), str(late[0])]]
+
+
+def test_what_a_person_stacked_or_took_apart_is_not_stacked_at_once(world):  # noqa: F811
+    me = profile.load(world.conn, world.a)
+    me.stacks = True
+    profile.save(world.conn, world.a, me)
+    theirs, apart = pair(world, 31, 90, "PXL_20230601_101112123"), pair(world, 31, 95, "PXL_20230601_101612123")
+    for i in (*theirs, *apart):
+        arrive(world, i)
+    s = uuid4()
+    world.conn.execute('INSERT INTO public.stack (id, "primaryAssetId", "ownerId") VALUES (%s,%s,%s)', (s, theirs[0], world.a))
+    world.conn.execute('UPDATE public.asset SET "stackId"=%s WHERE id=%s', (s, theirs[0]))
+    immich = Immich(world.a)
+    for i in apart:
+        immich.add(str(i))
+    assert stacks.make(world.conn, immich, world.a, [[str(apart[1]), str(apart[0])]]) == 1
+    assert watch.pairs(world.conn, world.pipe.db, world.settings) == 0   # ours is not in a stack any more: a person took it apart
+    world.pipe.stack(world.a)
+    assert not asked(world)                                              # nor does the next build make it again
+
+
+def test_a_burst_takes_in_the_pairs_that_were_stacked_before(conn):
+    me = uuid4()
+    immich = Immich(me)
+    for i in ("j1", "r1", "j2", "r2", "j3", "r3", "x"):
+        immich.add(i)
+    burst = ["j2", "j1", "r1", "r2"]
+    assert stacks.make(conn, immich, me, [["j1", "r1"], ["j2", "r2"], ["j3", "r3"]]) == 3
+    made = stacks.ours(conn, me)
+    assert stacks.is_open(burst, set(burst), made) and not stacks.is_open(["j1", "r1"], {"j1", "r1"}, made) and not stacks.is_open(["x", "j1", "r1"], {"x", "j1", "r1"}, made)
+    assert stacks.make(conn, immich, me, [burst]) == 1 and stacks.make(conn, immich, me, [burst]) == 0
+    assert sorted(immich.stacks.values()) == [burst, ["j3", "r3"]]
+    immich.stacks[immich.photos["j3"]["stack"]["id"]].append("x")        # a person added a photo: theirs now
+    immich.photos["x"]["stack"] = immich.photos["j3"]["stack"]
+    assert stacks.make(conn, immich, me, [["j2", "j3", "r3"]]) == 0
+    assert stacks.take_back(conn, immich, me) == 1 and list(immich.stacks.values()) == [["j3", "r3", "x"]]
+
+
+def test_a_burst_that_was_cut_off_is_finished_with_its_pairs(conn):
+    me = uuid4()
+    immich = Immich(me)
+    for i in ("j1", "r1", "j2"):
+        immich.add(i)
+    stacks.make(conn, immich, me, [["j1", "r1"]])
+    immich.fail = True
+    with pytest.raises(httpx.ReadTimeout):
+        stacks.make(conn, immich, me, [["j2", "j1", "r1"]])
+    immich.fail = False
+    assert stacks.make(conn, immich, me, [["j2", "j1", "r1"]]) == 0
+    assert stacks.take_back(conn, immich, me) == 1 and not immich.stacks
+
+
+def test_how_often_pairs_are_looked_for_is_a_setting(world, monkeypatch):  # noqa: F811
+    site = Site(world.pipe, world.a)
+    now = {k: v for k, v in site.state()["everyone"].items() if k != "choices"}
+    assert now["pairs_every"] == 60 and site.post("everyone", {**now, "pairs_every": 0})["everyone"]["pairs_every"] == 0
+    for bad in (1, True, None, "60"):
+        with pytest.raises(ValueError):
+            site.post("everyone", {**now, "pairs_every": bad})
+    stop, clock, looked = threading.Event(), [1000.0], []
+
+    def wait(seconds):                                   # three minutes, with another choice after the first and none in the last
+        clock[0] += seconds
+        if clock[0] == 1060:
+            site.post("everyone", {**now, "pairs_every": 15})
+        if clock[0] == 1120:
+            site.post("everyone", {**now, "pairs_every": 0})
+        if clock[0] >= 1180:
+            stop.set()
+    site.post("everyone", {**now, "pairs_every": 60})
+    monkeypatch.setattr(stop, "wait", wait)
+    monkeypatch.setattr(watch.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(watch, "pairs", lambda conn, db, settings: looked.append(clock[0]))
+
+    class Lent:  # the test goes on with these connections
+        def __enter__(self): return world.conn
+        def __exit__(self, *_): return False
+        def __getattr__(self, name): return getattr(world.conn, name)
+    monkeypatch.setattr(world.pipe.db, "close", lambda: None)
+    monkeypatch.setattr(world.pipe.db, "require_supported_version", lambda: "4.0.0")
+    watch.soon(world.settings, lambda: (Lent(), world.pipe.db), stop)
+    assert looked == [1000, 1060, 1075, 1090, 1105]
+
+
+def test_the_look_for_pairs_goes_on_after_a_fault(monkeypatch):
+    stop, tried = threading.Event(), []
+    monkeypatch.setattr(watch, "LOOK", 0)
+
+    def connect():
+        tried.append(1)
+        if len(tried) == 3:
+            stop.set()
+        raise RuntimeError("the database is starting")
+    watch.soon(None, connect, stop)
+    assert len(tried) == 3

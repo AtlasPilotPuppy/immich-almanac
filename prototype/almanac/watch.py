@@ -6,18 +6,21 @@ import os
 import signal
 import threading
 import time
+from contextlib import closing
 from uuid import UUID
 
 import psycopg
 
-from almanac import instance, late, lend, people as faces, profile, readers, work
+from almanac import instance, known, late, lend, people as faces, profile, readers, work
 from almanac.jobs import Queue
 from almanac.pipeline import Pipeline
-from almanac.publish import scores
+from almanac.publish import scores, stacks
+from almanac.similarity import raw
 from almanac.source.direct import Direct
 from almanac.quality import score
 
 RULES = "5:"  # another number sorts every library once more: what a photo needs to count has changed
+TURN = 5  # seconds until another choice of how often to look for RAW and finished pictures is noticed
 LOOK, STEP = 60, 3  # seconds between looks at what waits for the worker and at new scores; and at what the page asks for
 
 
@@ -70,10 +73,46 @@ def build(pipe, report=print, who=None, since=None, step=lambda n, of, name: Tru
 
 
 def look(pipe) -> None:
-    """Between two builds: what waits is still shared and not held back, and new scores are used."""
+    """Between two builds: what waits is still shared and not held back, new scores are used, and Immich hears of whom somebody named."""
     for u in people(pipe):
         pipe.recheck(u)
         score.use(pipe, u)
+    known.plan(pipe)
+
+
+def pairs(conn, db, settings) -> int:
+    """RAW and finished picture of one shot, stacked soon after both arrived, for people who asked for stacks. Everything else about new photos
+    waits for the next build, also bursts: those take these pairs in, see almanac.publish.stacks."""
+    n = 0
+    for owner, in conn.execute("SELECT owner_id FROM almanac.user_setting WHERE (profile->>'stacks')::boolean").fetchall():
+        rows = db.arrived(owner, settings.date_floor)
+        if not any(new and not stacked for *_, stacked, new in rows):
+            continue
+        ids, files, when, liked, _, _ = zip(*rows)
+        stacked, new, made = {r[0] for r in rows if r[4]}, {r[0] for r in rows if r[5]}, stacks.ours(conn, owner)
+        for s in raw.shots(ids, files, when, liked):
+            if stacked.isdisjoint(s) and not new.isdisjoint(s) and stacks.is_open(s, stacked, made):
+                n += stacks.ask(conn, owner, [s])
+    return n
+
+
+def soon(settings, connect, stop) -> None:
+    """Beside the builds, which take minutes. connect: gives new connections to both databases, (ours, ImmichDB)."""
+    looked = None
+    while not stop.is_set():
+        try:
+            conn, db = connect()
+            with conn, closing(db):
+                db.require_supported_version()
+                while not stop.is_set():
+                    now = instance.over(settings, conn)
+                    if now.pairs_every and (looked is None or time.monotonic() - looked >= now.pairs_every):
+                        looked = time.monotonic()
+                        pairs(conn, db, now)
+                    stop.wait(TURN)
+        except Exception as e:  # a database restarted, or Immich was updated: stacks must not stop for good
+            print("pairs:", type(e).__name__, flush=True)
+            stop.wait(LOOK)
 
 
 def straight(pipe, dsn: str | None) -> bool:
@@ -101,13 +140,15 @@ def straight(pipe, dsn: str | None) -> bool:
     return True
 
 
-def run(settings, db, conn, every: int | None = None, once: bool = False) -> None:
-    """every: seconds between two looks for changes; None: as an admin chose on the page, 12 hours if nobody did."""
+def run(settings, db, conn, every: int | None = None, once: bool = False, connect=None) -> None:
+    """every: seconds between two looks for changes; None: as an admin chose on the page, 12 hours if nobody did. connect: see soon."""
     stop, built, looked, gets = threading.Event(), None, 0.0, None
     if threading.current_thread() is threading.main_thread():
         for s in (signal.SIGTERM, signal.SIGINT):
             signal.signal(s, lambda *_: stop.set())
     pipe, dsn = Pipeline(settings, db, conn), os.environ.get("IMMICH_WRITE_DSN")
+    if connect and not once:
+        threading.Thread(target=soon, args=(settings, connect, stop), daemon=True).start()
     while not stop.is_set():
         work.alive(conn, "runner", {"writes": bool(dsn)})
         pipe.settings = instance.over(settings, conn)

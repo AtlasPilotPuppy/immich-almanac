@@ -15,7 +15,7 @@ import httpx
 import psycopg
 from psycopg.types.json import Jsonb
 
-from almanac import captions, detect, guests, instance, judge, lend, people, places, profile, taxonomy, vault, work
+from almanac import captions, detect, guests, instance, judge, known, lend, people, places, profile, taxonomy, vault, work
 from almanac.config import Settings, cloud_allowed
 from almanac.jobs import Job, NotReady, Queue
 from almanac.ledger import BudgetExceeded
@@ -275,6 +275,9 @@ def handle(conn, settings, providers, queue: Queue, job: Job) -> None:
         elif job.kind == "name":
             owner = UUID(job.payload["owner"])
             people.do(conn, settings, vault.key(conn, settings, owner), owner, UUID(job.payload["person"]))
+        elif job.kind == "face":
+            owner = UUID(job.payload["owner"])
+            known.do(conn, settings, vault.key(conn, settings, owner), owner)
         elif job.kind == "mail":
             guests.do(conn, settings, lambda u: vault.key(conn, settings, u), job.payload)
         elif job.kind == "note":
@@ -292,6 +295,9 @@ def handle(conn, settings, providers, queue: Queue, job: Job) -> None:
     except NotReady as e:
         queue.release(job, str(e), retry_in=20)
     except httpx.HTTPStatusError as e:  # status only: a request in an error message could hold a key
+        if e.response.status_code == 401 and e.request.url.host == httpx.URL(settings.immich_url or "").host:
+            queue.release(job, vault.REFUSED, retry_in=60)  # what somebody asked for must not be lost because keys are being changed
+            return
         queue.fail(job, f"HTTP {e.response.status_code} from {e.request.url.host}", retry_in=30)
     except httpx.TransportError as e:
         queue.fail(job, f"{type(e).__name__} while calling a service", retry_in=30)
@@ -329,12 +335,12 @@ def run(settings: Settings, dsn: str, providers, workers: int = 12, once: bool =
             try:
                 with psycopg.connect(dsn, autocommit=True) as conn:
                     while not stop.is_set():
-                        work.alive(conn, "worker", {"providers": sorted(providers), "workers": workers, "mail": bool(guests.post()), "does": ["lend", "mail", "name", "note", "publish", "stack"], "albums": vault.people(conn)})
+                        work.alive(conn, "worker", {"providers": sorted(providers), "workers": workers, "mail": bool(guests.post()), "does": ["face", "lend", "mail", "name", "note", "publish", "stack"], "albums": vault.people(conn)})
                         stop.wait(10)
             except psycopg.Error:
                 stop.wait(5)
     # Albums one at a time: they must not wait behind hundreds of detections, nor race each other.
-    threads = [threading.Thread(target=loop, args=(["lend", "publish", "mail", "stack", "note", "name"],))]
+    threads = [threading.Thread(target=loop, args=(["lend", "publish", "mail", "stack", "note", "name", "face"],))]
     threads += [threading.Thread(target=loop, args=(["detect", "caption", "weigh", "score"],)) for _ in range(workers)]
     threads.append(threading.Thread(target=beat, daemon=True))
     for t in threads:

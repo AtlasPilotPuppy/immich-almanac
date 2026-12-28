@@ -90,6 +90,7 @@ class Settings:
     keys: float = 1                    # more or fewer key pictures than worked out, for everybody
     # The next ones are defaults for everybody, which an admin sets on the page: see almanac.instance.
     every_hours: float = 12            # between two looks for changes in Immich
+    pairs_every: int = 60              # seconds between two looks for RAW and finished pictures to stack, for who wants stacks; 0: only with the look for new photos
     everybody: bool = False            # work on every library, not only of those who have been through the setup page
     album_owner: str = "most"          # whose albums of several people are: "most" photos in it, whoever "asked", or a user id
     send_shared: bool = False          # photos others added to a shared album of a trip go to the models too, as far as their owner allows the cloud

@@ -16,6 +16,7 @@ MAIL_TO = ("guests", "all")  # who is told by mail when an album is shared
 RULES = ("most", "taken", "asked")  # whose an album of several people is
 # What lets people see more of each other's photos and words, or send more of them. Only an admin of Immich changes these.
 OPENS = ("send_shared", "admins_lend", "open_words", "same_people", "join_faces", "write_back", "db_write", "gets", "guest_upload", "mail_to", "cloud", "score")
+PAIRS = (15, 60, 300, 900, 0)  # seconds
 HOURS, LEAST, LONGEST, KEYS = (6, 12, 24), (None, 1, 25, 50, 100, 250), (7, 14, 30), (0, 0.5, 1, 1.5, 2)
 
 
@@ -36,7 +37,7 @@ def over(settings: Settings, conn: psycopg.Connection) -> Settings:
     return replace(settings, date_floor=floor, budget_usd=now.get("budget", settings.budget_usd), auto=now.get("auto"),
                    least=now.get("least"), longest=now.get("longest", settings.longest), keys=now.get("keys", settings.keys), album_owner=now.get("album_owner", settings.album_owner), send_shared=now.get("send_shared", settings.send_shared), write_back=now.get("write_back", settings.write_back),
                    admins_lend=now.get("admins_lend", settings.admins_lend), open_words=now.get("open_words", settings.open_words),
-                   **{k: now.get(k, getattr(settings, k)) for k in ("same_people", "join_faces", "album_else", "db_write", "gets", "guest_upload", "mail_to", "near")}, auto_add=tuple(now.get("auto_add", settings.auto_add)))
+                   **{k: now.get(k, getattr(settings, k)) for k in ("same_people", "join_faces", "album_else", "db_write", "gets", "guest_upload", "mail_to", "near", "pairs_every")}, auto_add=tuple(now.get("auto_add", settings.auto_add)))
 
 
 def recent(settings: Settings, conn: psycopg.Connection) -> date:
@@ -56,8 +57,8 @@ def begin(conn: psycopg.Connection, settings: Settings, by: UUID, start) -> None
 
 
 def shown(settings: Settings) -> dict:
-    return {"near": settings.near, "join_faces": settings.join_faces, "mail_to": settings.mail_to, "cloud": settings.consent_mode is ConsentMode.OPT_OUT, "every_hours": settings.every_hours, "everybody": settings.everybody, "score": settings.score_all,
-            "least": settings.least, "longest": settings.longest, "keys": settings.keys, "album_owner": settings.album_owner, "send_shared": settings.send_shared, "write_back": settings.write_back, "db_write": settings.db_write, "gets": settings.gets, "guest_upload": settings.guest_upload, "admins_lend": settings.admins_lend, "open_words": settings.open_words, "auto_add": list(settings.auto_add), "same_people": settings.same_people, "album_else": settings.album_else, "choices": {"hours": HOURS, "least": LEAST, "longest": LONGEST, "keys": KEYS}}
+    return {"near": settings.near, "pairs_every": settings.pairs_every, "join_faces": settings.join_faces, "mail_to": settings.mail_to, "cloud": settings.consent_mode is ConsentMode.OPT_OUT, "every_hours": settings.every_hours, "everybody": settings.everybody, "score": settings.score_all,
+            "least": settings.least, "longest": settings.longest, "keys": settings.keys, "album_owner": settings.album_owner, "send_shared": settings.send_shared, "write_back": settings.write_back, "db_write": settings.db_write, "gets": settings.gets, "guest_upload": settings.guest_upload, "admins_lend": settings.admins_lend, "open_words": settings.open_words, "auto_add": list(settings.auto_add), "same_people": settings.same_people, "album_else": settings.album_else, "choices": {"hours": HOURS, "pairs": PAIRS, "least": LEAST, "longest": LONGEST, "keys": KEYS}}
 
 
 def save(conn: psycopg.Connection, settings: Settings, by: UUID, body: dict, may_score) -> None:
@@ -79,9 +80,11 @@ def save(conn: psycopg.Connection, settings: Settings, by: UUID, body: dict, may
         raise ValueError("unknown choice")
     if type(near := body.get("near", settings.near)) is not int or not 0 <= near <= 3:
         raise ValueError("unknown choice")
+    if type(pairs := body.get("pairs_every", settings.pairs_every)) is not int or pairs not in PAIRS:
+        raise ValueError("unknown choice")
     if not all(type(v) is bool for v in more.values()):
         raise ValueError("unknown choice")
-    data = {**more, "near": near, "gets": gets, "mail_to": mail_to, "album_owner": whose, "album_else": other, "cloud": body["cloud"], "every_hours": body["every_hours"], "everybody": body["everybody"], "score": score, "least": body.get("least"), "longest": body.get("longest", 14), "keys": body.get("keys", 1)}
+    data = {**more, "near": near, "pairs_every": pairs, "gets": gets, "mail_to": mail_to, "album_owner": whose, "album_else": other, "cloud": body["cloud"], "every_hours": body["every_hours"], "everybody": body["everybody"], "score": score, "least": body.get("least"), "longest": body.get("longest", 14), "keys": body.get("keys", 1)}
     put(conn, by, **data)
 
 

@@ -6,8 +6,8 @@ from collections import defaultdict
 from uuid import UUID
 
 WHAT = {"score": "Score photos", "detect": "Label occasions", "caption": "Write captions", "weigh": "Weigh the occasions of a trip", "publish": "Make or change albums", "lend": "Make shared albums",
-        "stack": "Stack similar photos", "note": "Write scores into Immich", "name": "Write names into Immich", "mail": "Send a link to a guest"}
-FREE = {"publish", "lend", "stack", "note", "name", "mail"}  # costs nothing, so anybody here may try it again
+        "stack": "Stack similar photos", "note": "Write scores into Immich", "name": "Write names into Immich", "face": "Tell Immich who somebody is", "mail": "Send a link to a guest"}
+FREE = {"publish", "lend", "stack", "note", "name", "face", "mail"}  # costs nothing, so anybody here may try it again
 ENDED = ("stopped on the page", "set aside: runs lay these out again")  # a person's choice, no failure
 
 

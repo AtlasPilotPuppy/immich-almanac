@@ -23,7 +23,7 @@ from uuid import UUID
 
 import psycopg
 
-from almanac import captions, choose, compose, costs, graph, guests, instance, late, left, lend, linked, people, person, profile, readers, tagged, tags, taxonomy, vault, where, work, worth
+from almanac import captions, choose, compose, costs, graph, guests, instance, known, late, left, lend, linked, people, person, profile, readers, tagged, tags, taxonomy, vault, where, work, worth
 from almanac.jobs import Queue
 from almanac.ledger import Ledger
 from almanac.pipeline import Pipeline
@@ -382,6 +382,7 @@ class Site:
             if trip and body.get("faces"):
                 more = {"alike": tagged.alike(self.pipe, [UUID(str(f)) for f in body["faces"]], guests.open_on(self.pipe, self.user, trip))}
         if len(body) > 1 and not (body.keys() <= {"photo", "trip"}):
+            known.plan(self.pipe)
             self._company, self._near = (float("-inf"), {}), (float("-inf"), None)
         if not photo:
             return more
