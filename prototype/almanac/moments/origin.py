@@ -14,12 +14,18 @@ RARE = 0.1        # a camera with less than this share of the photos around that
 KMH = 900         # faster than this between two photos, nobody was at both
 ELSEWHERE, UNPLACED = "received, taken somewhere else", "received, place unknown"
 MISDATED = "dated when the file was copied"
-SCANNED = "scan of an old photo"  # dated the day it was scanned, so it belongs to no day here
+SCANNED = "scan of an old photo"  # dated the day it was scanned, so it belongs to no day here. Not if somebody gave it the date of the picture
 _SCAN = re.compile(r"(?i)^(photo_?)?scan[ _-]?\d"), re.compile(r"(?i)shoebox|photoscan|scansnap|canoscan|perfection v|epson (ff|v)\d")
 
 
 def scanned(file, camera) -> bool:
     return bool(_SCAN[0].search(file) or _SCAN[1].search(camera or ""))
+
+
+def scans(rows) -> tuple[np.ndarray, np.ndarray]:
+    """(scans dated when they were scanned, scans somebody gave the date of the picture: their file was written long after the day they are filed under)."""
+    scan, dated = np.array([scanned(f, c) for f, c in zip(rows["file"], rows["camera"])], bool), np.array([bool(x) for x in rows["redated"]], bool)
+    return scan & ~dated, scan & dated
 
 
 _NAMED = re.compile(r"(?<!\d)((?:19|20)\d\d)[-_]?(0[1-9]|1[0-2])[-_]?(0[1-9]|[12]\d|3[01])(?!\d)")
@@ -104,8 +110,9 @@ def sort_out(p) -> None:
     """Take the place away from pictures that cannot say where this person was, and note in p.guest why they are in no trip."""
     r, n, p.every_place = p.rows, len(p), p.own_place
     p.guest = np.full(n, None, object)
-    scan = np.array([scanned(f, c) for f, c in zip(r["file"], r["camera"])], bool)
+    scan, dated = scans(r)
     p.guest[misdated(r, p.day)] = MISDATED
+    p.guest[dated] = None  # its name may say when it was scanned
     p.guest[scan] = SCANNED
     scan = p.guest != None  # noqa: E711  neither says anything about the day it is filed under
     if scan.any():
@@ -117,7 +124,7 @@ def sort_out(p) -> None:
     if not n or np.mean([bool(c) for c, h in zip(r["camera"], has) if h] or [0]) < 0.5:
         return  # a library whose files lost their camera details: nothing to tell them apart by
     kind = np.full(n, "scan", object)
-    ok = np.flatnonzero(~scan)
+    ok = np.flatnonzero(~scan & ~dated)  # a scanner is nobody's camera, and the family's own album was not sent by anybody
     kind[ok] = kinds([r["file"][i] for i in ok], [r["camera"][i] for i in ok], p.day[ok])
     own = p.sure = kind == "own"
     anchors = np.flatnonzero(own & has)
@@ -137,7 +144,7 @@ def sort_out(p) -> None:
         on_day[int(p.day[order[i]])].remove(order[i])
     order = order[[p.guest[i] is None for i in order]] if len(order) else order
 
-    for i in np.flatnonzero(~own & ~scan):
+    for i in np.flatnonzero(~own & ~scan & ~dated):
         d = int(p.day[i])
         if not has[i]:
             if kind[i] == "sent":

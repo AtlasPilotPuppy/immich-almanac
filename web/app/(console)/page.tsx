@@ -7,7 +7,7 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Whole } from "@/components/reach";
-import { PlanOne, RunCard } from "@/components/run";
+import { Down, PlanOne, RunCard , Sorting } from "@/components/run";
 import { EACH_MINUTE, openRun, useApi, useHome, type Person, type Reach, type Usage } from "@/lib/api";
 import { useMe, useWaits } from "@/lib/site";
 import { count, list, nice, num, short, usd } from "@/lib/format";
@@ -26,8 +26,9 @@ export default function Overview() {
   const copied = crowd?.reduce((a, c) => a + c.copied, 0) ?? 0, undated = crowd?.reduce((a, c) => a + c.undated, 0) ?? 0;
   const { trips, sheets } = waits ?? { trips: 0, sheets: 0 };
   const todo = [{ n: home.money.manager ? home.money.requests : 0, say: `${count(home.money.requests, "request")} for credits`, to: "/requests" }, { n: trips, say: `${count(trips, "trip")} to decide on`, to: "/trips" }, { n: sheets, say: `${count(sheets, "contact sheet")} nobody has looked at`, to: "/look" }, { n: me?.suggested ?? 0, say: `${count(me?.suggested ?? 0, "suggestion")} from Immich`, to: "/changes" }].filter((t) => t.n);
-  const process = [{ name: "Runner", ok: home.services.runner.ok, say: home.services.runner.ok ? "Sorts libraries and plans what a run sends." : "Until it is started, a run does not move: almanac watch" },
-    { name: "Worker", ok: home.services.worker.ok && !miss.length, say: !home.services.worker.ok ? "Until it is started, nothing is sent: almanac work" : miss.length ? `It has no key for ${list(miss.map(nice))}.` : `Sends to ${list((home.services.worker.providers ?? []).map(nice))}. Only this process holds the keys.` }];
+  const sorting = home.services.runner.sorting;
+  const process = [{ name: "Runner", ok: home.services.runner.ok, say: home.services.runner.ok ? sorting ? <>Sorting photos, <Sorting s={sorting} /></> : "Sorts libraries and plans what a run sends." : <Down home={home} /> },
+    { name: "Worker", ok: home.services.worker.ok && !miss.length, say: !home.services.worker.ok ? "It gives no sign, so nothing is sent. Restart it on the server: docker restart almanac-worker" : miss.length ? `It has no key for ${list(miss.map(nice))}.` : `Sends to ${list((home.services.worker.providers ?? []).map(nice))}. Only this process holds the keys.` }];
   return (
     <div className="grid gap-4 md:gap-6">
       {run ? <RunCard run={run} home={home} /> : <Card><CardHeader><CardTitle className="text-lg">No run is open</CardTitle><CardDescription>{home.runs.length ? `Everything you asked for is finished. New photos wait for the next run${home.auto ? ", which starts by itself" : ""}.` : "A run sorts libraries, scores photos, labels occasions and writes titles. You see the price before anything is sent."}</CardDescription><CardAction><PlanOne /></CardAction></CardHeader></Card>}

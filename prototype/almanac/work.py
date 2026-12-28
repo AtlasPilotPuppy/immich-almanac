@@ -490,7 +490,7 @@ def _send(pipe, run, report) -> bool:
     if "write" in laid and run["done"].get("again", 0) < AGAIN and (left := _unwritten(c, run)):
         pipe.work = wid
         n = _write(pipe, run, left)
-        _note(c, run, again=run["done"].get("again", 0) + 1)
+        _note(c, run, again=run["done"].get("again", 0) + 1, laid={**laid, "write": {**laid["write"], "at": time.time()}})
         report("write again", n)
         return True
     # The occasions have been weighed now, and the big ones come first in albums and prints. Free.

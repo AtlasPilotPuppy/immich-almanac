@@ -143,6 +143,7 @@ The new pages are in `web/`: Next.js, exported as plain files, with shadcn/ui, R
 - **The overview counts every photo once**: sent, still to send with its price, done without a model, held back, not sorted yet. The number of images alone suggests a cost that never comes.
   The bar, the tiles and the chart over time read one count. It is made anew within a minute when something was sorted, scored or decided, else every ten minutes, and the page says how old it is.
 - **Images over time has two readings**: how far Almanac is with them, and whose they are. By decade, year or month, back to the first photo, as numbers or shares, for everybody or one person, and as one small chart for each library.
+- **Scans of old pictures** count on the day of the picture if somebody gave them its date (their file was written more than a year after it). Else they are dated when they were scanned, and belong to no day.
 - **A long sort gives way.** Measuring an old library takes an hour. It is saved every 400 photos, the page says how far it is, and it steps aside when a run has something to send. The cost of what is not sorted yet is a guess and is shown apart.
 - **A trip shows its photos one by one**, not a drawing of them, so that one held back later takes only itself away.
 - **Texts are put aside** when the contact sheets they were written from are drawn again with other photos. The next run writes them again, and its

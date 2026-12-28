@@ -16,7 +16,7 @@ from almanac.moments import origin
 from almanac.quality import score
 
 SYNC = 60  # seconds until a new admin of Immich is noticed
-LATE = {"runner": 1800, "worker": 45}  # seconds without a sign of life; the runner may be busy with one large library
+LATE = {"runner": 900, "worker": 45}  # seconds without a sign of life; the runner may be busy with one large library
 
 
 class Admin:

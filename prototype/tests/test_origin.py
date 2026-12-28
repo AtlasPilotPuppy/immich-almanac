@@ -14,7 +14,7 @@ def library(*spots):
     when = np.array([d * DAY + NIGHT + h * 3600 for d, h, *_ in spots], float)
     place = np.array([s[2] for s in spots], float)
     rows = {"id": [str(n) for n in range(len(spots))], "file": [s[3] for s in spots], "camera": [s[4] for s in spots],
-            "utc": list(when), "when": list(when), "filetime": [False] * len(spots), "folder_year": [None] * len(spots), **{c: ["Somewhere"] * len(spots) for c in ("city", "state", "country")}}
+            "utc": list(when), "when": list(when), "filetime": [False] * len(spots), "folder_year": [None] * len(spots), "redated": [False] * len(spots), **{c: ["Somewhere"] * len(spots) for c in ("city", "state", "country")}}
     p = Photos(rows, when, place, fill(when, place), ((when - NIGHT) // DAY).astype(int))
     origin.sort_out(p)
     return p
@@ -52,7 +52,7 @@ def test_a_sent_picture_taken_beside_them_may_join():
 def test_a_library_without_camera_details_keeps_its_places():
     when = np.arange(4) * float(DAY) + NIGHT
     place = np.array([HOME] * 4)
-    p = Photos({"id": list("abcd"), "file": ["x.jpg"] * 4, "camera": [None] * 4, "utc": list(when), "when": list(when), "filetime": [False] * 4, "folder_year": [None] * 4}, when, place, place, np.arange(4))
+    p = Photos({"id": list("abcd"), "file": ["x.jpg"] * 4, "camera": [None] * 4, "utc": list(when), "when": list(when), "filetime": [False] * 4, "folder_year": [None] * 4, "redated": [False] * 4}, when, place, place, np.arange(4))
     origin.sort_out(p)
     assert not any(p.guest) and not np.isnan(p.place).any()
 
@@ -66,6 +66,16 @@ def test_a_sent_picture_is_believed_where_the_place_is_settled_a_day_away():
 def test_scans_of_old_photos_belong_to_no_day():
     p = library((45, 3, FAR, "scan_2_1_p3_1_orig.jpg", None), (45, 4, FAR, "IMG_4.jpg", "Shoebox Photo Archiver corrected"))
     assert [x for x in p.guest if x] == [origin.SCANNED] * 2 and own_trips(p)[0] == []
+
+
+def test_a_scan_that_somebody_dated_belongs_to_the_day_of_the_picture():
+    rows = {"file": ["scan_1.jpg", "scan_2.jpg", "IMG_1.jpg"], "camera": [None, "Shoebox", MINE], "redated": [True, False, True]}
+    undated, dated = origin.scans(rows)
+    assert dated.tolist() == [True, False, False] and undated.tolist() == [False, True, False]
+    p = library((45, 3, NONE, "scan_19700301.jpg", None), (45, 4, NONE, "scan_2.jpg", None))
+    p.rows["redated"][-2] = True
+    origin.sort_out(p)
+    assert list(p.guest[-2:]) == [None, origin.SCANNED]
 
 
 def test_files_dated_when_they_were_unpacked_are_not_believed():

@@ -61,7 +61,7 @@ LIMIT %(limit)s
 
 
 LIBRARY = ("id", "owner", "when", "lat", "lon", "city", "state", "country", "file", "make", "camera",
-           "checksum", "preview", "spare", "stacked", "liked", "utc", "filetime", "folder_year")
+           "checksum", "preview", "spare", "stacked", "liked", "utc", "filetime", "folder_year", "redated")
 _LIBRARY = """
 SELECT a.id::text, a."ownerId"::text, extract(epoch FROM a."localDateTime")::float8, e.latitude, e.longitude,
        e.city, e.state, e.country, a."originalFileName", COALESCE(e.make, ''),
@@ -71,7 +71,8 @@ SELECT a.id::text, a."ownerId"::text, extract(epoch FROM a."localDateTime")::flo
        a."stackId" IS NOT NULL AND s."primaryAssetId" <> a.id, a."stackId" IS NOT NULL,
        a."isFavorite"::int * 10 + COALESCE(e.rating, 0), extract(epoch FROM a."fileCreatedAt")::float8,
        abs(extract(epoch FROM e."dateTimeOriginal" - a."fileModifiedAt")) < 2,
-       substring(a."originalPath" FROM 'Photos from ((?:19|20)[0-9]{2})/')::int
+       substring(a."originalPath" FROM 'Photos from ((?:19|20)[0-9]{2})/')::int,
+       COALESCE(e."modifyDate" > a."localDateTime" + interval '1 year', false)
 FROM public.asset a LEFT JOIN public.asset_exif e ON e."assetId" = a.id
 LEFT JOIN public.stack s ON s.id = a."stackId"
 """

@@ -50,6 +50,13 @@ function Limit({ start, action, go, icon, later }: { start: number; action: stri
   );
 }
 
+const DOES = { runner: "It plans and lays out what is sent.", worker: "It sends to the models and makes the albums." };
+/** Which program is quiet, since when, and what to do. */
+export function Down({ home }: { home: Home }) {
+  return (["runner", "worker"] as const).filter((s) => !home.services[s].ok).map((s) => { const ago = home.services[s].ago; return (
+    <Warn key={s}><b className="font-medium">The {s} has given no sign {ago === null ? "yet" : `for ${ago < 120 ? count(ago, "second") : ago < 7200 ? count(Math.round(ago / 60), "minute") : count(Math.round(ago / 3600), "hour")}`}.</b> {DOES[s]} Until it is back this waits, and nothing is lost. If this stays, restart it on the server: <code className="rounded bg-muted px-1 text-foreground">docker restart almanac-{s}</code></Warn>); });
+}
+
 export const Sorting = ({ s }: { s: NonNullable<Home["services"]["runner"]["sorting"]> }) => <>part {num(Math.min(s.n + 1, s.of))} of {num(s.of)}{s.photos ? `, ${num(s.photo)} of ${num(s.photos)} photos measured` : ""}. Free, and nothing leaves the server.</>;
 
 export function RunCard({ run: r, home }: { run: Run; home: Home }) {
@@ -101,7 +108,7 @@ export function RunCard({ run: r, home }: { run: Run; home: Home }) {
         {r.state === "paused" && (r.problem ? <Warn>Paused because {r.problem}.{r.error && !/limit|credits|budget/.test(r.problem) ? ` Last problem: ${r.error}.` : ""}{/limit|credits|budget/.test(r.problem) ? "" : " Nothing is lost: “Go on” tries again from there."}</Warn> : <p className="text-sm text-muted-foreground">Paused by a person. Nothing is sent.</p>)}
         {r.state === "sending" && !r.still && r.error && <p className="text-sm text-muted-foreground">Some wait a moment: {/checked once more/.test(r.error) ? "who may see these photos is checked once more first. This happens by itself" : r.error}.</p>}
         {r.asked && <Waiting asked={r.asked} back={() => void mutate()} />}
-        {down && <Warn>The runner or the worker is not running, so nothing moves until they are started. See the overview.</Warn>}
+        {down && <Down home={home} />}
       </CardContent>
       <CardFooter className="flex flex-wrap gap-2">
         {r.state === "ready" && q && q.rows.length > 0 && !boss && need > left && <AskFor need={need} what="this run" ask={(note) => please(note, need)} />}

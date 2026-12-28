@@ -463,13 +463,17 @@ def test_measuring_is_saved_in_parts_and_gives_way_to_a_run(world, admin, monkey
     assert len(measuring.measured(world.pipe, ids)) == 3
 
 
-def test_a_sort_steps_aside_for_a_run_and_says_how_far_it_is(world, admin):  # noqa: F811
+def test_a_sort_steps_aside_for_a_run_and_says_how_far_it_is(world, admin, monkeypatch):  # noqa: F811
     step = watch.giving_way(world.pipe, False)
     assert step(0, 3, "somebody")
     world.pipe.between(400, 900)
     assert admin.home()["services"]["runner"]["sorting"] == {"n": 0, "of": 3, "photo": 400, "photos": 900}
     begun(world, admin, steps=["label"])
     assert not step(1, 3, "somebody else")
+    monkeypatch.setattr(work, "stuck", lambda conn: True)
+    assert step(1, 3, "somebody else")
+    monkeypatch.setattr(watch, "TURN", 0)
+    assert not step(1, 3, "somebody else"), "the run may be waiting for the runner"
     work.alive(world.conn, "runner", {"writes": False})
     assert "sorting" not in admin.home()["services"]["runner"]
 

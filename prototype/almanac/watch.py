@@ -23,7 +23,8 @@ from almanac.similarity import raw
 from almanac.source.direct import Direct
 from almanac.quality import ask, score
 
-RULES = "7:"  # another number sorts every library once more: what a photo needs to count has changed, or what is noted of a trip
+TURN = 600    # seconds of sorting while a run stands still
+RULES = "8:"  # another number sorts every library once more: what a photo needs to count has changed, or what is noted of a trip
 NIGHT = timedelta(hours=3)  # the first look after this time of day sorts everything once more
 TURN = 5  # seconds until another choice of how often to look for RAW and finished pictures is noticed
 LOOK, STEP = 60, 3  # seconds between looks at what waits for the worker and at new scores; and at what the page asks for
@@ -114,11 +115,12 @@ def build(pipe, report=print, who=None, since=None, step=lambda n, of, name: Tru
 
 def giving_way(pipe, writes: bool):
     """For a sort that nobody waits for: says how far it is, and ends when a run has something to do. An old library can take an hour."""
-    at = {}
+    at, began = {}, time.monotonic()
 
     def going() -> bool:
         work.alive(pipe.conn, "runner", {"writes": writes, "sorting": at})
-        return not work.busy(pipe.conn) or work.stuck(pipe.conn)
+        # A run that stands still may be waiting for the runner itself, so it gets a turn every now and then.
+        return not work.busy(pipe.conn) or time.monotonic() - began < TURN and work.stuck(pipe.conn)
 
     def step(n, of, _):
         at.update(n=n, of=of, photo=0, photos=0)

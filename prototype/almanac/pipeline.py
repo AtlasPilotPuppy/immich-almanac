@@ -303,10 +303,11 @@ class Pipeline:
             if max(years.count(y) for y in set(years)) >= OFTEN:
                 often.add(c)
         agreed = [m for m in self.word_givers(owner) if m == owner or self.cloud_allowed(m)]  # these words may be sent
+        album = origin.scans(r)[1]  # the family's old album, scanned and dated by hand: memories like any others
         # Screenshots and documents are never memories, unless a person said this one is.
         text = self.db.text_lengths(owner, self.settings.date_floor)
         named = np.array([segment.stray(f, True, True) == "screenshot" for f in r["file"]], bool)
-        kind, sure = self.tagger.not_a_memory(p.vecs, np.array([text.get(i, 0) for i in ids]), np.array([bool(m) for m in r["make"]]))
+        kind, sure = self.tagger.not_a_memory(p.vecs, np.array([text.get(i, 0) for i in ids]), np.array([bool(m) for m in r["make"]]) | album)
         never = {i: "screenshot" if named[i] else kind[i] or "document" for i in range(len(p)) if said.get(ids[i]) is None
                  and (named[i] or kind[i] or private[i] and looks[i] in PAPER_LABELS and score[i] > HOLD)}
         sure = np.where(named, 1.0, sure)
@@ -332,7 +333,7 @@ class Pipeline:
         drawn = {m for m, in self.conn.execute("SELECT id FROM almanac.moment WHERE owner_id=%s AND sheet_sha IS NOT NULL", (owner,))}
         written = {m for m, in self.conn.execute("SELECT DISTINCT unnest(c.moments) FROM almanac.caption c WHERE EXISTS (SELECT 1 FROM almanac.caption_text x WHERE x.caption_id = c.id)")}
         rows, assets, found, nowhere = [], [], {}, []
-        known = list(zip(r["file"], r["make"]))
+        known = [(f, m or old and "scanner") for f, m, old in zip(r["file"], r["make"], album)]
         sets = segment.moments(p.when, p.vecs, known, never) if p.guests is None or not p.guests.any() else [
             # What guests added is kept apart, so that the sheets, labels and texts of the owner's own occasions stay as they are.
             ([int(some[i]) for i in photos], {int(some[i]): why for i, why in odd.items()}) for some in (np.flatnonzero(~p.guests), np.flatnonzero(p.guests))
@@ -375,7 +376,7 @@ class Pipeline:
                 context["towns"] = [", ".join(filter(None, (f"near {town}", land)))]
         rows = [(*r[:4], Jsonb(r[4])) for r in rows]
         p.left_out = found
-        p.prints = {ids[i] for i in np.flatnonzero(self.tagger.prints(p.vecs))}
+        p.prints = {ids[i] for i in np.flatnonzero(self.tagger.prints(p.vecs) & ~album)}  # a scan with its own date is the picture, not a photo of one
         assets = [(*row, row[1] in p.prints, p.behind.get(row[1])) for row in assets]
         counted = defaultdict(set)
         for mid, asset, _, left, *_ in assets:
@@ -452,7 +453,8 @@ class Pipeline:
         p = Photos.of(rows)
         p.guest = np.full(len(p), None, object)
         p.guest[origin.misdated(p.rows, p.day)] = origin.MISDATED
-        p.guest[[origin.scanned(f, c) for f, c in zip(p.rows["file"], p.rows["camera"])]] = origin.SCANNED
+        undated, dated = origin.scans(p.rows)
+        p.guest[dated], p.guest[undated] = None, origin.SCANNED
         p.left_out = {i: "screenshot" for i, f in zip(p.rows["id"], p.rows["file"]) if segment.stray(f, True, True) == "screenshot"} | dict.fromkeys(self._lost(p), LOST)
         # What was held back in their own library is held back here too: it could neither be shown nor sent.
         p.left_out |= dict(self.conn.execute("SELECT asset_id::text, left_out FROM almanac.moment_asset WHERE left_out IS NOT NULL AND asset_id = ANY(%s::uuid[])", (list(p.rows["id"]),)))
