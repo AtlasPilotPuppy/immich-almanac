@@ -313,7 +313,7 @@ def test_the_free_look_has_its_own_clock(world, admin, monkeypatch):  # noqa: F8
     monkeypatch.setattr(watch, "Pipeline", lambda *_: world.pipe)
     monkeypatch.setattr(world.pipe, "anew", lambda: world.pipe)
     monkeypatch.setattr(watch, "look", lambda pipe: None)
-    monkeypatch.setattr(watch, "build", lambda pipe: did.append(("look", clock[0])))
+    monkeypatch.setattr(watch, "build", lambda pipe, **_: did.append(("look", clock[0])) or 0)
     monkeypatch.setattr(work, "by_itself", lambda pipe, who: did.append(("run", clock[0])))
     count = lambda: {k: sum(x == k for x, _ in did) for k in ("look", "run")}
     watch.run(world.settings, world.pipe.db, world.conn)

@@ -20,12 +20,17 @@ from almanac.source.paths import map_path
 EACH, BURSTS, FRAMES = 10, 30, 5     # single photos of each kind, bursts, and frames shown of one burst
 POOL = 5                             # so many times more are measured, to choose from all degrees of sharpness
 NEAR, LIKE = 10, 0.92                # frames of one burst: within so many seconds, and this alike
+PART = 400   # photos measured between two saves
 WORKERS = 4
 CAREFUL = 4
 TOLD = "+feeling"                      # ends the name of critics who were told the occasion and asked what the photo expresses
 WHAT = "photo, measurements, occasion"  # what the page says is sent. Change it with that text and with `about`: then a go-ahead for less no longer counts
 NAMED = WHAT + ", first names"
 REASONS = {"ski resort", "cross-country ski area", "beach", "zoo", "museum", "castle", "palace", "stadium", "waterfall", "glacier", "national park area"}   # people go there for it
+
+
+class GiveWay(Exception):
+    """Something more urgent waits. What is measured is kept, and the sorting goes on from there later."""
 
 
 def _measure(job):
@@ -47,11 +52,14 @@ def measured(pipe, ids: list) -> dict[str, dict]:
             boxes[str(a)].append(box)
         paths = {i: p and map_path(p, pipe.settings.path_map) for i, p in zip(todo, pipe.db.previews(todo))}
         with ThreadPoolExecutor(WORKERS) as pool:  # nearly as fast as processes, and safe in a program with threads
-            new = {a: s for a, s in pool.map(_measure, [(i, paths[i], boxes[i]) for i in todo if paths[i]]) if s}
-        with pipe.conn.cursor() as cur:
-            cur.executemany("INSERT INTO almanac.quality VALUES (%s,%s,%s) ON CONFLICT (asset_id) DO UPDATE SET measured=excluded.measured, said=excluded.said",
-                            [(a, quality.VERSION, Jsonb(s)) for a, s in sorted(new.items())])
-        known |= new
+            for n in range(0, len(todo), PART):  # an old library takes an hour: nothing of it is measured twice, whatever happens
+                if pipe.between:
+                    pipe.between(n, len(todo))
+                new = {a: s for a, s in pool.map(_measure, [(i, paths[i], boxes[i]) for i in todo[n:n + PART] if paths[i]]) if s}
+                with pipe.conn.cursor() as cur:
+                    cur.executemany("INSERT INTO almanac.quality VALUES (%s,%s,%s) ON CONFLICT (asset_id) DO UPDATE SET measured=excluded.measured, said=excluded.said",
+                                    [(a, quality.VERSION, Jsonb(s)) for a, s in sorted(new.items())])
+                known |= new
     return known
 
 

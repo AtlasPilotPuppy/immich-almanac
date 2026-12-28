@@ -1,6 +1,7 @@
 """Runs: sorted first, a price, a yes, a limit; and nothing that costs money without one."""
 import json
 from dataclasses import replace
+from datetime import date
 
 import pytest
 
@@ -438,3 +439,47 @@ def test_an_occasion_with_other_photos_than_before_is_labelled_and_written_about
     turn(world, model)
     assert sum(r.tier == "detect" for _, r in model.asked) >= 1 and c.execute("SELECT max(work_id) FROM almanac.answer WHERE moment_id=%s", (one,)).fetchone() == (run["id"],)
     assert not begun(world, admin, limit=None)["price"]["rows"]  # and then there is nothing left
+
+
+def test_measuring_is_saved_in_parts_and_gives_way_to_a_run(world, admin, monkeypatch):  # noqa: F811
+    from almanac.quality import ask as measuring
+    c, seen = world.conn, []
+    monkeypatch.setattr(measuring, "PART", 1)
+    monkeypatch.setattr(measuring, "_measure", lambda job: (job[0], {"sharp": 1.0}))
+    ids = [str(x) for x in world.pipe.library(world.a).rows["id"][:3]]
+    c.execute("DELETE FROM almanac.quality")
+    monkeypatch.setattr(world.pipe.db, "previews", lambda ids: ["x"] * len(ids))
+    monkeypatch.setattr(measuring, "map_path", lambda path, _: path)
+
+    def between(n, of):
+        seen.append((n, of))
+        if n == 2:
+            raise measuring.GiveWay
+    monkeypatch.setattr(world.pipe, "between", between, raising=False)
+    with pytest.raises(measuring.GiveWay):
+        measuring.measured(world.pipe, ids)
+    assert seen == [(0, 3), (1, 3), (2, 3)] and c.execute("SELECT count(*) FROM almanac.quality").fetchone()[0] == 2
+    world.pipe.between = None
+    assert len(measuring.measured(world.pipe, ids)) == 3
+
+
+def test_a_sort_steps_aside_for_a_run_and_says_how_far_it_is(world, admin):  # noqa: F811
+    step = watch.giving_way(world.pipe, False)
+    assert step(0, 3, "somebody")
+    world.pipe.between(400, 900)
+    assert admin.home()["services"]["runner"]["sorting"] == {"n": 0, "of": 3, "photo": 400, "photos": 900}
+    begun(world, admin, steps=["label"])
+    assert not step(1, 3, "somebody else")
+    work.alive(world.conn, "runner", {"writes": False})
+    assert "sorting" not in admin.home()["services"]["runner"]
+
+
+def test_only_the_years_nobody_sorted_are_guessed(world, admin):  # noqa: F811
+    c, run = world.conn, {"since": date(2020, 1, 1), "until": None, "people": [world.a, world.b], "steps": list(work.STEPS)}
+    watch.build(world.pipe, who=[world.a, world.b])
+    whole = work.price(world.pipe, run)
+    assert not whole["unsorted"] and not whole["guessed"] and whole["usd"]
+    c.execute("UPDATE almanac.watched SET since='2021-01-01'")
+    older = sum(world.pipe.db.count(u, date(2020, 1, 1), date(2021, 1, 1)) for u in (world.a, world.b))
+    part = work.price(world.pipe, run)
+    assert part["unsorted"] == older < part["images"] and abs(part["usd"] - part["guessed"] - whole["usd"]) < 1e-9

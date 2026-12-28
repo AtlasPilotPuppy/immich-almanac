@@ -21,7 +21,7 @@ from almanac.pipeline import Pipeline
 from almanac.publish import scores, stacks
 from almanac.similarity import raw
 from almanac.source.direct import Direct
-from almanac.quality import score
+from almanac.quality import ask, score
 
 RULES = "7:"  # another number sorts every library once more: what a photo needs to count has changed, or what is noted of a trip
 NIGHT = timedelta(hours=3)  # the first look after this time of day sorts everything once more
@@ -92,8 +92,11 @@ def build(pipe, report=print, who=None, since=None, step=lambda n, of, name: Tru
     _names(pipe)
     late.look(pipe)
     since = min(since or pipe.settings.date_floor, pipe.settings.date_floor)
-    with pipe.db.once():
-        n = _sort(pipe, report, people(pipe) if who is None else who, who is not None, since, step)
+    try:
+        with pipe.db.once():
+            n = _sort(pipe, report, people(pipe) if who is None else who, who is not None, since, step)
+    except ask.GiveWay:
+        return None
     if not n:
         return n
     groups_, changed = n
@@ -107,6 +110,26 @@ def build(pipe, report=print, who=None, since=None, step=lambda n, of, name: Tru
                 if (x.source, x.members) == (g.source, g.members):
                     pipe.build_trips(x)
     return len(groups_)
+
+
+def giving_way(pipe, writes: bool):
+    """For a sort that nobody waits for: says how far it is, and ends when a run has something to do. An old library can take an hour."""
+    at = {}
+
+    def going() -> bool:
+        work.alive(pipe.conn, "runner", {"writes": writes, "sorting": at})
+        return not work.busy(pipe.conn) or work.stuck(pipe.conn)
+
+    def step(n, of, _):
+        at.update(n=n, of=of, photo=0, photos=0)
+        return going()
+
+    def between(n, of):
+        at.update(photo=n, photos=of)
+        if not going():
+            raise ask.GiveWay
+    pipe.between = between
+    return step
 
 
 def _sort(pipe, report, who, asked: bool, since, step):
@@ -236,8 +259,10 @@ def run(settings, db, conn, every: int | None = None, once: bool = False, connec
         # Sorting is free and does not wait for the paid work, nor for a run that waits for a person or stands still.
         if (not work.busy(conn) or work.stuck(conn)) and (over(built, pipe.settings.look_every * 60) or pay):
             pipe, built = pipe.anew(), time.monotonic()  # a new one each time: it remembers libraries
-            news += bool(build(pipe))
-            if pay:
+            if (n := build(pipe, step=giving_way(pipe, bool(dsn)))) is None:
+                built = None  # a run goes first, and then this goes on from here
+            news += bool(n)
+            if pay and n is not None:
                 worked = time.monotonic()
                 busy = work.by_itself(pipe, people(pipe)) is not None
         if grew != (now := (news, conn.execute("SELECT max(ended_at) FROM almanac.work").fetchone()[0])):  # after new photos, scores or words

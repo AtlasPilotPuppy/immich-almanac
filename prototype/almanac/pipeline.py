@@ -76,6 +76,8 @@ class Pipeline:
         self._index, self._region, self._libraries, self.files = index, None, {}, Files()
         self._mine, self._gates, self._stamps, self.look_again = threading.local(), defaultdict(threading.RLock), {}, None
 
+    between = None  # called with (done, of) while photos are measured. May raise ask.GiveWay
+
     def anew(self) -> Pipeline:
         """One that has read no library yet. What does not come from the databases stays: places, the words of the local model, which files there are."""
         out = Pipeline(self.settings, self.db, self.conn, self._index)

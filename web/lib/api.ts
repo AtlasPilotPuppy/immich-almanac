@@ -17,7 +17,7 @@ export type Run = {
   asked_at: string; went_at: string | null; starts_at: string | null; ended_at: string | null;
   steps: { step: Step; laid: boolean; done: number; failed: number; of: number; usd: number; minutes: number | null }[];
 };
-type Service = { ok: boolean; ago: number | null; providers?: string[]; writes?: boolean; mail?: boolean };
+type Service = { sorting?: { n: number; of: number; photo: number; photos: number }; ok: boolean; ago: number | null; providers?: string[]; writes?: boolean; mail?: boolean };
 /** left: what this person can still spend, whatever ends it. For managers that is the budget; aside: given to others and not spent. trips: about how many that is enough for. */
 export type Home = {
   money: { manager: boolean; names: boolean; left: number; given: number; monthly: number; mails: boolean; requests: number; trips: number | null; aside?: number };
@@ -36,11 +36,11 @@ export type Usage = {
   rows: { day: string; step: Step; tier: string; model: string; provider: string; calls: number; usd: number; read: number; cached: number; wrote: number; failed: number }[];
 };
 
-/** Every photo of the server once. usd: for what is still to send; older: a guess for the years not sorted yet. */
+/** Every photo of the server once. usd: for what is still to send; rest_usd: a guess for what is not sorted yet; older: a guess for the years not sorted yet. */
 export type Fate = "sent" | "to_send" | "repeat" | "no_memory" | "misdated" | "private" | "ordinary" | "weak" | "older" | "rest";
 /** {person: {what: {month: photos}}}. "2011" without a month: only the year is known. "": not even that. */
 export type Counted = { at: string; since: string; n: Record<string, Record<string, Record<string, number>>> };
-export type Reach = { images: number; sorted: number; at: string; since: string; n: Partial<Record<Fate, number>>; usd: number; older: { send: number; usd: number } };
+export type Reach = { images: number; sorted: number; at: string; since: string; n: Partial<Record<Fate, number>>; usd: number; rest_usd: number; older: { send: number; usd: number } };
 
 export type Purse = { left: number; short: boolean; need: number };
 export type Asked = {

@@ -27,6 +27,7 @@ from almanac.publish import albums
 
 from almanac.ledger import BUDGET, CREDITS, LIMIT, Ledger
 from almanac.moments import describe
+from almanac.quality import ask as ask_
 from almanac.quality import score
 
 EPOCH = date(1970, 1, 1)
@@ -297,9 +298,19 @@ DUE = """SELECT DISTINCT a.asset_id FROM almanac.trip_asset a JOIN almanac.momen
 
 
 def _ready(c, run: dict) -> list[UUID]:
-    """Whose library is sorted as far back as this run goes."""
-    far = dict(c.execute("SELECT user_id, since FROM almanac.watched WHERE user_id = ANY(%s)", (run["people"],)).fetchall())
-    return [u for u in run["people"] if far.get(u) and far[u] <= run["since"]]
+    """Whose library is sorted, at least in part."""
+    return [u for u in run["people"] if u in _far(c, run)]
+
+
+def _far(c, run: dict) -> dict[UUID, date]:
+    """How far back whose library is sorted."""
+    return dict(c.execute("SELECT user_id, since FROM almanac.watched WHERE user_id = ANY(%s) AND since IS NOT NULL", (run["people"],)).fetchall())
+
+
+def _unsorted(pipe, run: dict) -> int:
+    """Photos of this run that nobody has sorted yet: of those, what is to be sent and paid is a guess."""
+    far, until = _far(pipe.conn, run), run["until"]
+    return sum(pipe.db.count(u, run["since"], until if u not in far or until and until < far[u] else far[u]) for u in run["people"] if u not in far or far[u] > run["since"])
 
 
 def due(pipe, run: dict) -> list[UUID]:
@@ -339,12 +350,15 @@ def price(pipe, run: dict, exact: bool = False) -> dict:
         many, _, top = compose.keys(compose.special(c, t), s)
         n["photo_top" if top else "photo"] += max(0, many - wrote.get((t, "photo"), 0))
         n["album_top" if top else "album"] += max(0, parts.get(t, 0) + 1 - wrote.get((t, "album"), 0))
-    guess = sum(images[u] for u in who if u not in ready)
-    n = {k: v + round(guess * SHARES[k]) for k, v in n.items()}
+    guess = _unsorted(pipe, run)
+    more = {k: round(guess * SHARES[k]) for k in n}
+    n, guessed = {k: v + more[k] for k, v in n.items()}, 0.0
     rows, w = [], s.writers
 
     def add(step, what, k, model, each, of):
+        nonlocal guessed
         if n[k] and model:
+            guessed += more[k] * each
             rows.append({"key": k, "step": step, "what": what, "by": model if isinstance(model, str) else " and ".join(model), "n": n[k], "of": of, "usd": n[k] * each,
                          "later": n[k] * each * (s.models[model].batch if isinstance(model, str) else 1.0)})
     if "score" in run["steps"] and score.judges(s):
@@ -357,7 +371,7 @@ def price(pipe, run: dict, exact: bool = False) -> dict:
         for k, name, of in (("photo", "Write about key pictures", "captions"), ("album", "Write album texts", "texts")):
             for key, model in ((f"{k}_top", (w.get(k) or [plain])[0]), (k, plain)):
                 add("write", name + (" of special trips" if key.endswith("top") else ""), key, model, costs.each(pipe, k, model), of)
-    return {"rows": rows, "usd": sum(r["usd"] for r in rows), "later": sum(r["later"] for r in rows), "trips": len(trips), "images": sum(images.values()), "unsorted": guess, "to": to(pipe, run), "exact": exact and not guess, "under_way": len(going), "lost": _lost(c, run)}
+    return {"rows": rows, "usd": sum(r["usd"] for r in rows), "later": sum(r["later"] for r in rows), "trips": len(trips), "images": sum(images.values()), "unsorted": guess, "guessed": guessed, "to": to(pipe, run), "exact": exact and not guess, "under_way": len(going), "lost": _lost(c, run)}
 
 
 # --- the runner's part ------------------------------------------------------------------------------------------
@@ -406,6 +420,12 @@ def _sort(pipe, run, report) -> bool:
         _note(pipe.conn, run, sorted=n, to_sort=of, sorting=name)
         alive(pipe.conn, "runner")
         return _going(pipe.conn, run, "sorting")
+
+    def between(n, of):
+        alive(pipe.conn, "runner")
+        if not _going(pipe.conn, run, "sorting"):
+            raise ask_.GiveWay
+    pipe.between = between
     if watch.build(pipe, report, run["people"], run["since"], step) is None:
         return False  # stopped meanwhile
     _note(pipe.conn, run, price=price(pipe, run, exact=True), sorting=None)

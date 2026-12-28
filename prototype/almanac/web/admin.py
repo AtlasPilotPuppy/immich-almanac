@@ -185,7 +185,7 @@ class Admin:
         images, floor = sum(n.values()), s.date_floor
         run = {"since": floor, "until": None, "people": list(self.pipe.db.user_names()), "steps": list(work.STEPS)}
         left, old = work.price(self.pipe, run), work.price(self.pipe, {**run, "since": date(1800, 1, 1), "until": floor})
-        self._reach = {"images": images, "sorted": images - n["older"] - n["rest"] - n["misdated"], "at": at.isoformat(), "since": floor.isoformat(), "n": {k: v for k, v in n.items() if v}, "usd": left["usd"],
+        self._reach = {"images": images, "sorted": images - n["older"] - n["rest"] - n["misdated"], "at": at.isoformat(), "since": floor.isoformat(), "n": {k: v for k, v in n.items() if v}, "usd": left["usd"] - left["guessed"], "rest_usd": left["guessed"],
                        "older": {"send": next((r["n"] for r in old["rows"] if r["key"] == "score"), 0), "usd": old["usd"]}}
         return self._reach
 

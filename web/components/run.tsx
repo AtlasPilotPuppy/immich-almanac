@@ -50,6 +50,8 @@ function Limit({ start, action, go, icon, later }: { start: number; action: stri
   );
 }
 
+export const Sorting = ({ s }: { s: NonNullable<Home["services"]["runner"]["sorting"]> }) => <>part {num(Math.min(s.n + 1, s.of))} of {num(s.of)}{s.photos ? `, ${num(s.photo)} of ${num(s.photos)} photos measured` : ""}. Free, and nothing leaves the server.</>;
+
 export function RunCard({ run: r, home }: { run: Run; home: Home }) {
   const { mutate } = useHome(), left = home.money.left, early = r.state === "sorting" || r.state === "ready" || r.state === "asked", mine = r.by === home.user, boss = home.money.manager;
   const act = async (body: object) => { const h = await tell<Home>("run", { id: r.id, ...body }); if (h) await mutate(h, false); };
@@ -71,6 +73,7 @@ export function RunCard({ run: r, home }: { run: Run; home: Home }) {
         {r.still && <div role="status" className="grid gap-1 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm"><b className="font-medium">Nothing has moved since {new Date(r.still.since).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })}</b>
           <p>{count(r.still.waiting, "step")} {r.still.waiting === 1 ? "waits" : "wait"}{r.still.why ? `: ${r.still.why}` : ""}. Waiting costs nothing, and what is done is kept.</p>
           <p className="text-muted-foreground">{down ? "Start the runner and the worker, and it goes on." : "If this does not pass, stop the run: the next one does what is left."} No other run is sent by itself until then.</p></div>}
+        {(r.state === "sending" || r.state === "line") && home.services.runner.sorting && <p className="text-sm text-muted-foreground">New and older photos are being sorted meanwhile: <Sorting s={home.services.runner.sorting} /></p>}
         {r.state === "sorting" && <><Progress value={(100 * (r.sorted ?? 0)) / (r.to_sort || 1)} aria-label="Libraries sorted" />
           <p>{r.to_sort ? `${r.sorted ?? 0} of ${count(r.to_sort, "library", "libraries")} done${r.sorting ? `. Now: ${r.sorting}` : ""}. A large library takes some minutes.` : "Looking for what has changed…"}</p>
           <p className="text-sm text-muted-foreground">Free. Nothing leaves the server. Afterwards you see the exact price, and nothing is sent before you say so.</p></>}
