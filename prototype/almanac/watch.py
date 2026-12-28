@@ -98,6 +98,8 @@ def build(pipe, report=print, who=None, since=None, step=lambda n, of, name: Tru
             n = _sort(pipe, report, people(pipe) if who is None else who, who is not None, since, step)
     except ask.GiveWay:
         return None
+    finally:
+        pipe.between = None  # what comes after the sort is finished, whoever waits
     if not n:
         return n
     groups_, changed = n

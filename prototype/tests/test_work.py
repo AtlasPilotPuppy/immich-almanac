@@ -487,3 +487,21 @@ def test_only_the_years_nobody_sorted_are_guessed(world, admin):  # noqa: F811
     older = sum(world.pipe.db.count(u, date(2020, 1, 1), date(2021, 1, 1)) for u in (world.a, world.b))
     part = work.price(world.pipe, run)
     assert part["unsorted"] == older < part["images"] and abs(part["usd"] - part["guessed"] - whole["usd"]) < 1e-9
+
+
+def test_only_the_sort_itself_gives_way(world, admin, monkeypatch):  # noqa: F811
+    from almanac.quality import ask as measuring
+    called = []
+
+    def between(n, of):
+        called.append(n)
+        raise measuring.GiveWay
+    monkeypatch.setattr(measuring, "_measure", lambda job: (job[0], {"sharp": 1.0}))
+    monkeypatch.setattr(measuring, "map_path", lambda path, _: path)
+    world.conn.execute("DELETE FROM almanac.quality")
+    ids = [str(x) for x in world.pipe.library(world.a).rows["id"][:3]]
+    monkeypatch.setattr(watch, "_sort", lambda pipe, *_: measuring.measured(pipe, ids))
+    world.pipe.between = between
+    assert watch.build(world.pipe) is None and called == [0] and world.pipe.between is None
+    monkeypatch.setattr(world.pipe.db, "previews", lambda ids: ["x"] * len(ids))
+    assert len(measuring.measured(world.pipe, ids)) == 3, "albums that follow afterwards are measured to the end"
