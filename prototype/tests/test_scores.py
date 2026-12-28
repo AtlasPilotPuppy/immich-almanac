@@ -14,16 +14,17 @@ OFF, ON, WORDS = Settings(), Settings(write_back=True), Settings(write_words=Tru
 class Immich:
     def __init__(self, me, ids, stars):
         self.user, self.stars, self.on, self.fail = me, dict(stars), {i: set() for i in ids}, None
-        self.words = {}
+        self.words, self.calls = {}, []
 
     def version(self): return "4.0.0"
     def me(self): return str(self.user)
     def asset(self, a): return {"ownerId": str(self.user), "exifInfo": {"rating": self.stars.get(a), "description": self.words.get(a, "")}}
     def tags(self, names): return {n: n for n in names}
 
-    def tag(self, tag, ids, on=True):
+    def tag(self, tags, ids, on=True):
+        self.calls += [i for i in ids]
         for i in ids:
-            self.on[i].add(tag) if on else self.on[i].discard(tag)
+            self.on[i] = self.on[i] | set(tags) if on else self.on[i] - set(tags)
 
     def describe(self, a, text):
         if self.fail == "words":
@@ -55,9 +56,23 @@ def test_album_photos_get_their_scores_and_a_persons_stars_stay(one):
     assert conn.execute("SELECT payload FROM almanac.job WHERE kind='note'").fetchall() == [({"owner": str(me)},)]
     assert scores.write(conn, immich, me, ON) == 3
     assert immich.on[p[0]] == {"Almanac/Quality/7", "Almanac/Emotion/8", "Almanac/Score/8", "Almanac/Moment/3", "Almanac/Print"}
+    assert len(immich.calls) == len(set(immich.calls)), "all tags of a photo at once: Immich loses some of them otherwise"
     assert immich.on[p[2]] == {"Almanac/Moment/3"} and not immich.on[p[3]], "a guess is no score, and a photo outside the album gets nothing"
     assert immich.stars == {p[0]: 5, p[1]: 2}
     assert scores.write(conn, immich, me, ON) == 0
+
+
+def test_lost_tags_are_put_back_and_what_was_just_written_is_not_read_as_a_choice(one):
+    conn, immich, me, p = one
+    conn.execute("INSERT INTO almanac.last_seen (asset_id, liked, words, print) VALUES (%s,false,'',true)", (p[0],))
+    scores.write(conn, immich, me, ON)
+    assert conn.execute("SELECT print FROM almanac.last_seen").fetchone() == (False,)
+    immich.on[p[0]] = {"Almanac/Score/8", "Almanac/Score/5"}
+    conn.execute("UPDATE almanac.written SET done=false, again=1, tags = tags || '{Almanac/Score/5}' WHERE asset_id=%s", (p[0],))
+    scores.queue(conn, ON)
+    assert scores.write(conn, immich, me, ON) == 1 and immich.stars[p[0]] == 5
+    assert immich.on[p[0]] == {"Almanac/Quality/7", "Almanac/Emotion/8", "Almanac/Score/8", "Almanac/Moment/3", "Almanac/Print"}
+    assert conn.execute("SELECT again, stars FROM almanac.written WHERE asset_id=%s", (p[0],)).fetchone() == (1, 5)
 
 
 def test_a_later_choice_follows_and_switching_it_off_takes_everything_away(one):

@@ -182,6 +182,8 @@ The new pages are in `web/`: Next.js, exported as plain files, with shadcn/ui, R
 
   What owners do with their own counts at once. Immich does not say who changed an album that several people may change, so there it is a suggestion, unless an admin lets
   it count (`take_changes`). The first look only remembers how things are, and what Almanac wrote itself is no news. Undo changes it here, never in Immich.
+  Immich needs a while to take in what is written, and sometimes loses a tag. So a photo Almanac has just written to is looked at again after 15 minutes, tags, stars and captions that
+  never arrived are put back (twice at most), and only what was seen there before and is gone now counts as somebody's choice.
 - **Costs**: spending by day and step, by person (managers), one's own credits, by model, how the photos scored, and what a whole library would cost.
 - **Rate photos**: a slider for the quality, one for what it expresses, and one for each detail. A small mark shows what the server said, so that one
   corrects only where one disagrees. Keys 0 to 9, T for ten, N for next.

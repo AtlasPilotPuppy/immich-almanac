@@ -114,11 +114,51 @@ def test_the_print_tag_is_a_choice(world, made):  # noqa: F811
     tag = c.execute("INSERT INTO public.tag (\"userId\", value) VALUES (%s,'Almanac/Print') RETURNING id", (world.a,)).fetchone()[0]
     c.execute('INSERT INTO public.tag_asset ("assetId", "tagId") VALUES (%s,%s)', (a, tag))
     assert heard.look(world.pipe) == 1 and chosen(world, trip, a) == "print"
-    c.execute("INSERT INTO almanac.written (asset_id, owner_id, tags, done) VALUES (%s,%s,'{Almanac/Print}',true)", (a, world.a))
+    c.execute("INSERT INTO almanac.written (asset_id, owner_id, tags, done, at) VALUES (%s,%s,'{Almanac/Print}',true, now() - interval '1 hour')", (a, world.a))
     c.execute("DELETE FROM public.tag_asset")
     assert heard.look(world.pipe) == 1 and chosen(world, trip, a) == "album"
     c.execute("DELETE FROM almanac.written")  # taken away from here
     assert heard.look(world.pipe) == 0
+
+
+def test_tags_that_immich_lost_are_no_choice_and_are_put_back(world, made):  # noqa: F811
+    site, trip, photos, album = made
+    c, a = world.conn, next(p for p in photos if world.pipe.db.owners_of([p]) == {world.a})
+    ids = {t: c.execute("INSERT INTO public.tag (\"userId\", value) VALUES (%s,%s) RETURNING id", (world.a, t)).fetchone()[0] for t in ("Almanac/Print", "Almanac/Score/8", "Almanac/Score/6")}
+    def there(*tags):
+        c.execute("DELETE FROM public.tag_asset")
+        for t in tags:
+            c.execute('INSERT INTO public.tag_asset ("assetId", "tagId") VALUES (%s,%s)', (a, ids[t]))
+        return heard.look(world.pipe)
+    row = lambda: c.execute("SELECT done, again, tags FROM almanac.written").fetchone()
+    settle = lambda: c.execute("UPDATE almanac.written SET done=true, tags='{Almanac/Print,Almanac/Score/8}', at=now() - interval '1 hour'")
+    c.execute("UPDATE almanac.trip_asset SET chosen='print' WHERE asset_id=%s", (a,))
+    c.execute("INSERT INTO almanac.written (asset_id, owner_id, tags, done) VALUES (%s,%s,'{Almanac/Print,Almanac/Score/8}',true)", (a, world.a))
+    assert there() == 0 and row()[:2] == (True, 0), "Immich is still busy with it"
+    settle()
+    assert there("Almanac/Score/8") == 0 and row()[:2] == (False, 1), "never seen there, so nobody took it off"
+    settle()
+    assert there("Almanac/Print", "Almanac/Score/8", "Almanac/Score/6") == 0 and row() == (False, 2, ["Almanac/Print", "Almanac/Score/6", "Almanac/Score/8"]), "the old one goes"
+    settle()
+    assert there("Almanac/Print", "Almanac/Score/8") == 0 and row()[:2] == (True, 2)
+    c.execute("UPDATE almanac.written SET again=0")
+    assert there() == 0 and chosen(world, trip, a) == "print" and row()[:2] == (False, 1), "all gone at once: lost"
+    settle()
+    assert there("Almanac/Print", "Almanac/Score/8") == 0
+    assert there("Almanac/Score/8") == 1 and chosen(world, trip, a) == "album", "and this was a person"
+
+
+def test_stars_and_a_caption_that_never_arrived_are_given_again_but_not_if_somebody_took_them_off(world, made):  # noqa: F811
+    site, trip, photos, album = made
+    c, a = world.conn, next(p for p in photos if world.pipe.db.owners_of([p]) == {world.a})
+    c.execute("INSERT INTO almanac.written (asset_id, owner_id, tags, stars, words, done, at) VALUES (%s,%s,'{}',4,'A lake.',true, now() - interval '1 hour')", (a, world.a))
+    c.execute("UPDATE public.asset_exif SET rating=NULL, description='' WHERE \"assetId\"=%s", (a,))
+    assert heard.look(world.pipe) == 0 and c.execute("SELECT done, words, stars FROM almanac.written").fetchone() == (False, None, 4)
+    c.execute("UPDATE almanac.written SET done=true, words='A lake.', again=0")
+    c.execute("UPDATE public.asset_exif SET rating=4, description='A lake.' WHERE \"assetId\"=%s", (a,))
+    assert heard.look(world.pipe) == 0
+    c.execute("UPDATE public.asset_exif SET rating=NULL, description='' WHERE \"assetId\"=%s", (a,))
+    assert heard.look(world.pipe) == 0 and c.execute("SELECT done FROM almanac.written").fetchone() == (True,)
 
 
 def test_a_better_caption_stands_and_the_old_one_comes_back(world, made):  # noqa: F811
@@ -128,7 +168,7 @@ def test_a_better_caption_stands_and_the_old_one_comes_back(world, made):  # noq
     c.execute("UPDATE almanac.moment SET sheet_sha='s', allowed_sha='s', upload='allowed' WHERE id=%s", (m,))
     c.execute("INSERT INTO almanac.caption (id, trip_id, part_id, kind, position, moments, photos, owners, builds_on, card, people, sheets) VALUES ('k',%s,%s,'photo',0,%s,%s,%s,'{}','{}','{}',%s)", (trip, trip, [m], [a], [world.a], Jsonb({m: "s"})))
     c.execute("INSERT INTO almanac.caption_text (caption_id, variant, answer, names, signs) VALUES ('k','x','{\"caption\": \"A lake.\"}',false,false)")
-    c.execute("INSERT INTO almanac.written (asset_id, owner_id, tags, words, done) VALUES (%s,%s,'{}','A lake.',true)", (a, world.a))
+    c.execute("INSERT INTO almanac.written (asset_id, owner_id, tags, words, done, at) VALUES (%s,%s,'{}','A lake.',true, now() - interval '1 hour')", (a, world.a))
     c.execute("UPDATE public.asset_exif SET description='The lake where we met' WHERE \"assetId\"=%s", (a,))
     assert heard.look(world.pipe) == 1 and scores.told(c, [trip])[a] == ("k", "The lake where we met") and heard.look(world.pipe) == 0
     i, = c.execute("SELECT id FROM almanac.heard").fetchone()

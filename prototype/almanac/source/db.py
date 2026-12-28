@@ -569,11 +569,11 @@ class ImmichDB:
             out[album]["photos"].add(a)
         return out
 
-    def said_there(self, ids: list[UUID], tag: str) -> dict[UUID, tuple]:
-        """{photo: (owner, stars, favourite, description, whether it has this tag)} of those that are not deleted."""
+    def said_there(self, ids: list[UUID], root: str) -> dict[UUID, tuple]:
+        """{photo: (owner, stars, favourite, description, its tags that start so)} of those that are not deleted."""
         return {r[0]: r[1:] for r in self.conn.execute("""SELECT a.id, a."ownerId", NULLIF(e.rating, 0), a."isFavorite", btrim(COALESCE(e.description, '')),
-                EXISTS (SELECT 1 FROM public.tag_asset x JOIN public.tag t ON t.id = x."tagId" WHERE x."assetId" = a.id AND t.value=%s AND t."userId" = a."ownerId")
-            FROM public.asset a LEFT JOIN public.asset_exif e ON e."assetId" = a.id WHERE a.id = ANY(%s) AND a."deletedAt" IS NULL AND a.visibility IN ('timeline','archive')""", (tag, ids))}
+                ARRAY(SELECT t.value FROM public.tag_asset x JOIN public.tag t ON t.id = x."tagId" WHERE x."assetId" = a.id AND starts_with(t.value, %s) AND t."userId" = a."ownerId")
+            FROM public.asset a LEFT JOIN public.asset_exif e ON e."assetId" = a.id WHERE a.id = ANY(%s) AND a."deletedAt" IS NULL AND a.visibility IN ('timeline','archive')""", (root, ids))}
 
     def talk(self, albums: list[UUID]) -> list[tuple]:
         """(id, album, photo or None, who, comment or None for a like). Nothing if this login may not read it, see deploy/roles.sql."""

@@ -113,9 +113,10 @@ class ImmichAPI:
         """{name: id} of these tags, such as "Almanac/Quality/7", made where they are missing."""
         return {t["value"]: t["id"] for t in self._call("PUT", "/tags", json={"tags": names})} if names else {}
 
-    def tag(self, tag: str, ids: list[str], on: bool = True) -> None:
+    def tag(self, tags: list[str], ids: list[str], on: bool = True) -> None:
+        """All tags of a photo in one call. After each call Immich writes its file and reads it back later, and two of those at once lose tags."""
         for a in range(0, len(ids), 500):
-            self._call("PUT" if on else "DELETE", f"/tags/{tag}/assets", json={"ids": ids[a:a + 500]})
+            self._call("PUT" if on else "DELETE", "/tags/assets", json={"tagIds": tags, "assetIds": ids[a:a + 500]})
 
     def album_assets(self, album: str) -> set[str]:
         ids, page = set(), 1

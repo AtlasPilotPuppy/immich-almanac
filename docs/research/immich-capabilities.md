@@ -202,6 +202,17 @@ asset's full list of tag values, and add `tags` to `lockedProperties` (`services
 `updateTags`). `tag_asset` has no sync columns. A cleanup job deletes empty tags (`handleTagCleanup`;
 schedule not verified).
 
+**Through the API, tags get lost** (measured on 4.0.0, `deploy/testbed/probe_tags.py`, 150 photos each, five tags and stars). Each change queues `SidecarWrite`, which writes the XMP file, takes the lock off
+`tags`, and has the file read again; `applyTagList` then replaces all tags of the photo with those from the file. When two of these overlap, an older list wins, for good.
+
+| Way | Photos that kept all their tags |
+|---|---|
+| `PUT /tags/{id}/assets`, one call for each tag, then stars | 60 of 150 (43 in another try) |
+| `PUT /tags/assets`, all in one call, then stars | 140 of 150 (146 in another try) |
+| stars, then `PUT /tags/assets` | 148 of 150 |
+
+So Almanac writes in the last way, looks again after 15 minutes, and puts back what is missing.
+
 ## Native features
 
 ### Duplicate detection

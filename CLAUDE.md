@@ -1,17 +1,73 @@
 # Almanac
 
-Read `docs/architecture.md` and `docs/roadmap.md` first, then the spec in `docs/pipeline/` for the
-stage you are building. If the code and a spec disagree, say so and fix one of them.
+An add-on for Immich that turns every account's photos into trips, albums, captions and prints: free work on the server first, then a
+few paid model calls on contact sheets, then a person says yes. It keeps up by itself as photos arrive. Used by a family, installed by strangers.
 
-- Test: `.venv/bin/python -m pytest prototype`; integration tests need the testbed
-  (`docs/development.md`). Never develop or test against a live Immich.
-- Writes to Immich go only through the publisher, are recorded first, and can be undone.
-- Model calls go only through `models.Gateway`. The one exception is `eval/benchkit`, which may
-  only send public benchmark photos and family moments a person approved on its review page.
-- Keys exist only in the worker (`almanac work`). `build` and `serve` read Immich and must never need one.
-- A group's pool holds only photos every member already sees in Immich (`docs/decisions/0005`).
-- `web/` holds the pages (Next.js as plain files, shadcn/ui, Recharts): `npm run build` there, then `almanac serve`. Its `AGENTS.md` says where Next's own docs are.
-- `contracts/` is shared with the future Rust port: change it deliberately, with a new migration.
-- The repository is public: no personal data, names, hostnames, host paths or library
-  statistics. Deployment notes go in `local/`.
-- Reuse code from MIT, BSD or Apache projects with attribution. GPL and AGPL: ideas only.
+## Never
+- **Never write to a live Immich or a live Almanac database**, and never develop or test against one. Look only with
+  `PGOPTIONS='-c default_transaction_read_only=on'`. Tests and probes run in `deploy/testbed`. On a live server the owner runs what changes something.
+- **Never delete a photo**, and never ask for or accept `asset.delete`. Never overwrite a rating, name, caption, stack, album or date a person set.
+- **Never spend money unasked.** Runs are started by a person who has seen the price, or by the automatic setting they switched on.
+- **Never commit private data.** The repository is public: no real names, places, photos, hostnames, host paths, ids or library numbers, in code,
+  tests, docs or commit messages. Notes on an installation go into `local/`. Run `deploy/check-private.sh` before every commit.
+- **Never print secrets**: DSNs, `local/*.env`, `docker inspect` or `docker compose config` of running containers, the page's address with its token.
+- Never change Immich's own tables, not even an index: its check of its schema reports it.
+
+## Where things are
+| Path | What |
+|---|---|
+| `prototype/almanac/pipeline.py` | the stages: moments, trips, sheets, what a page shows of a trip |
+| `.../watch.py`, `work.py` | the **runner**: looks every minute, sorts, plans runs. Reads Immich, has no keys |
+| `.../worker.py` | the **worker**: the only one with keys. Calls models, writes to Immich. Cannot see Immich's tables |
+| `.../web/` | the **page**: `app.py` HTTP, `access.py` sign-in, `__init__.py` what is asked and answered, `admin.py` the whole server |
+| `.../moments/`, `choose.py`, `worth.py` | what is a trip; what goes into its album and into print |
+| `.../quality/`, `detect.py`, `compose.py`, `captions.py`, `judge.py` | scores, labels, captions and their check |
+| `.../publish/`, `heard.py` | writing to Immich; learning from what people change there |
+| `.../people.py`, `tagged.py`, `guests.py`, `readers.py`, `lend.py` | who is who, who gets an album, whose photos may be used |
+| `.../source/db.py`, `api.py`, `direct.py` | Immich: read by SQL, write by REST, write by SQL (`db_write` only) |
+| `.../models/`, `ledger/`, `credits.py` | the one way to a model: consent, cache, budget, who pays |
+| `contracts/` | migrations, prompts, thresholds, lists of activities and festivals: shared with a later Rust port |
+| `web/` | the pages: Next.js as plain files, shadcn/ui, Recharts, SWR |
+| `deploy/`, `deploy/testbed/` | compose files, database roles; the throwaway Immich and the probes |
+| `docs/` | `architecture.md` how it fits together, `console.md` each page, `data-model.md` each table, `pipeline/` a spec for each stage, `decisions/` why, `research/` what we know of Immich, `roadmap.md` what is open |
+
+Processes meet only in the `almanac` schema: jobs in `job`, writes to Immich in `change` and `written`, paid calls in `model_call`.
+
+## How to work here
+1. Read the spec or doc of the part first. If code and doc disagree, say so and fix one of them.
+2. Look for what exists: a standard library or component before writing one, an index or one better query before a cache.
+3. Test on what can go wrong: twice in a row, cut off halfway, two people at once, a photo that is gone.
+4. Anything that relies on how Immich behaves is **probed on a real one** in the testbed. Its docs and a stand-in in a test do not show races.
+5. Update the docs in the same change. Commit and push only when asked.
+
+Skills in `.claude/skills` hold the steps: `almanac-test`, `almanac-immich`, `almanac-schema`, `almanac-web`, `almanac-models`, `almanac-deploy`,
+`almanac-diagnose`. Read the one that fits before you start.
+
+```sh
+deploy/testbed/suite.sh                      # everything, in parallel, about 90 s
+deploy/testbed/suite.sh prototype/tests/test_heard.py
+(cd web && npx tsc --noEmit && npx eslint app components lib && npm run build)   # not beside the suite: too much for one machine
+```
+
+## Rules that are easy to break
+- **Consent.** Every model call goes through `models.Gateway`, which checks the consent of everybody whose data it carries, the cache and the budget. A
+  person's no beats every admin setting. The only other way out is `eval/benchkit`, for public photos and moments approved on its page.
+- **What may leave the server:** small contact sheets without metadata; facts and first names as far as the settings allow. Coordinates never go to a public
+  service, mail addresses never to a model. Screenshots, documents and likely private photos are held back until a person lets them through.
+- **Whose photos.** A trip pools only photos its members can see anyway or have agreed to share. Everything a page shows passes the eyes of the one who
+  looks (`viewer`): use `visible_to`, `opens` and the `Site` of that user, never a bare id from the request.
+- **What Immich says is not yet what a person wants.** It handles writes later and in parallel, and can lose tags. A change counts as a person's only
+  if our own write was seen there first (`heard.py`).
+- **A person's word wins**, over models and over what is worked out: `typed`, `photo_mark`, `answer.source='person'`. It survives every new sort.
+- **Undo.** What is written to Immich is recorded before it happens and can be taken back.
+- **Sorting must be repeatable:** the same photos give the same ids and the same result, and a second sort writes only rows that differ. If the result should
+  change for photos already sorted, raise `RULES` in `watch.py`.
+- **Names people gave** to albums are context for writers, never the truth to measure models by.
+- **Settings** are a file (`config.py`), then what an admin chose on the page (`instance.py`), then a person's own. What suits one family is a setting with a
+  careful default, not a constant.
+
+## Style
+- Plain words, in code, comments and on the page: "album", "look again", not "entity", "reconcile". Docstrings say what for and why; comments only what the code cannot say.
+- Python 3.12, type hints, small functions, lines up to about 200 characters, SQL written out. Test names are sentences: `test_what_the_owner_takes_out_stays_out`.
+- Pages work on a phone, in dark mode and with the keyboard. Errors tell people what to do. Never show an id, a table or a model's name where a word will do.
+- Code from MIT, BSD or Apache projects may be used with credit in `NOTICE.md`. GPL and AGPL, Immich included: ideas only.

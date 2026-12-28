@@ -70,13 +70,13 @@ class Direct:
             self.conn.execute("INSERT INTO public.tag_closure (id_ancestor, id_descendant) SELECT id_ancestor, %(t)s FROM public.tag_closure WHERE id_descendant=%(a)s UNION SELECT %(t)s, %(t)s", {"t": row[0], "a": above})
             return row[0]
 
-    def tag(self, tag: str, ids: list[str], on: bool = True) -> None:
+    def tag(self, tags: list[str], ids: list[str], on: bool = True) -> None:
         with self.conn.transaction():
             if on:
                 self.conn.execute('INSERT INTO public.tag_asset ("assetId", "tagId") SELECT a.id, t.id FROM public.asset a JOIN public.tag t ON t."userId" = a."ownerId" '
-                                  "WHERE t.id=%s AND a.\"ownerId\"=%s AND a.id = ANY(%s::uuid[]) AND starts_with(t.value, %s) ON CONFLICT DO NOTHING", (tag, self.owner, ids, ROOT))
+                                  "WHERE t.id = ANY(%s::uuid[]) AND a.\"ownerId\"=%s AND a.id = ANY(%s::uuid[]) AND starts_with(t.value, %s) ON CONFLICT DO NOTHING", (tags, self.owner, ids, ROOT))
             else:
-                self.conn.execute('DELETE FROM public.tag_asset x USING public.tag t WHERE t.id = x."tagId" AND t.id=%s AND t."userId"=%s AND x."assetId" = ANY(%s::uuid[]) AND starts_with(t.value, %s)', (tag, self.owner, ids, ROOT))
+                self.conn.execute('DELETE FROM public.tag_asset x USING public.tag t WHERE t.id = x."tagId" AND t.id = ANY(%s::uuid[]) AND t."userId"=%s AND x."assetId" = ANY(%s::uuid[]) AND starts_with(t.value, %s)', (tags, self.owner, ids, ROOT))
             # Immich also keeps the names of all tags with the photo, for its search.
             self.conn.execute("""UPDATE public.asset_exif e SET tags = NULLIF(ARRAY(SELECT t.value FROM public.tag_asset x JOIN public.tag t ON t.id = x."tagId" WHERE x."assetId" = e."assetId" ORDER BY 1), '{}'),
                   "lockedProperties" = ARRAY(SELECT DISTINCT unnest(e."lockedProperties" || ARRAY['tags']::varchar[]))

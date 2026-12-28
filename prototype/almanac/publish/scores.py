@@ -19,6 +19,7 @@ from almanac.source.db import SUPPORTED_VERSIONS, UnsupportedImmichVersion
 AT_ONCE = 100
 NO_KEY, MAY_NOT = "there is no Immich key of this person yet", "this person's Immich key may not write tags, stars and captions yet"
 ROOT = "Almanac/"
+PRINT = f"{ROOT}Print"
 IMMICH = "immich"  # the variant of a caption that somebody wrote in Immich
 
 
@@ -35,7 +36,7 @@ def said(facts: dict, value: float | None, best: bool) -> tuple[list[str], int |
     if (weight := round(facts.get("weight") or 0)) > 0:
         tags.append(f"{ROOT}Moment/{weight}")
     if best:
-        tags.append(f"{ROOT}Print")
+        tags.append(PRINT)
     return sorted(tags), stars
 
 
@@ -140,7 +141,7 @@ def write(conn: psycopg.Connection, api: ImmichAPI, owner: UUID, settings, going
 
 
 def _some(conn, api, owner, due, want, had) -> int:
-    on, off, rate, write_, final = defaultdict(list), defaultdict(list), defaultdict(list), {}, {}
+    on, off, rate, write_, final, print_ = {}, {}, defaultdict(list), {}, {}, {}
     for a in due:
         try:
             photo = api.asset(str(a))
@@ -163,29 +164,34 @@ def _some(conn, api, owner, due, want, had) -> int:
         if ours and now != stars:
             rate[stars].append(str(a))
         final[a] = (tags, stars if ours else None, words)
-        for t in set(tags) - set(old) if done else tags:
-            on[t].append(str(a))
-        for t in set(old) - set(tags):
-            off[t].append(str(a))
+        on[a], off[a] = set(tags) - set(old) if done else set(tags), set(old) - set(tags)
+        if (on[a] or off[a]) and PRINT in {*tags, *old}:
+            print_[a] = PRINT not in tags
         if done or a not in had:
             conn.execute("INSERT INTO almanac.written (asset_id, owner_id, tags, stars, words) VALUES (%s,%s,%s,%s,%s) ON CONFLICT (asset_id) DO UPDATE SET tags=excluded.tags, stars=excluded.stars, words=excluded.words, done=false, at=now()",
                          (a, owner, sorted({*old, *tags}), final[a][1], wrote if a in write_ else words))
-    ids = api.tags(sorted({*on, *off}))
-    for t, photos in on.items():
-        api.tag(ids[t], photos)
-    for t, photos in off.items():
-        api.tag(ids[t], photos, on=False)
+    # Tags last: Immich loses the fewest so (deploy/testbed/probe_tags.py). What it still loses is put back, see heard.py.
     for stars, photos in rate.items():
         api.rate(photos, stars)
     for a, text in write_.items():
         api.describe(str(a), text)
         conn.execute("UPDATE almanac.written SET words=%s WHERE asset_id=%s", (text or None, a))
+    ids = api.tags(sorted(set().union(*on.values(), *off.values())))
+    for some, there in ((off, False), (on, True)):
+        alike = defaultdict(list)
+        for a, tags in some.items():
+            if tags:
+                alike[tuple(sorted(tags))].append(str(a))
+        for tags, photos in alike.items():
+            api.tag([ids[t] for t in tags], photos, on=there)
     with conn.transaction():
         for a, (tags, stars, words) in final.items():
             if a in want:
-                conn.execute("UPDATE almanac.written SET tags=%s, stars=%s, words=%s, done=true, at=now() WHERE asset_id=%s", (tags, stars, words, a))
+                conn.execute("UPDATE almanac.written SET tags=%s, stars=%s, words=%s, done=true, at=now(), again = CASE WHEN %s THEN 0 ELSE again END WHERE asset_id=%s", (tags, stars, words, a not in had or had[a][3], a))
             else:
                 conn.execute("DELETE FROM almanac.written WHERE asset_id=%s", (a,))
+        for a, was in print_.items():  # not seen yet as it was written now, so what is there does not tell what a person wants (heard.py)
+            conn.execute("UPDATE almanac.last_seen SET print=%s WHERE asset_id=%s", (was, a))
     return len(final)
 
 

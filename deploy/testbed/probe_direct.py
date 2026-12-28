@@ -31,11 +31,11 @@ with psycopg.connect(DSN, autocommit=True) as root:
     root.execute("SET ROLE almanac_rw_probe")
     d = Direct(root, me)
     t = d.tags(["Almanac/Quality/7", "Almanac/Print"])
-    d.tag(t["Almanac/Quality/7"], ids); d.tag(t["Almanac/Print"], ids[:1]); d.rate(ids[:1], 5); d.name_person(person, "New")
+    d.tag([t["Almanac/Quality/7"]], ids); d.tag([t["Almanac/Print"]], ids[:1]); d.rate(ids[:1], 5); d.name_person(person, "New")
     a = c.get(f"/assets/{ids[0]}").json()
     print("Immich shows:", a["exifInfo"]["rating"], sorted(x["value"] for x in a["tags"]), c.get(f"/people/{person}").json()["name"], "| all tags:", sorted(x["value"] for x in c.get("/tags").json()))
     print("found by tag:", len(c.post("/search/metadata", json={"tagIds": [t["Almanac/Quality/7"]]}).json()["assets"]["items"]), "| by a tag above:", len(c.post("/search/metadata", json={"tagIds": [next(x["id"] for x in c.get("/tags").json() if x["value"] == "Almanac")]}).json()["assets"]["items"]), "| by stars:", len(c.post("/search/metadata", json={"rating": 5}).json()["assets"]["items"]))
-    d.tag(t["Almanac/Print"], ids[:1], on=False); d.rate(ids[:1], None)
+    d.tag([t["Almanac/Print"]], ids[:1], on=False); d.rate(ids[:1], None)
     a = c.get(f"/assets/{ids[0]}").json()
     print("taken back:", a["exifInfo"]["rating"], sorted(x["value"] for x in a["tags"]))
     for q in ("DELETE FROM asset", "UPDATE asset SET visibility='locked'", "DELETE FROM album", "INSERT INTO album_user (\"albumId\",\"userId\") VALUES (gen_random_uuid(), gen_random_uuid())", 'SELECT password FROM "user"', 'SELECT email FROM "user"',

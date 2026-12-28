@@ -5,7 +5,9 @@
 python3 -m venv .venv
 .venv/bin/pip install -e 'prototype[dev]'
 .venv/bin/python -m pytest prototype          # integration tests skip without a database
+deploy/testbed/suite.sh                       # everything, over eight databases at once, about 90 seconds
 ```
+`suite.sh` needs the test environment below, once.
 
 ## Test environment
 `deploy/testbed/testbed.sh` runs Postgres, Redis and a fresh Immich on an internal network with no
@@ -42,11 +44,18 @@ python -m almanac serve --user NAME                            # prints the page
 ```
 For everyday use, `deploy/compose.yml` runs everything with a database of its own: see [install](install.md). `deploy/with-immich.yml` makes it a part of Immich's stack. `python -m almanac work --once` runs the worker by
 hand. `deploy/testbed/probe_albums.sh` recreates the throwaway Immich and checks publishing, crash recovery and undo; with the name of another
-probe it runs that one: `probe_links`, `probe_guests`, `probe_direct`.
+probe it runs that one: `probe_links`, `probe_guests`, `probe_direct`, `probe_tags` (how many photos keep all their tags, for each way of writing them).
 
 ## Probing a new Immich version
 Set `IMMICH_VERSION`, recreate the testbed, run `deploy/testbed/probe_sql_writes.py` and `probe_albums.sh`, check the web
 and mobile apps, then add the version to `SUPPORTED_VERSIONS` in `prototype/almanac/source/db.py`.
+
+## With an AI assistant
+`CLAUDE.md` says what matters and where things are; the skills in `.claude/skills` hold the steps for tests, Immich, the schema, pages, models, installing and finding
+faults. They are good reading for people too. Keep them true: a change that makes one wrong changes it as well.
+
+## Before a commit
+`deploy/check-private.sh` looks through what is staged for keys, ids and addresses, and for the names, places and hosts you list in `local/private.txt`, one regular expression a line.
 
 ## Rules
 - No personal data, names, hostnames or library statistics in the repository. `local/` is ignored

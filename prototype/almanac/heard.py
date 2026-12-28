@@ -18,7 +18,11 @@ from almanac.publish import albums, scores
 
 SCORE = {1: 2, 2: 4, 3: 6, 4: 8, 5: 9}  # the other way round than almanac.publish.scores gives stars
 ANSWERS = {"take": ("open", "ignored", "undone"), "ignore": ("open",), "undo": ("taken",)}
-PRINT, SHOWN = f"{scores.ROOT}Print", 100
+SHOWN = 100
+# Immich writes stars, tags and captions into a file beside the photo and reads them back a little later. Until then, what it says of a photo may be
+# neither what was written nor what a person wants. Tags can even get lost for good: those are put back, a few times at most.
+SETTLED, AGAIN = "15 minutes", 2
+ONE = ("Quality", "Emotion", "Moment", "Score")  # of these a photo has one each
 
 
 @dataclass
@@ -67,7 +71,7 @@ def _album(pipe, a: Album, now: dict) -> int:
     gone, came = {p for p in put - there if mine.get(p)}, {p for p in there - (put - out) if p in mine and not mine[p]}
     if gone and not put & there:  # an album that was emptied says nothing about each photo
         gone = set()
-    alive = pipe.db.said_there(list(gone | came), PRINT)  # a photo that was deleted was not left out
+    alive = pipe.db.said_there(list(gone | came), scores.ROOT)  # a photo that was deleted was not left out
     for p in sorted((gone | came) & alive.keys()):
         n += _note(pipe, f"album:{a.trip}:{p}", "album", p in came, a.trip, p, a.owner, by)
     # No longer so in Immich: somebody thought better of it, or the album followed. The next time counts anew.
@@ -87,28 +91,37 @@ def _photos(pipe, ours: list[Album]) -> int:
     for a, t, inside in c.execute("SELECT asset_id, trip_id, short AND chosen IS NOT NULL FROM almanac.trip_asset WHERE trip_id = ANY(%s) ORDER BY trip_id", ([a.trip for a in ours],)):
         trip[a] = (t, inside or trip.get(a, (t, False))[1])
     last = {a: r for a, *r in c.execute("SELECT asset_id, stars, liked, words, print FROM almanac.last_seen")}
-    wrote = {a: r for a, *r in c.execute("SELECT asset_id, stars, words, %s = ANY(tags), done FROM almanac.written", (PRINT,))}
-    now, seen = pipe.db.said_there(list(trip), PRINT), []
-    texts = None
-    for a, (owner, stars, liked, words, printed) in now.items():
-        gave, text, best, done = wrote.get(a, (None, None, False, True))
-        if not done:  # being written right now
+    wrote = {a: r for a, *r in c.execute("SELECT asset_id, stars, words, tags, done AND at < now() - %s::interval, again FROM almanac.written", (SETTLED,))}
+    now, seen = pipe.db.said_there(list(trip), scores.ROOT), []
+    texts, lost = None, set()
+    for a, (owner, stars, liked, words, tagged) in now.items():
+        gave, text, ours_, settled, again = wrote.get(a, (None, None, [], True, 0))
+        printed, best, gone = scores.PRINT in tagged, scores.PRINT in ours_, set(ours_) - set(tagged)
+        if not settled:
             continue
         was, (t, inside) = last.get(a), trip[a]
         if [stars, liked, words, printed] != was:
             seen.append((a, stars, liked, words, printed))
-        if stars and stars != gave and (gave or was and was[0] != stars):
+        if stars and stars != gave and (was[0] != stars if was else gave):
             n += _note(pipe, f"stars:{a}", "stars", stars, t, a, owner, owner)
         if liked and was and not was[1] and not inside:
             n += _note(pipe, f"like:{a}", "like", True, t, a, owner, owner)
-        if printed != best and (best or was and not was[3]):
+        by_hand = printed != best and was and was[3] == best and (not gone - {scores.PRINT} or again >= AGAIN)  # it was seen as it was written, and nothing else is missing
+        two = {x for x in tagged if x not in ours_ and x.split("/")[1] in ONE and any(y.split("/")[1] == x.split("/")[1] for y in ours_)}
+        no_stars, no_words = gave and not stars and not (was and was[0] == gave), text and not words and not (was and was[2])  # and never seen there
+        if (gone or two or no_stars or no_words) and not by_hand and again < AGAIN:
+            c.execute("UPDATE almanac.written SET done=false, again=again+1, tags=%s, words=CASE WHEN %s THEN NULL ELSE words END WHERE asset_id=%s", (sorted({*ours_, *two}), bool(no_words), a))
+            lost.add(owner)
+        if by_hand:
             n += _note(pipe, f"print:{a}", "print", printed, t, a, owner, owner)
-        if words and words != (text or "").strip() and (text or was and was[2] != words):
+        if words and words != (text or "").strip() and (was[2] != words if was else text):
             texts = scores.told(c, [x.trip for x in ours]) if texts is None else texts
             if a in texts and texts[a][1].strip() != words:  # there is a caption here that this is better than
                 n += _note(pipe, f"words:{a}", "words", words, t, a, owner, owner)
     with c.transaction(), c.cursor() as cur:
         cur.executemany("INSERT INTO almanac.last_seen (asset_id, stars, liked, words, print) VALUES (%s,%s,%s,%s,%s) ON CONFLICT (asset_id) DO UPDATE SET stars=excluded.stars, liked=excluded.liked, words=excluded.words, print=excluded.print", seen)
+    if lost:
+        scores.queue(c, pipe.settings, lost)
     return n
 
 
