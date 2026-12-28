@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 
 /** kept: somebody said it is private. fine: a second check found something ordinary. under: another photo here that shows the same. */
 export type HeldPhoto = { id: string; why: string | null; kept: boolean; fine: boolean; under: string | null };
-export type Held = { piles: Record<string, number>; photos: HeldPhoto[] };
+export type Held = { piles: Record<string, number>; pile: string | null; photos: HeldPhoto[] };
 
 /** Photos to say yes or no to. Those that look the same lie under the first one: a tap counts for all of them, and the number spreads them out. */
 export function Judge({ photos, on, set, mark, why = true }: { photos: HeldPhoto[]; on: string[]; set: (on: string[]) => void; mark: string; why?: boolean }) {

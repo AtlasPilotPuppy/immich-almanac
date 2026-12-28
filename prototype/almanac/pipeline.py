@@ -431,8 +431,8 @@ class Pipeline:
     def _void(self, moments: list[str]) -> None:
         """Captions laid out from these sets wait until they are laid out anew. The hash of the sheet is not enough: a sheet shows
         a sample of a large set, and can come out the same without a photo that the caption tells of."""
-        for m in moments:
-            self.conn.execute("UPDATE almanac.caption SET sheets = sheets || jsonb_build_object(%s::text, '') WHERE sheets ? %s", (m, m))
+        if moments:
+            self.conn.execute("UPDATE almanac.caption SET sheets = sheets || (SELECT jsonb_object_agg(k, ''::text) FROM unnest(%s::text[]) k WHERE sheets ? k) WHERE sheets ?| %s::text[]", (moments, moments))
 
     # --- trips ----------------------------------------------------------------------------------------------
 
@@ -996,9 +996,9 @@ class Pipeline:
     # an update adds to, and on the days a trip that still goes on may yet have. What was kept private is listed only for its owner.
     _HELD = """FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id
                WHERE (a.left_out IN ('maybe private','screenshot','document') OR a.left_out = 'kept private' AND m.owner_id = %(user)s)
-               AND m.owner_id = ANY(%(owners)s) AND (%(everywhere)s OR EXISTS (SELECT 1 FROM almanac.trip t WHERE m.owner_id = ANY(t.members)
-               AND t.status <> 'refused' AND (%(trip)s::text IS NULL OR t.id = %(trip)s)
-               AND m.starts_at::date BETWEEN t.first_day AND GREATEST(t.last_day, t.open_until)))"""
+               AND m.owner_id = ANY(%(owners)s) AND (%(everywhere)s OR (m.owner_id, m.starts_at::date) IN (
+                   SELECT o, d::date FROM almanac.trip t, unnest(t.members) o, generate_series(t.first_day, GREATEST(t.last_day, t.open_until), interval '1 day') d
+                   WHERE t.status <> 'refused' AND (%(trip)s::text IS NULL OR t.id = %(trip)s)))"""  # the days once, not every trip for every photo
     _PILE = f"CASE WHEN a.left_out IN ('screenshot','document') THEN '{OUT_FOR_GOOD}' WHEN a.left_out = 'kept private' THEN '{KEPT}' WHEN a.score <= {LIKELY} THEN '{FINE}' ELSE a.why END"
 
     def held_where(self, user: UUID, owners: set[UUID]) -> dict:
@@ -1013,7 +1013,7 @@ class Pipeline:
     def held(self, user: UUID, owners: set[UUID], pile: str | None = None, skip: int = 0, size: int = 120, order: str = "likely", trip: str | None = None, everywhere: bool = False) -> dict:
         """Photos the privacy filter holds back and this person can open in Immich: how many in each pile, and one page
         of a pile, likely mistakes first, or by "time"; "~" behind it turns the order round. everywhere: also on days without a trip. trip: only those of its days that may be private or were
-        kept so, each pile being one reason, and all of them without a pile. under: the first photo on this page that shows the same."""
+        kept so, each pile being one reason, and all of them without a pile. Without a trip an empty pile, or none, stands for the one to begin with. under: the first photo on this page that shows the same."""
         by = {"time": "m.starts_at, a.position", "time~": "m.starts_at DESC, a.position DESC", "likely~": "a.score DESC, m.starts_at, a.position"}.get(order, "a.score, m.starts_at, a.position")
         rows = self.conn.execute(f"SELECT a.asset_id, a.why, {self._PILE}, a.moment_id, a.left_out = 'kept private' {self._HELD} ORDER BY {by}",
                                  {"owners": sorted(owners), "trip": trip, "user": user, "everywhere": everywhere and not trip}).fetchall()
@@ -1022,8 +1022,11 @@ class Pipeline:
             rows = [(i, why, KEPT if kept else why, moment, kept) for i, why, kind, moment, kept in rows if kind != OUT_FOR_GOOD]
         seen = self.db.visible_to(user, [r[0] for r in rows])
         rows = [r for r in rows if r[0] in seen]
+        piles = dict(Counter(r[2] for r in rows).most_common())
+        if not trip and pile not in piles:
+            pile, skip = min(piles, key=lambda k: (k == OUT_FOR_GOOD, k == KEPT, k != FINE, -piles[k]), default=None), 0
         page = [r for r in rows if r[2] == pile or trip and not pile][skip:skip + size]
-        return {"piles": dict(Counter(r[2] for r in rows).most_common()), "photos": [{**x, "fine": UUID(x["id"]) in likely} for x in self._one_view(page)]}
+        return {"piles": piles, "pile": pile, "photos": [{**x, "fine": UUID(x["id"]) in likely} for x in self._one_view(page)]}
 
     def _one_view(self, page: list[tuple]) -> list[dict]:
         """Photos to judge, with those of one occasion that look the same under the first of them, as in similarity.frames."""
@@ -1040,7 +1043,7 @@ class Pipeline:
         """A person's word on held-back photos, which every later build follows. The moments they are in need a new
         sheet, and with it a new look. A word on one version of a shot counts for all of them, and a "no" ends at once whatever was
         allowed or proposed with it. by: who says so. Only the owner of a photo takes a "private" back."""
-        shots = [s for o in sorted(owners) for s in self.library(o, vectors=False).shots()]
+        shots = self.db.versions(sorted(owners), [UUID(x) for x in (*fine, *keep)], self.settings.date_floor)
         both = lambda some: sorted({*some, *(x for s in shots if not some.isdisjoint(s) for x in s)})
         keep = both(set(map(str, keep)))
         fine = sorted(set(both(set(map(str, fine)))) - set(keep))

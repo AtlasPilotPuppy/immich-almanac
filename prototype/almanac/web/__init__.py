@@ -103,6 +103,10 @@ class Site:
         """Whose held-back photos this person has a word on: also their own if these never go to a model, since albums need it too."""
         return self.may_send() | {self.user}
 
+    def _judges(self, owner: UUID) -> bool:
+        """may_judge about one person only: every picture on a page asks."""
+        return owner == self.user or self.pipe.cloud_allowed(owner) and (any(g.source != "album" and owner in g.members for g in self.groups) or owner in self.may_send())
+
     def sets(self) -> list[dict]:
         rows = self.pipe.conn.execute("""
             SELECT m.id, m.sheet_sha, m.owner_id, m.context, to_char(m.starts_at AT TIME ZONE 'UTC', 'FMDay, FMDD FMMonth YYYY, HH24:MI'), m.upload = 'allowed' AND m.allowed_sha = m.sheet_sha
@@ -478,7 +482,7 @@ class Site:
             asset = UUID(key)
             row = self.pipe.conn.execute("SELECT m.owner_id FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id "
                                          "WHERE a.asset_id=%s AND (a.left_out IN ('maybe private','screenshot','document') OR a.left_out = 'kept private' AND m.owner_id=%s)", (asset, self.user)).fetchone()
-            if not row or row[0] not in self.may_judge() or not self.pipe.db.visible_to(self.user, [asset]):
+            if not row or not self._judges(row[0]) or not self.pipe.db.visible_to(self.user, [asset]):
                 return None
             path = self.pipe.db.thumbnails([asset])[0]
             path = path and map_path(path, self.pipe.settings.path_map)

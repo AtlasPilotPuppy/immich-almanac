@@ -457,7 +457,26 @@ def _check(pipe, run) -> None:
         pipe.recall(u, {m for m in pipe.pool_members(u) if pipe.cloud_allowed(m)})
     for u in who:
         score.use(pipe, u)
+    if "write" in run["steps"] and "write" not in run["done"].get("laid", {}):  # while texts are lined up trip by trip nobody could say how many there will be
+        rows = [r for r in price(pipe, run)["rows"] if r["step"] == "write"]
+        _note(c, run, texts={"n": sum(r["n"] for r in rows), "usd": sum(r["usd"] for r in rows), "done": _written(c, wid)})
     _note(c, run, checked=time.time())
+
+
+def _written(conn, wid: int) -> int:
+    return conn.execute("SELECT count(*) FROM almanac.job WHERE work_id=%s AND kind='caption' AND state='done'", (wid,)).fetchone()[0]
+
+
+def _ahead(conn, run: dict, open_: int) -> dict | None:
+    """What a run has still to write: {"n", "of", "usd", "minutes"}. of: all it will have written. Counted from its trips every minute until all is lined up, then from the
+    jobs. minutes: at the pace of the last ten, None before there is one."""
+    if not (said := run["done"].get("texts")) or run["state"] in ("done", "stopped"):
+        return None
+    done = _written(conn, run["id"])
+    n = open_ if "write" in run["done"].get("laid", {}) else max(open_, said["done"] + said["n"] - done)
+    calls, took = conn.execute("SELECT count(*), extract(epoch FROM now() - greatest(min(created_at), now() - interval '10 minutes'))::float8 FROM almanac.model_call WHERE work_id=%s "
+                               "AND tier NOT IN ('score','detect','weight','judge') AND created_at > now() - interval '10 minutes'", (run["id"],)).fetchone()
+    return {"n": n, "of": done + n, "usd": said["usd"] * n / said["n"] if said["n"] else 0.0, "minutes": max(1, round(n * took / calls / 60)) if n and calls > 20 and run["state"] == "sending" else None}
 
 
 def _send(pipe, run, report) -> bool:
@@ -709,7 +728,7 @@ def shown(pipe, limit: int = 10, user: UUID | None = None) -> list[dict]:
             j, laid = jobs.get(s, {}), r["done"].get("laid", {}).get(s)
             open_, ended = j.get("queued", 0) + j.get("running", 0), j.get("done", 0) + j.get("dead", 0)
             took = time.time() - laid["at"] if laid else 0
-            steps.append({"step": s, "laid": bool(laid), "done": j.get("done", 0), "failed": j.get("dead", 0) if r["state"] != "stopped" else 0, "of": open_ + ended, "usd": float(paid.get(s, 0)),
+            steps.append({"step": s, "laid": bool(laid), "done": j.get("done", 0), "failed": j.get("dead", 0) if r["state"] != "stopped" else 0, "of": open_ + ended, "usd": float(paid.get(s, 0)), "ahead": _ahead(c, r, open_) if s == "write" else None,
                           "minutes": round(open_ * took / ended / 60) if r["state"] == "sending" and ended > 20 and open_ else None})
         error = c.execute("SELECT last_error FROM almanac.job WHERE work_id=%s AND last_error IS NOT NULL AND state IN ('queued','dead') ORDER BY state='dead' DESC, id DESC LIMIT 1", (r["id"],)).fetchone() if r["state"] in OPEN else None
         look = _unlooked(pipe, r) if r["state"] in ("sending", "line", "look") and r["look"] and "label" in r["done"].get("laid", {}) and not r["done"].get("unlooked") else 0

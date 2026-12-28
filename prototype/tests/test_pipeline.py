@@ -487,6 +487,9 @@ def test_a_person_decides_about_photos_the_filter_holds_back(world, dsn):
     got = site.post("held", {"pile": "Probably fine"})
     assert got["piles"] == {"Probably fine": 1, "Underwear": 2}  # the partner has not agreed, so theirs are not listed
     ids = [x["id"] for pile in got["piles"] for x in site.post("held", {"pile": pile})["photos"]]
+    first = site.post("held", {})
+    assert first["pile"] == "Probably fine" and first["photos"] == got["photos"] and site.post("held", {"pile": "Nothing of the kind", "skip": 120})["photos"] == got["photos"], "one question is enough to begin"
+    assert pipe.held_where(world.a, {world.a}) == {"trips": 3, "other": 0, "others": 3}
     assert site.picture(f"held/{ids[0]}.jpg") and not Site(pipe, world.stranger).picture(f"held/{ids[0]}.jpg")
     assert Site(pipe, world.stranger).post("review", {"fine": ids, "keep": []}) == {"done": 0}
     lock = lambda v: world.conn.execute("UPDATE public.asset SET visibility=%s WHERE id=%s", (v, ids[0]))
@@ -1073,3 +1076,16 @@ def test_a_closer_look_names_only_what_it_is_sure_of(world):  # noqa: F811
     called, score, still = t.closer(vecs)
     assert called[0] == "Breastfeeding" and called[1] == called[2] == called[3] == "Unclear" and called[4] == "Not checked yet"
     assert score[1] < .05 and still.tolist() == [True, False, True, True, True], "a small sign of bare skin is enough, and so is a photo nobody could check"
+
+
+def test_the_versions_of_a_shot_are_found_without_reading_a_library(world):  # noqa: F811
+    c = world.conn
+    some = [a for a, in c.execute('SELECT id FROM public.asset WHERE "ownerId"=%s AND type=\'IMAGE\' AND visibility=\'timeline\' ORDER BY "localDateTime", id LIMIT 6', (world.a,))]
+    for a, name in zip(some, ("PXL_20260101_101112123.RAW-02.ORIGINAL.dng", "PXL_20260101_101112123.RAW-01.COVER.jpg", "IMG_0001.DNG", "img_0001~2.jpg", "IMG_0002.dng", "IMG_0003.jpg")):
+        c.execute('UPDATE public.asset SET "originalFileName"=%s WHERE id=%s', (name, a))
+    c.execute('UPDATE public.asset SET "localDateTime" = (SELECT "localDateTime" FROM public.asset WHERE id=%s) WHERE id=%s', (some[2], some[3]))
+    pipe = world.pipe.anew()
+    whole = {frozenset(s) for s in pipe.library(world.a, vectors=False).shots()}
+    since = pipe.settings.date_floor
+    assert len(whole) == 2 and {frozenset(s) for s in pipe.db.versions([world.a], some, since)} == whole
+    assert {frozenset(s) for s in pipe.db.versions([world.a], some[1:2], since)} == {frozenset(map(str, some[:2]))} and not pipe.db.versions([world.b], some, since)

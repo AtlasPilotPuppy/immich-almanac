@@ -15,7 +15,7 @@ export type Run = {
   still?: { since: string; waiting: number; why: string | null } | null;
   limit: number | null; spent: number; to_look: number; skipped: { trip: string; title: string; why: string }[]; price: Price | null; sorted?: number; to_sort?: number; sorting?: string | null;
   asked_at: string; went_at: string | null; starts_at: string | null; ended_at: string | null;
-  steps: { step: Step; laid: boolean; done: number; failed: number; of: number; usd: number; minutes: number | null }[];
+  steps: { step: Step; laid: boolean; done: number; failed: number; of: number; usd: number; minutes: number | null; /** What is still to be written, as far as it can be told. */ ahead: { n: number; of: number; usd: number; minutes: number | null } | null }[];
 };
 type Service = { sorting?: { n: number; of: number; photo: number; photos: number }; ok: boolean; ago: number | null; providers?: string[]; writes?: boolean; mail?: boolean };
 /** left: what this person can still spend, whatever ends it. For managers that is the budget; aside: given to others and not spent. trips: about how many that is enough for. */

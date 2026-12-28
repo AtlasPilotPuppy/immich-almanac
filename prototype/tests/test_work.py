@@ -511,3 +511,28 @@ def test_only_the_sort_itself_gives_way(world, admin, monkeypatch):  # noqa: F81
     assert watch.build(world.pipe) is None and called == [0] and world.pipe.between is None
     monkeypatch.setattr(world.pipe.db, "previews", lambda ids: ["x"] * len(ids))
     assert len(measuring.measured(world.pipe, ids)) == 3, "albums that follow afterwards are measured to the end"
+
+
+def test_a_run_says_how_much_there_is_still_to_write(world, admin):  # noqa: F811
+    begun(world, admin)
+    run = lambda: work.opened(world.conn, "sending")[0]
+    write = lambda: next(s for s in work.shown(world.pipe)[0]["steps"] if s["step"] == "write")
+    while "label" not in run()["done"].get("laid", {}):
+        work.tick(world.pipe, lambda *_: None)
+        Queue(world.conn)
+        world.conn.execute("UPDATE almanac.job SET state='done' WHERE kind='score'")
+    a = write()["ahead"]
+    assert a["n"] > 0 and a["of"] == a["n"] and a["usd"] > 0 and a["minutes"] is None and not write()["laid"], "before the first text is lined up"
+    turn(world, All())
+    done = work.shown(world.pipe)[0]
+    assert done["state"] == "done" and next(s for s in done["steps"] if s["step"] == "write")["ahead"] is None
+
+
+def test_what_is_still_to_write_follows_the_jobs_once_all_are_lined_up(world, admin):  # noqa: F811
+    begun(world, admin)
+    wid = work.opened(world.conn, "sending")[0]["id"]
+    row = lambda laid: {"id": wid, "state": "sending", "done": {"texts": {"n": 40, "usd": 0.8, "done": 10}, "laid": {"write": {}} if laid else {}}}
+    for i in range(20):
+        world.conn.execute("INSERT INTO almanac.job (kind, key, payload, state, work_id) VALUES ('caption',%s,'{}','done',%s)", (f"x{i}", wid))
+    a, b = work._ahead(world.conn, row(False), 5), work._ahead(world.conn, row(True), 5)
+    assert (a["n"], a["of"]) == (30, 50) and abs(a["usd"] - 0.6) < 1e-9 and (b["n"], b["of"]) == (5, 25)

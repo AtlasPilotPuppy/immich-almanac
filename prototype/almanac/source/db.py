@@ -13,6 +13,7 @@ import psycopg
 from psycopg.rows import class_row
 
 from almanac.lines import Lines
+from almanac.similarity import raw
 
 SUPPORTED_VERSIONS = frozenset({"4.0.0", "4.0.1"})
 
@@ -189,6 +190,17 @@ class ImmichDB:
         return self.conn.execute(_LIBRARY + """
             WHERE a."ownerId"=%s AND a.visibility='timeline' AND a.type='IMAGE' AND a."deletedAt" IS NULL
               AND a."localDateTime" >= %s ORDER BY a."localDateTime", a.id""", (owner, since)).fetchall()
+
+    def versions(self, owners: list[UUID], ids: list[UUID], since: date) -> list[list[str]]:
+        """Every shot saved as RAW and as a finished picture that one of these photos is of, as Photos.shots has them, without reading whole libraries."""
+        name, out = "split_part(split_part(lower(a.\"originalFileName\"), '.', 1), '~', 1)", []
+        rows = self.conn.execute(f"""SELECT a."ownerId", a.id::text, a."originalFileName", extract(epoch FROM a."localDateTime")::float8 FROM public.asset a
+            WHERE a."ownerId" = ANY(%s) AND a.visibility='timeline' AND a.type='IMAGE' AND a."deletedAt" IS NULL AND a."localDateTime" >= %s
+              AND {name} IN (SELECT {name} FROM public.asset a WHERE a.id = ANY(%s) AND a."ownerId" = ANY(%s)) ORDER BY a."localDateTime", a.id""", (owners, since, ids, owners)).fetchall()
+        for o in owners:
+            some = [r for r in rows if r[0] == o]
+            out += raw.shots([r[1] for r in some], [r[2] for r in some], [r[3] for r in some], [0] * len(some))
+        return out
 
     def on_days(self, owners: list[UUID], first: date, last: date) -> list[UUID]:
         """The timeline photos these people took on these days, as Immich has them this minute."""
