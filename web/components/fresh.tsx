@@ -11,7 +11,7 @@ import { count, num } from "@/lib/format";
 import type { Me, Progress, Trip } from "@/lib/site";
 
 /** Sorts what is in Immich now into this trip, and says what came of it. Free. */
-export function useFresh(t: Trip, reload: () => Promise<Trip[] | undefined>) {
+export function useFresh(t: Trip, reload: () => Promise<Trip | null | undefined>) {
   const [on, setOn] = useState(false), here = useRef(true), all = useSWRConfig().mutate;
   useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
   const go = async () => {
@@ -21,7 +21,7 @@ export function useFresh(t: Trip, reload: () => Promise<Trip[] | undefined>) {
     while (p.build === "running" && here.current) { await new Promise((r) => setTimeout(r, 2000)); p = await get<Progress>("progress").catch(() => p!); }
     if (!here.current) return;
     if (p.build === "failed") { setOn(false); return void toast.error("The photos could not be sorted. Please try again."); }
-    const now = (await reload())?.find((x) => x.id === t.id);
+    const now = await reload();
     await all((k) => Array.isArray(k) && k[1] === t.id); // its photos, people and what is held back
     if (!here.current) return;
     setOn(false);

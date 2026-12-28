@@ -80,7 +80,7 @@ def test_who_looks_does_not_wait_for_who_changes(world, pages):  # noqa: F811
 def test_an_answer_is_given_again_only_while_nothing_has_changed(world, pages, monkeypatch):  # noqa: F811
     from almanac.web import Site
     n = []
-    monkeypatch.setattr(Site, "trips", lambda self: n.append(1) or [])
+    monkeypatch.setattr(Site, "listed", lambda self, ask: n.append(1) or [])
     for _ in range(3):
         pages.get(world.a, "trips")
     assert len(n) == 1
@@ -89,6 +89,44 @@ def test_an_answer_is_given_again_only_while_nothing_has_changed(world, pages, m
     assert len(n) == 2
     pages.get(world.b, "trips")  # and nobody gets the answer of somebody else
     assert len(n) == 3
+    pages.get(world.b, "trips", {"skip": "24"})  # nor another page of it
+    assert len(n) == 4
+
+
+def test_what_a_program_wrote_shows_a_few_seconds_later_and_what_happens_in_immich_at_once(world, pages, monkeypatch):  # noqa: F811
+    import almanac.web
+    from almanac.web import Site
+    n, stamp = [], [("said", 1), (1,)]
+    monkeypatch.setattr(Site, "listed", lambda self, ask: n.append(1) or [])
+    monkeypatch.setattr(pages, "_stamp", lambda: tuple(stamp))
+    pages.get(world.a, "trips")
+    stamp[1] = (2,)
+    pages.get(world.a, "trips")
+    assert len(n) == 1
+    monkeypatch.setattr(almanac.web, "LATE", 0)
+    pages.get(world.a, "trips")
+    assert len(n) == 2
+    monkeypatch.setattr(almanac.web, "LATE", 8)
+    stamp[0] = ("said", 2)
+    pages.get(world.a, "trips")
+    assert len(n) == 3
+
+
+def test_many_who_ask_the_same_at_once_wait_for_one_answer(world, pages, monkeypatch):  # noqa: F811
+    from almanac.web import Site
+    n, got = [], []
+    monkeypatch.setattr(Site, "listed", lambda self, ask: n.append(1) or time.sleep(0.3) or ["here"])
+    some = [threading.Thread(target=lambda: got.append(pages.get(world.a, "trips"))) for _ in range(6)]  # more than there are connections
+    for t in some:
+        t.start()
+    for t in some:
+        t.join(20)
+    assert got == [["here"]] * 6 and len(n) == 1 and not pages._busy
+    monkeypatch.setattr(Site, "listed", lambda self, ask: 1 / 0)
+    pages.post(world.a, "views", {"views": []})
+    with pytest.raises(ZeroDivisionError):
+        pages.get(world.a, "trips")
+    assert not pages._busy  # nobody waits for one that failed
 
 
 def test_what_changes_something_waits_its_turn():

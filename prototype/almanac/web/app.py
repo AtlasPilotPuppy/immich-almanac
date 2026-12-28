@@ -36,7 +36,7 @@ RULES = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self
 ALWAYS = {"Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY"}
 # What a browser may keep. ASK: a copy that counts only after we said that nothing has changed. WHILE: a picture need not be fetched twice while
 # somebody goes back and forth. Signing out empties it all.
-NEVER, ASK, WHILE, EVER = "no-store", "private, no-cache", "private, max-age=300", "public, max-age=31536000, immutable"
+NEVER, ASK, WHILE, EVER = "no-store", "private, no-cache", "private, max-age=300, stale-while-revalidate=86400", "public, max-age=31536000, immutable"
 MOST = 400_000  # bytes somebody may send
 SILENT = "The database did not answer. Please try again."
 
@@ -162,7 +162,7 @@ def app(people: People, token: str | None = None, web: Path | None = None, proxy
             return answer("picture", picture)
         if rest not in people.shown:
             return reply(404)
-        return answer(rest, lambda: said(request, json.dumps(people.get(user, rest)).encode(), TYPES[".json"], ASK))
+        return answer(rest, lambda: said(request, json.dumps(people.get(user, rest, dict(request.query_params))).encode(), TYPES[".json"], ASK))
 
     def post(request: Request, body: bytes) -> Response:
         first, _, path = request.scope["path"].removeprefix("/").partition("/")

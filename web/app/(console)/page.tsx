@@ -1,27 +1,30 @@
 "use client";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { ArrowRight, CheckCircle2, CircleX } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Daily } from "@/components/charts";
-import { Crowd } from "@/components/crowd";
 import { Whole } from "@/components/reach";
 import { PlanOne, RunCard } from "@/components/run";
 import { openRun, useApi, useHome, type Person, type Reach, type Usage } from "@/lib/api";
-import { tops, useMe, useSheets, useTrips, waiting } from "@/lib/site";
+import { useMe, useWaits } from "@/lib/site";
 import { count, list, nice, num, short, usd } from "@/lib/format";
+
+// The charts are a third of all scripts, and the numbers above them are there first.
+const Daily = dynamic(() => import("@/components/charts").then((m) => m.Daily), { ssr: false, loading: () => <Skeleton className="h-64" /> });
+const Crowd = dynamic(() => import("@/components/crowd").then((m) => m.Crowd), { ssr: false, loading: () => <Skeleton className="h-96" /> });
 
 const Tile = ({ name, value, more }: { name: string; value?: string; more?: string }) => (
   <Card size="sm"><CardHeader><CardDescription>{name}</CardDescription><div className="text-2xl font-semibold">{value ?? <Skeleton className="h-8 w-24" />}</div>{more && <p className="text-xs text-muted-foreground">{more}</p>}</CardHeader></Card>);
 
 export default function Overview() {
-  const { data: home } = useHome(), { data: crowd } = useApi<Person[]>("people"), { data: usage } = useApi<Usage>("usage"), { data: reach } = useApi<Reach>("reach"), { data: trip } = useTrips(), { data: sets } = useSheets(), { data: me } = useMe();
+  const { data: home } = useHome(), { data: crowd } = useApi<Person[]>("people"), { data: usage } = useApi<Usage>("usage"), { data: reach } = useApi<Reach>("reach"), { data: waits } = useWaits(), { data: me } = useMe();
   if (!home) return <div className="grid gap-4"><Skeleton className="h-40" /><Skeleton className="h-64" /></div>;
   const run = openRun(home), sum = (k: "images" | "kept" | "trips" | "scored") => crowd?.reduce((a, c) => a + c[k], 0), miss = home.needed.filter((p) => !home.services.worker.providers?.includes(p));
   const copied = crowd?.reduce((a, c) => a + c.copied, 0) ?? 0, undated = crowd?.reduce((a, c) => a + c.undated, 0) ?? 0;
-  const trips = tops(trip ?? []).filter((t) => t.status === "proposed" && !t.album).length, sheets = waiting(sets).length;
+  const { trips, sheets } = waits ?? { trips: 0, sheets: 0 };
   const todo = [{ n: home.money.manager ? home.money.requests : 0, say: `${count(home.money.requests, "request")} for credits`, to: "/requests" }, { n: trips, say: `${count(trips, "trip")} to decide on`, to: "/trips" }, { n: sheets, say: `${count(sheets, "contact sheet")} nobody has looked at`, to: "/look" }, { n: me?.suggested ?? 0, say: `${count(me?.suggested ?? 0, "suggestion")} from Immich`, to: "/changes" }].filter((t) => t.n);
   const process = [{ name: "Runner", ok: home.services.runner.ok, say: home.services.runner.ok ? "Sorts libraries and plans what a run sends." : "Until it is started, a run does not move: almanac watch" },
     { name: "Worker", ok: home.services.worker.ok && !miss.length, say: !home.services.worker.ok ? "Until it is started, nothing is sent: almanac work" : miss.length ? `It has no key for ${list(miss.map(nice))}.` : `Sends to ${list((home.services.worker.providers ?? []).map(nice))}. Only this process holds the keys.` }];
@@ -37,7 +40,7 @@ export default function Overview() {
         <Card className="lg:col-span-2"><CardHeader><CardTitle>Spending</CardTitle><CardDescription>The last 14 days, by step</CardDescription><CardAction><Button asChild variant="ghost" size="sm"><Link href="/costs">Costs<ArrowRight /></Link></Button></CardAction></CardHeader>
           <CardContent>{usage ? <Daily rows={usage.rows} days={14} /> : <Skeleton className="h-64" />}{home.money.manager ? <><Progress value={Math.min(100, (100 * home.spent) / (home.budget || 1))} className="mt-4" aria-label="Spent of the budget" /><p className="mt-2 text-xs text-muted-foreground">{usd(home.spent)} of {usd(home.budget)}. Nothing is sent once the budget is reached.</p></> : <p className="mt-2 text-xs text-muted-foreground">What you started yourself.</p>}</CardContent></Card>
         <div className="grid content-start gap-4 md:gap-6">
-          <Card><CardHeader><CardTitle>Waiting for you</CardTitle></CardHeader><CardContent className="grid gap-1">{!trip || !sets ? <Skeleton className="h-16" /> : todo.length ? todo.map((t) => <Link key={t.to} href={t.to} className="-mx-2 flex items-center gap-2 rounded-md px-2 py-2 text-sm hover:bg-muted">{t.say}<ArrowRight className="ml-auto size-4 text-muted-foreground" /></Link>) : <p className="text-sm text-muted-foreground">Nothing.</p>}</CardContent></Card>
+          <Card><CardHeader><CardTitle>Waiting for you</CardTitle></CardHeader><CardContent className="grid gap-1">{!waits ? <Skeleton className="h-16" /> : todo.length ? todo.map((t) => <Link key={t.to} href={t.to} className="-mx-2 flex items-center gap-2 rounded-md px-2 py-2 text-sm hover:bg-muted">{t.say}<ArrowRight className="ml-auto size-4 text-muted-foreground" /></Link>) : <p className="text-sm text-muted-foreground">Nothing.</p>}</CardContent></Card>
           <Card><CardHeader><CardTitle>Behind this page</CardTitle></CardHeader><CardContent className="grid gap-3">{process.map((x) => <div key={x.name} className="flex gap-3 text-sm">{x.ok ? <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-good" /> : <CircleX className="mt-0.5 size-4 shrink-0 text-destructive" />}<div><b className="font-medium">{x.name}</b> {x.ok ? "is running" : "needs attention"}<p className="text-muted-foreground">{x.say}</p></div></div>)}</CardContent></Card>
         </div>
       </div>

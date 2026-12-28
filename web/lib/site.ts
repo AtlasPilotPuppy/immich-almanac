@@ -43,13 +43,23 @@ export type Face = { person: string; name: string; called: string; account: stri
 export type Faces = { named: Face[]; unnamed: Face[]; same: boolean };
 export const useFaces = () => useSWR<Faces, Error>("faces", () => post<Faces>("faces", {}), { revalidateOnFocus: false });
 
+/** What a tile shows of a trip. parts: how many it has. */
+export type Small = Pick<Trip, "id" | "kind" | "parent" | "members" | "source" | "status" | "dates" | "first" | "title" | "photos" | "chosen" | "open" | "wait" | "behind" | "near" | "written" | "flags" | "immich" | "cover"> & { parts: number };
+export type Part = Small & Pick<Trip, "description" | "weight">;
+/** One trip, with its parts and what it belongs to. trip: null if it is not here any more. wider: a smaller copy for everybody who was there. */
+export type Whole = { trip: Trip | null; up?: { id: string; title: string } | null; parts?: Part[]; wider?: Small[] };
+export type Titled = Pick<Trip, "id" | "title" | "parent" | "status" | "looked_at">;
+
 /** What the server knows of the person who is signed in, and how far their work is. */
 export const useMe = () => useApi<Me>("state");
-export const useTrips = () => useApi<Trip[]>("trips");
+export const oneTrip = (id: string) => `trip?id=${id}`;
+export const useTrip = (id: string | null) => useApi<Whole>(id && oneTrip(id));
+/** The names of all trips, to choose one from. */
+export const useTitles = () => useApi<Titled[]>("titles");
+/** How much waits for this person: trips to decide and contact sheets to look at. */
+export const useWaits = () => useApi<{ trips: number; sheets: number }>("waits");
 export const useSheets = () => useApi<Sheet[]>("sets");
 export const useProgress = () => useApi<Progress>("progress", { refreshInterval: (p) => (p?.build === "running" ? 3000 : 0) });
 
-/** Trips that stand for themselves: neither a part of another one here nor a smaller copy of it. */
-export const tops = (all: Trip[]) => { const ids = new Set(all.map((t) => t.id)); return all.filter((t) => !ids.has(t.parent ?? "") && !ids.has(t.beside ?? "")); };
-export const root = (all: Trip[], id: string | null): string => { const t = all.find((x) => x.id === id); return t?.parent && all.some((x) => x.id === t.parent) ? root(all, t.parent) : (t?.id ?? ""); };
+export const root = (all: Titled[], id: string | null): string => { const t = all.find((x) => x.id === id); return t?.parent && all.some((x) => x.id === t.parent) ? root(all, t.parent) : (t?.id ?? ""); };
 export const waiting = (s?: Sheet[]) => s?.filter((x) => !x.allowed) ?? [];

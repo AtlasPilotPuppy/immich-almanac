@@ -73,7 +73,7 @@ export function DayName({ trip }: { trip: string }) {
 }
 
 /** Another name for a part or a day, without leaving the list. */
-export function Rename({ t, put }: { t: Trip; put: (t: Partial<Trip>) => void }) {
+export function Rename({ t, put }: { t: Pick<Trip, "id" | "title" | "description" | "kind">; put: (t: Partial<Trip>) => void }) {
   const [open, setOpen] = useState(false), [name, setName] = useState(t.title), [busy, setBusy] = useState(false);
   const save = async (title: string, back?: string) => { setBusy(true); const r = await tell<{ trip: Trip }>("trip", { id: t.id, action: "save", title, description: t.description }); setBusy(false); if (r) { put(r.trip); setOpen(false); toast.success("Saved.", back ? { action: { label: "Undo", onClick: () => void save(back) } } : undefined); } };
   return (

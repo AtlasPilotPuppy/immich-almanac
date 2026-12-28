@@ -10,10 +10,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { STEPS } from "@/components/charts";
 import { AskFor, Waiting } from "@/components/credits";
 import { tell, useHome, type Home, type Price, type Run } from "@/lib/api";
 import { EXPLAIN, LATER } from "@/lib/explain";
+import { STEPS } from "@/lib/steps";
 import { cn } from "@/lib/utils";
 import { count, list, model, nice, num, span, STEP, usd } from "@/lib/format";
 

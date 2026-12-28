@@ -1,7 +1,9 @@
 "use client";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
+import { preload } from "swr";
 import { ArrowLeft, ArrowRight, BookImage, Check, CheckCircle2, ExternalLink, Loader2, Search, Star, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
@@ -16,35 +18,37 @@ import { Textarea } from "@/components/ui/textarea";
 import { Intro, Loading, Nothing, Photo, Suggest } from "@/components/bits";
 import { Lend } from "@/components/lend";
 import { Back, DayName, Linked, Rename, useWords } from "@/components/words";
-import { There } from "@/components/there";
-import { Picks } from "@/components/picks";
 import { Follows, StillGoing, Writing } from "@/components/going";
 import { HeldHere, Refresh, useFresh } from "@/components/fresh";
-import { inOrder, SortBy } from "@/components/sort";
+import { More, Near } from "@/components/more";
+import { SortBy } from "@/components/sort";
 import { InImmich, useImmich } from "@/components/immich";
 import { Warn } from "@/components/run";
-import { tell } from "@/lib/api";
+import { get, tell } from "@/lib/api";
 import { count, list, num } from "@/lib/format";
-import { tops, useMe, useSheets, useTrips, waiting, type Me, type Trip } from "@/lib/site";
+import { once, usePages, useSettled } from "@/lib/pages";
+import { oneTrip, useMe, useTrip, useWaits, type Me, type Part, type Small, type Trip, type Whole } from "@/lib/site";
 import { cn } from "@/lib/utils";
+
+// Both are further down on the page of one trip, and are asked for when somebody comes near.
+const There = dynamic(() => import("@/components/there").then((m) => m.There), { ssr: false, loading: () => <Loading /> });
+const Picks = dynamic(() => import("@/components/picks").then((m) => m.Picks), { ssr: false, loading: () => <Loading /> });
 
 const KIND = { trip: "", journey: "Journey", chapter: "Part of the journey", day: "Big day" };
 const STATUS = { proposed: "", approved: "Album is being made", published: "Album made", refused: "Not an album" };
-const pic = (t: Trip, a: string, size: "cover" | "hero" = "cover") => `/api/${size}/${t.id}-${a}.jpg`;
-/** Four that lie apart, so that one sees more than the first morning. */
-const some = (l: string[], n: number) => (l.length <= n ? l : Array.from({ length: n }, (_, i) => l[Math.floor(((i + 0.5) * l.length) / n)]));
+const pic = (t: { id: string }, a: string, size: "cover" | "tile" | "hero" = "cover") => `/api/${size}/${t.id}-${a}.jpg`;
 
-function Mosaic({ t }: { t: Trip }) {
-  const l = some(t.cover, 4);
+function Mosaic({ t }: { t: Pick<Trip, "id" | "cover"> }) {
+  const l = t.cover;
   if (!l.length) return <div className="grid aspect-3/2 place-items-center bg-muted text-sm text-muted-foreground">No photo to show</div>;
-  if (l.length < 4) return <Photo src={pic(t, l[0], "hero")} alt="" className="block aspect-3/2 w-full object-cover" />;
-  return <div className="grid aspect-3/2 grid-cols-3 grid-rows-3 gap-0.5">{l.map((a, i) => <Photo key={a} src={pic(t, a, i ? "cover" : "hero")} alt="" className={cn("size-full min-h-0 object-cover", i === 0 && "col-span-2 row-span-3")} />)}</div>;
+  if (l.length < 4) return <Photo src={pic(t, l[0], "tile")} alt="" className="block aspect-3/2 w-full object-cover" />;
+  return <div className="grid aspect-3/2 grid-cols-3 grid-rows-3 gap-0.5">{l.map((a, i) => <Photo key={a} src={pic(t, a, i ? "cover" : "tile")} alt="" className={cn("size-full min-h-0 object-cover", i === 0 && "col-span-2 row-span-3")} />)}</div>;
 }
 
-function Tile({ t, me, all }: { t: Trip; me: Me; all: Trip[] }) {
-  const parts = all.filter((x) => x.parent === t.id && x.kind === "chapter").length, others = t.members.filter((m) => m !== me.user).map((m) => me.names[m]), album = useImmich().album(t.immich);
+function Tile({ t, me }: { t: Small; me: Me }) {
+  const parts = t.parts, soon = () => void preload(oneTrip(t.id), get), others = t.members.filter((m) => m !== me.user).map((m) => me.names[m]), album = useImmich().album(t.immich);
   return (
-    <div className="relative grid"><Link href={`/trips?id=${t.id}`} className="group overflow-hidden rounded-xl border bg-card outline-none transition-shadow hover:shadow-md focus-visible:ring-3 focus-visible:ring-ring">
+    <div className="relative grid"><Link href={`/trips?id=${t.id}`} onPointerEnter={soon} onFocus={soon} className="group overflow-hidden rounded-xl border bg-card outline-none transition-shadow hover:shadow-md focus-visible:ring-3 focus-visible:ring-ring">
       <Mosaic t={t} />
       <div className="grid gap-1 p-4"><h3 className="leading-snug font-medium">{t.title}</h3><p className="text-sm text-muted-foreground">{num(t.chosen)} of {count(t.photos, "photo")}{parts ? `, ${count(parts, "part")}` : ""}</p>
         <div className="mt-1 flex flex-wrap gap-1.5">{t.open && <Badge>Still travelling</Badge>}{t.status !== "proposed" && <Badge variant="secondary">{t.wait ? "Waits for Immich" : STATUS[t.status]}</Badge>}{t.behind && <Badge variant="outline" className="text-warn">Changed since</Badge>}{KIND[t.kind] && <Badge variant="outline">{KIND[t.kind]}</Badge>}{t.near && <Badge variant="outline">Near home</Badge>}{others.length > 0 && <Badge variant="outline">{t.members.includes(me.user) ? "With" : "Only"} {list(others)}</Badge>}{t.written && <Badge variant="outline">Written</Badge>}{t.flags.length > 0 && <Badge variant="outline" className="text-warn">Please check</Badge>}</div></div>
@@ -77,7 +81,7 @@ function AlbumSize({ t, done }: { t: Trip; done: (t: Partial<Trip>) => void }) {
 }
 
 /** One album for the whole journey and one for each part, in one go. Immich has no albums within albums: each part says what it belongs to. */
-function Albums({ t, parts, me, words, put }: { t: Trip; parts: Trip[]; me: Me; words: { title: string; description: string }; put: (t: Partial<Trip>) => void }) {
+function Albums({ t, parts, me, words, put }: { t: Trip; parts: Part[]; me: Me; words: { title: string; description: string }; put: (t: Partial<Trip>) => void }) {
   const all = [t, ...parts].filter((x) => x.status === "proposed" && x.chosen > 0), [on, setOn] = useState<string[]>(all.filter((x) => x.kind !== "day").map((x) => x.id)), [busy, setBusy] = useState(0);
   const others = t.members.filter((m) => m !== me.user).map((m) => me.names[m]), picked = all.filter((x) => on.includes(x.id));
   if (!all.length) return null;
@@ -93,11 +97,11 @@ function Albums({ t, parts, me, words, put }: { t: Trip; parts: Trip[]; me: Me; 
   );
 }
 
-function Detail({ t, me, all, put, reload }: { t: Trip; me: Me; all: Trip[]; put: (t: Partial<Trip>) => void; reload: () => Promise<Trip[] | undefined> }) {
+function Detail({ t, me, up, parts, wider, put, reload }: { t: Trip; me: Me; up: Whole["up"]; parts: Part[]; wider: Small[]; put: (t: Partial<Trip>) => void; reload: () => Promise<Trip | null | undefined> }) {
   const words = useWords({ name: t.title, text: t.description }), { name, text } = words, [used, setUsed] = useState<string[]>([]), [busy, setBusy] = useState(""), [big, setBig] = useState<string | null>(null), [person, setPerson] = useState<string | null>(null), [live, setLive] = useState(false);
   const fresh = useFresh(t, reload);
-  const open = t.status === "proposed", edit = t.status !== "refused", there = t.status === "published", mine = t.members.includes(me.user), up = all.find((x) => x.id === t.parent), partner = me.groups.some((g) => g.source === "partners");
-  const parts = all.filter((x) => x.parent === t.id && x.kind !== "trip").sort((a, b) => a.first.localeCompare(b.first)), chapters = parts.filter((x) => x.kind === "chapter"), days = parts.filter((x) => x.kind === "day"), wider = all.filter((x) => x.beside === t.id);
+  const open = t.status === "proposed", edit = t.status !== "refused", there = t.status === "published", mine = t.members.includes(me.user), partner = me.groups.some((g) => g.source === "partners");
+  const chapters = parts.filter((x) => x.kind === "chapter"), days = parts.filter((x) => x.kind === "day");
   const act = async (action: string, say: string) => { setBusy(action); const r = await tell<{ trip: Trip }>("trip", { id: t.id, action, ...(edit ? { title: name, description: text } : {}), ...(action === "approve" && live ? { live } : {}) }); setBusy(""); if (r) { put(r.trip); words.reset({ name: r.trip.title, text: r.trip.description }); toast.success(say); } };
   const also = (key: string, x: string) => { words.change({ text: `${text.trim()} ${x}`.trim() }, `click ${key}`); setUsed([...used, key]); }, left = <T,>(l: T[], key: (x: T) => string) => l.filter((x) => !used.includes(key(x)) || !text.includes(key(x).slice(1)));
   const maybe = left(t.maybe, (x) => `m${x}`), ideas = left(t.ideas, ([x]) => `i${x}`), changed = name !== t.title || text !== t.description;
@@ -136,38 +140,50 @@ function Detail({ t, me, all, put, reload }: { t: Trip; me: Me; all: Trip[]; put
       {parts.length > 0 && <Card><CardHeader><CardTitle>{[chapters.length && count(chapters.length, "part"), days.length && count(days.length, "big day")].filter(Boolean).join(" and ")}</CardTitle><CardDescription>Make one album for the whole journey, one for each part, or both.</CardDescription></CardHeader><CardContent className="grid gap-4">
         {mine && <Albums t={t} parts={parts} me={me} words={{ title: name, description: text }} put={put} />}
         {days.some((d) => d.weight) && <ol className="grid gap-1.5 text-sm">{[...days].sort((a, b) => (b.weight ?? 0) - (a.weight ?? 0)).slice(0, 5).map((d) => <li key={d.id}><Link href={`/trips?id=${d.id}`} className="inline-flex items-baseline gap-2 underline-offset-4 hover:underline"><Star className="size-3.5 shrink-0 translate-y-0.5 text-chart-4" />{d.title.replace(`, ${d.dates}`, "")}<span className="text-muted-foreground">{d.dates}</span></Link></li>)}</ol>}
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{parts.map((x) => <Tile key={x.id} t={x} me={me} all={all} />)}</div></CardContent></Card>}
-      {wider.length > 0 && <Card><CardHeader><CardTitle>For everyone who was there</CardTitle><CardDescription>A smaller album, with only the photos all of you can see already. Each of them can add their own photos in Immich.</CardDescription></CardHeader><CardContent className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{wider.map((x) => <Tile key={x.id} t={x} me={me} all={all} />)}</CardContent></Card>}
-      {mine && edit && <There trip={t} me={me} show={person} setShow={setPerson} />}
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{parts.map((x) => <Tile key={x.id} t={x} me={me} />)}</div></CardContent></Card>}
+      {wider.length > 0 && <Card><CardHeader><CardTitle>For everyone who was there</CardTitle><CardDescription>A smaller album, with only the photos all of you can see already. Each of them can add their own photos in Immich.</CardDescription></CardHeader><CardContent className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{wider.map((x) => <Tile key={x.id} t={x} me={me} />)}</CardContent></Card>}
+      {mine && edit && <Near now={!!person}><There trip={t} me={me} show={person} setShow={setPerson} /></Near>}
       {mine && edit && <Lend trip={t} me={me} changed={reload} />}
       {edit && mine && !t.parent && t.source !== "album" && <div className="grid items-start gap-4 md:gap-6 lg:grid-cols-2"><Writing t={t} changed={reload} />{t.keys && <KeyPictures key={`${t.id}${t.keys.n}`} t={t} done={put} />}</div>}
       {mine && edit && <HeldHere t={t} me={me} fresh={fresh} />}
-      <Card><CardHeader><CardTitle>What goes in</CardTitle><CardDescription>Picked from quality, what a photo expresses, and who and what is in it. Your choice always wins.</CardDescription></CardHeader><CardContent><Picks key={`${t.id}${t.size.wish}`} first={big} shut={() => setBig(null)} open={mine && edit ? setPerson : undefined} trip={t} changed={(chosen, prints) => put({ id: t.id, chosen, prints, behind: there })} again={put} /></CardContent></Card>
+      <Card><CardHeader><CardTitle>What goes in</CardTitle><CardDescription>Picked from quality, what a photo expresses, and who and what is in it. Your choice always wins.</CardDescription></CardHeader><CardContent><Near now={!!big}><Picks key={`${t.id}${t.size.wish}`} first={big} shut={() => setBig(null)} open={mine && edit ? setPerson : undefined} trip={t} changed={(chosen, prints) => put({ id: t.id, chosen, prints, behind: there })} again={put} /></Near></CardContent></Card>
     </div>
   );
 }
 
 const SORTS: Record<string, [string, string, string]> = { new: ["Date", "Newest first", "Oldest first"], big: ["How special", "Most first", "Least first"], prints: ["Prints", "Most first", "Fewest first"], photos: ["Photos", "Most first", "Fewest first"] };
-const ORDER: Record<string, (a: Trip, b: Trip) => number> = {
-  new: (a, b) => b.first.localeCompare(a.first), big: (a, b) => (b.weight ?? 0) - (a.weight ?? 0) || (b.keys?.big ?? 0) - (a.keys?.big ?? 0) || b.chosen - a.chosen, prints: (a, b) => b.prints - a.prints, photos: (a, b) => b.photos - a.photos };
+const VIEWS = { open: "Trips to decide", near: "Moments near home", album: "In one of your albums already", made: "Your albums", done: "Not albums" };
+type Page = { counts: Record<keyof typeof VIEWS, number>; of: number; next: number | null; trips: Small[] };
 
-function Trips() {
-  const { data: me } = useMe(), { data: all, mutate } = useTrips(), { data: sheets } = useSheets(), id = useSearchParams().get("id"), [view, setView] = useState("open"), [find, setFind] = useState(""), [by, setBy] = useState("new");
-  if (!me || !all) return <Loading tall />;
-  const t = all.find((x) => x.id === id), put = (n: Partial<Trip>) => mutate(all.map((x) => (x.id === n.id ? { ...x, ...n } : x)), false);
-  if (t) return <Detail key={t.id} t={t} me={me} all={all} put={put} reload={() => mutate()} />;
-  const mine = tops(all), open = mine.filter((x) => x.status === "proposed"), views: Record<string, [string, Trip[]]> = { open: ["Trips to decide", open.filter((x) => !x.album && !x.near)], near: ["Moments near home", open.filter((x) => !x.album && x.near)], album: ["In one of your albums already", open.filter((x) => x.album)], made: ["Your albums", all.filter((x) => x.status === "approved" || x.status === "published")], done: ["Not albums", all.filter((x) => x.status === "refused")] };
-  const pool = me.groups.find((g) => g.source === "partners"), n = waiting(sheets).length, word = find.trim().toLowerCase(), shown = inOrder(views[view][1].filter((x) => !word || [x.title, x.description, ...x.people, ...x.activities].join(" ").toLowerCase().includes(word)), by, ORDER);
+function One({ id, me }: { id: string; me: Me }) {
+  const { data: d, error, mutate } = useTrip(id), t = d?.trip;
+  if (!d) return error ? <Nothing>{error.message}</Nothing> : <Loading tall />;
+  if (!t) return <div className="grid gap-4"><Warn>This trip is not here any more. The last update may have cut it differently.</Warn><Button asChild variant="outline" className="justify-self-start"><Link href="/trips"><ArrowLeft />All trips</Link></Button></div>;
+  // Its own cover stays: an answer about words or photos comes without one.
+  const put = (n: Partial<Trip>) => void mutate((d) => d?.trip ? { ...d, trip: d.trip.id === n.id ? { ...d.trip, ...n, cover: n.cover ?? d.trip.cover } : d.trip, parts: d.parts?.map((x) => (x.id === n.id ? { ...x, ...n, cover: x.cover } : x)) } : d, false);
+  return <Detail key={t.id} t={t} me={me} up={d.up} parts={d.parts ?? []} wider={d.wider ?? []} put={put} reload={async () => (await mutate())?.trip} />;
+}
+
+type Asked = { view: keyof typeof VIEWS; find: string; by: string };
+
+function List({ me, ask, set }: { me: Me; ask: Asked; set: (a: Asked) => void }) {
+  const { view, find, by } = ask, word = useSettled(find.trim()), { pages, error, old, more } = usePages<Page>("trips", { view, find: word, by }), { data: waits } = useWaits();
+  const pool = me.groups.find((g) => g.source === "partners"), n = waits?.sheets ?? 0, counts = pages?.[0]?.counts, shown = once(pages?.flatMap((p) => p.trips) ?? []);
   return (
     <div className="grid gap-4 md:gap-6">
-      {id && <Warn>This trip is not here any more. The last update may have cut it differently.</Warn>}
       <Intro>Trips and big moments near home found in your photos, each as a proposal for an album. Nothing is made in Immich until you say so.{pool && ` ${list(pool.members.map((m) => me.names[m]))} share everything, so a trip you took together uses the photos of both, and its album is shared.`}</Intro>
       {n > 0 && <div className="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm"><p className="min-w-52 flex-1">{count(n, "contact sheet")} wait for your look. Until then many titles come from dates and places only.</p><Button asChild size="sm" variant="outline"><Link href="/look">Quick look<ArrowRight /></Link></Button></div>}
-      <div className="flex flex-wrap items-center gap-3"><Tabs value={view} onValueChange={setView}><TabsList className="h-auto flex-wrap">{Object.entries(views).map(([k, [name, l]]) => <TabsTrigger key={k} value={k}>{name} <span className="text-muted-foreground tabular-nums">{l.length}</span></TabsTrigger>)}</TabsList></Tabs>
-        <div className="relative min-w-52 flex-1 sm:max-w-xs"><Search className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" /><Input value={find} onChange={(e) => setFind(e.target.value)} placeholder="Place, person or activity" aria-label="Find a trip" className="pl-8" /></div><SortBy value={by} all={SORTS} set={setBy} /></div>
-      {shown.length ? <div className="grid gap-4 sm:grid-cols-2 md:gap-6 xl:grid-cols-3">{shown.map((x) => <Tile key={x.id} t={x} me={me} all={all} />)}</div> : <Nothing>{word ? "No trip matches this." : "Nothing here."}</Nothing>}
+      <div className="flex flex-wrap items-center gap-3"><Tabs value={view} onValueChange={(v) => set({ ...ask, view: v as Asked["view"] })}><TabsList className="h-auto flex-wrap">{Object.entries(VIEWS).map(([k, name]) => <TabsTrigger key={k} value={k}>{name} <span className="text-muted-foreground tabular-nums">{counts?.[k as Asked["view"]] ?? ""}</span></TabsTrigger>)}</TabsList></Tabs>
+        <div className="relative min-w-52 flex-1 sm:max-w-xs"><Search className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" /><Input type="search" value={find} maxLength={100} onChange={(e) => set({ ...ask, find: e.target.value })} placeholder="Place, person or activity" aria-label="Find a trip" className="pl-8" /></div><SortBy value={by} all={SORTS} set={(k) => set({ ...ask, by: k })} /></div>
+      {!pages ? (error ? <Nothing>{error.message}</Nothing> : <Loading tall />) : shown.length ? <><div aria-busy={old} className={cn("grid gap-4 transition-opacity sm:grid-cols-2 md:gap-6 xl:grid-cols-3", old && "opacity-60")}>{shown.map((x) => <Tile key={x.id} t={x} me={me} />)}</div><More {...more} /></> : <Nothing>{word ? "No trip matches this." : "Nothing here."}</Nothing>}
     </div>
   );
+}
+
+function Trips() {
+  // What was looked for stays here while one of them is open.
+  const { data: me } = useMe(), id = useSearchParams().get("id"), [ask, set] = useState<Asked>({ view: "open", find: "", by: "new" });
+  return !me ? <Loading tall /> : id ? <One key={id} id={id} me={me} /> : <List me={me} ask={ask} set={set} />;
 }
 
 export default function Page() { return <Suspense fallback={<Loading tall />}><Trips /></Suspense>; }

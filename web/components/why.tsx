@@ -13,7 +13,7 @@ import { post, useApi } from "@/lib/api";
 import { count, list } from "@/lib/format";
 import { useMe } from "@/lib/site";
 import { tagIcon } from "@/lib/tag-icons";
-import type { Quality } from "@/lib/worth";
+import type { Kinds } from "@/lib/worth";
 import { cn } from "@/lib/utils";
 
 export type For = "print" | "album" | "more" | null;
@@ -124,7 +124,7 @@ function Weight({ d, say }: { d: Detail; say: Say }) {
 
 /** The tags of this photo and of its occasion, to correct right here. */
 function TagsHere({ trip, photo, d, change, say, edited }: { trip: string; photo: string; d: Detail; change: boolean; say: Say; edited: () => Promise<unknown> }) {
-  const { data: me } = useMe(), { data: q } = useApi<Quality>("quality"), { data: T, mutate, error } = useSWR<Tags, Error>(["tags-of", trip, photo], () => post<Tags>("tags", { trip, photo }), { revalidateOnFocus: false }), [open, setOpen] = useState(false);
+  const { data: me } = useMe(), { data: q } = useApi<Kinds>("kinds"), { data: T, mutate, error } = useSWR<Tags, Error>(["tags-of", trip, photo], () => post<Tags>("tags", { trip, photo }), { revalidateOnFocus: false }), [open, setOpen] = useState(false);
   const s = T?.sets[0], shot = s?.photos.find((x) => x.frames.includes(photo));
   if (error || !me || !q || !T) return error ? null : <Loading />;
   const set = async (v: string) => { await say({ kind: shot?.said.kind === v ? null : v }); await mutate(); };

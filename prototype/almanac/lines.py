@@ -80,6 +80,8 @@ class Lines:
                 return line.execute(query, params, **more)
         if memo is None:
             return line.execute(query, params, **more)
+        if isinstance(query, str) and "pg_stat_" in query:  # how often something changed: always asked anew, and it changes nothing
+            return line.execute(query, params, **more)
         if more or not isinstance(query, str) or not query.lstrip()[:6].upper() == "SELECT" or "FOR UPDATE" in query or "pg_" in query:
             memo.clear()  # it changes something after all
             return line.execute(query, params, **more)

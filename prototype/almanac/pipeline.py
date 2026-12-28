@@ -990,11 +990,28 @@ class Pipeline:
             row = (*row[:6], None, None, *row[8:])
         return next(self._views([row], *self.own(row[1]), viewer), None) if row else None
 
-    def trips(self, members, source="own", viewer: UUID | None = None, known: set[str] | None = None, opened: bool = False) -> list[dict]:
-        """known: the names the viewer knows, if they were looked up already. opened: only those the viewer may see."""
+    def outline(self, some: list[groups.Group], viewer: UUID) -> list[dict]:
+        """Every trip of these groups that this person may see, with just enough to count them, put them in order and cut them into pages: a question or
+        two, however many there are. The latest first."""
+        key, of = lambda members, source: f"{source}:{','.join(map(str, sorted(members)))}", defaultdict(list)
+        for tid, members, source, first, last, status, kind, parent, near, album, weight, photos, chosen, prints in self.conn.execute(
+                "SELECT t.id, t.members, t.source, t.first_day, t.last_day, t.status, t.kind, t.parent, t.facts->'near', t.facts->'album', (t.facts->>'weight')::float8, (t.facts->>'photos')::int, "
+                "count(a.trip_id) FILTER (WHERE a.short AND (a.chosen IS NOT NULL OR a.value IS NULL)), count(a.trip_id) FILTER (WHERE a.chosen='print') FROM almanac.trip t LEFT JOIN almanac.trip_asset a ON a.trip_id = t.id "
+                "WHERE t.source || ':' || array_to_string(t.members, ',') = ANY(%s) GROUP BY t.id ORDER BY t.last_day DESC, t.id", ([key(g.members, g.source) for g in some],)):
+            of[key(members, source)].append({"id": tid, "mine": viewer in members, "source": source, "first": str(first), "last": str(last), "status": status, "kind": kind, "parent": parent, "near": bool(near),
+                                             "album": bool(album) and viewer in members, "weight": weight or 0, "photos": photos or 0, "chosen": chosen, "prints": prints})
+        found = [t for g in some for t in of[key(g.members, g.source)]]
+        others = [t["id"] for t in found if not t["mine"]]
+        may = self.opened_to(viewer, others) if others else set()
+        found = [t for t in found if t["mine"] or t["id"] in may]
+        wider = self.repeats(found)  # shown inside the larger one: what everybody there can already see
+        return sorted(({**t, "beside": wider.get(t["id"])} for t in found if t["parent"] not in wider), key=lambda t: t["first"], reverse=True)
+
+    def trips(self, members, source="own", viewer: UUID | None = None, known: set[str] | None = None, opened: bool = False, only: list[str] | None = None) -> list[dict]:
+        """known: the names the viewer knows, if they were looked up already. opened: only those the viewer may see. only: of these."""
         ours = self.own(members)
         rows = self.conn.execute("SELECT id, members, source, first_day, last_day, facts, title, description, status, kind, parent, typed_by, COALESCE(open_until >= current_date, false), live FROM almanac.trip "
-                                 "WHERE members=%s AND source=%s ORDER BY last_day DESC, id", (sorted(members), source)).fetchall()
+                                 "WHERE members=%s AND source=%s AND (%s::text[] IS NULL OR id = ANY(%s)) ORDER BY last_day DESC, id", (sorted(members), source, only, only)).fetchall()
         if opened and viewer not in members:
             may = self.opened_to(viewer, [r[0] for r in rows])
             rows = [r for r in rows if r[0] in may]

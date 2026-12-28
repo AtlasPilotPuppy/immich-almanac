@@ -277,9 +277,11 @@ def test_voices_are_compared_chosen_and_written(world):
     assert len(several) == 4 and [x["voice"] for x in several[0]["texts"]] == ["Travel writer", "Photographer"] and got["voice"] == "travel" and got["trips"][0]["missing"] == 0
     assert any("Atlantis" in f for c in got["captions"] for x in c["texts"] for f in x["flags"])
     got = site.post("caption", {"id": several[0]["id"], "which": 1, "better": True})
-    assert got["picked"] == {"Travel writer": 0, "Photographer": 1}
+    assert got["caption"]["texts"][1]["better"] and site.captions()["picked"] == {"Travel writer": 0, "Photographer": 1}
     assert site.post("caption", {"id": several[0]["id"], "which": 1, "verdict": "wrong"}) and site.picture(f"caps/{several[0]['id']}.jpg")
     got = site.post("voice", {"name": "Grandmother", "prompt": "Writes letters and always notices the food."})
+    assert got == {"voice": "own_grandmother"}
+    got = site.captions()
     assert got["voice"] == "own_grandmother" and got["trips"][0]["missing"] == len(got["captions"])
     assert site.post("write", {"trip": tid, "voice": "own_grandmother"})["queued"] == len(got["captions"])
     run(world, writer)

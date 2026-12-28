@@ -11,10 +11,10 @@ import { Warn } from "@/components/run";
 import { Left } from "@/components/credits";
 import { tell, useHome } from "@/lib/api";
 import { count, list, nice, num, usd } from "@/lib/format";
-import { root, useMe, useSheets, useTrips, waiting, type Sheet } from "@/lib/site";
+import { root, useMe, useSheets, useTitles, waiting, type Sheet } from "@/lib/site";
 
 export default function Look() {
-  const { data: me } = useMe(), { data: all } = useTrips(), { data: sheets, mutate } = useSheets(), { data: home } = useHome();
+  const { data: me } = useMe(), { data: all } = useTitles(), { data: sheets, mutate } = useSheets(), { data: home } = useHome();
   const [chosen, setChosen] = useState<string | null>(null), [hold, setHold] = useState<string[]>([]), [busy, setBusy] = useState(false);
   if (!me || !all || !sheets || !home) return <Loading tall />;
   const wait = waiting(sheets), of = (id: string | null) => all.find((t) => t.id === id);

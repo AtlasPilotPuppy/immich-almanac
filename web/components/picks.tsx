@@ -67,8 +67,8 @@ export function Picks({ trip, changed, again, first, shut, open: person }: { fir
       <Glance photos={p.photos} />
       <Tabs value={tab} onValueChange={(k) => { setTab(k); setStay([]); setMany(FIRST); setSpread(null); }}>
         <div className="flex flex-wrap items-center justify-between gap-3"><TabsList className="h-auto flex-wrap">{HEADS.map(([k, name, , is]) => <TabsTrigger key={k} value={k}>{name} <span className="text-muted-foreground tabular-nums">{num(p.photos.filter(is).length)}</span></TabsTrigger>)}</TabsList><SortBy value={by} all={SORTS} set={(k) => { setBy(k); setMany(FIRST); }} /></div>
-        {HEADS.map(([k, , note, is]) => {
-          const every = sorted(p.photos.filter((x) => is(x) || (k === tab && stay.includes(x.id))), by), out = k === "out", some = out && why ? every.filter((x) => x.lost?.why === why) : every;
+        {HEADS.filter(([k]) => k === tab).map(([k, , note, is]) => {
+          const every = sorted(p.photos.filter((x) => is(x) || stay.includes(x.id)), by), out = k === "out", some = out && why ? every.filter((x) => x.lost?.why === why) : every;
           // Those with a better one of the same view lie under it, each view once, unless somebody asks for one other reason.
           const tops = out && (!why || why === "better") ? [...new Set(some.flatMap((x) => (x.lost?.to && at.has(x.lost.to) ? [x.lost.to] : [])))].map((id) => at.get(id)!) : [], all = tops.length ? sorted([...tops, ...some.filter((x) => !(x.lost?.to && at.has(x.lost.to)))], by) : some;
           return (

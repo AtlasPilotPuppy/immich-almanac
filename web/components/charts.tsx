@@ -1,14 +1,13 @@
 "use client";
 import { useMemo, useState } from "react";
 import { Bar, BarChart, CartesianGrid, Cell, LabelList, XAxis, YAxis } from "recharts";
-import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart";
+import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { Usage } from "@/lib/api";
 import { model, num, short, usd } from "@/lib/format";
+import { STEPS } from "@/lib/steps";
 
-// The colour belongs to the step, wherever it appears. Checked for colour-blind readers in this order, on both backgrounds.
-export const STEPS = { score: { label: "Scoring", color: "var(--chart-1)" }, label: { label: "Labels", color: "var(--chart-2)" }, write: { label: "Titles and captions", color: "var(--chart-3)" } } satisfies ChartConfig;
 export const TICK = { fill: "var(--muted-foreground)" };
 /** The top of an axis with four even steps in round numbers. */
 export const top = (n: number) => { const p = 10 ** Math.floor(Math.log10(Math.max(n, 1e-9))); return [1, 2, 4, 8, 10].map((k) => k * p).find((k) => k >= n) ?? n; };

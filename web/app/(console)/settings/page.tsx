@@ -1,4 +1,5 @@
 "use client";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useState } from "react";
 import { Check, Loader2 } from "lucide-react";
@@ -10,12 +11,13 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { Columns } from "@/components/charts";
 import { Intro, Loading, Pick } from "@/components/bits";
 import { Warn } from "@/components/run";
 import { tell, useApi, useHome, type Home, type Person } from "@/lib/api";
 import { always, from, inside, list, nice, num, usd } from "@/lib/format";
 import { oftenLooks, oftenPairs, useMe, WRITES, type Everyone, type Me } from "@/lib/site";
+
+const Columns = dynamic(() => import("@/components/charts").then((m) => m.Columns), { ssr: false, loading: () => <div className="h-36" /> });
 
 const ALL = "1900-01-01", today = () => new Date().toISOString().slice(0, 10);
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);

@@ -22,17 +22,38 @@ from almanac import captions, choose, compose, costs, credits, graph, guests, he
 from almanac.jobs import Queue
 from almanac.ledger import Ledger
 from almanac.lines import Lines
-from almanac.pipeline import Pipeline
+from almanac.moments import describe
+from almanac.pipeline import EPOCH, Pipeline
 from almanac.publish import scores
 from almanac.quality import DIMENSIONS, FEELING, KINDS, QUESTIONS, SCALE, ask, score
 from almanac.sheets import cut_out
 from almanac.source.paths import map_path
 from almanac.web.access import Access
 from almanac.web.admin import Admin
+from almanac.web.small import Small
 from almanac.web.tiles import Tiles
 
 VERSION = 1
 LISTED = 30  # seconds
+PAGE = 24  # trips or captions at a time
+TILE = ("id", "kind", "parent", "members", "source", "status", "dates", "first", "title", "photos", "chosen", "open", "wait", "behind", "near", "written", "flags", "immich")  # what a tile shows of a trip
+
+
+def _apart(some: list, n: int | None) -> list:
+    """So many that lie apart, so that one sees more than the first morning."""
+    return some if n is None or len(some) <= n else [some[(2 * i + 1) * len(some) // (2 * n)] for i in range(n)]
+
+
+def _order(ask: dict, by: str) -> tuple[str, bool]:
+    """(the order somebody asked for, whether it is turned round): the page puts "~" behind it then."""
+    said = str(ask.get("by") or by)
+    return said.removesuffix("~"), said.endswith("~")
+
+
+def _cut(some: list, ask: dict) -> tuple[list, int | None]:
+    """(the part of it that somebody asked for, where the next one starts)"""
+    skip, n = max(0, int(ask.get("skip") or 0)), min(60, max(1, int(ask.get("n") or PAGE)))
+    return some[skip:skip + n], skip + n if skip + n < len(some) else None
 
 
 class Site:
@@ -49,6 +70,8 @@ class Site:
         self._company: tuple[float, dict[UUID, UUID]] = (float("-inf"), {})  # faces from trips of theirs, and when that was looked up
         self._near: tuple[float, person.Near | None] = (float("-inf"), None)
         self.address = lambda: ""  # under which Immich is reached from outside
+        self.small: Small | None = None
+        self.kept = lambda name, make: make()  # an answer that several pages are cut from, see People._again
         self._covers: dict[str, tuple[float, set[UUID]]] = {}  # the same for the pictures of a trip
         self.health_file = pipe.settings.data_dir / f"health-{user}.json"
 
@@ -97,10 +120,83 @@ class Site:
         found = [t for g in self.groups for t in self.pipe.trips(g.members, g.source, self.user, known, opened=True)]
         wider = self.pipe.repeats(found)  # shown inside the larger one: what everybody there can already see
         found = [t for t in found if t["parent"] not in wider]
-        covers = {t: c or [] for t, c in self.pipe.conn.execute("SELECT id, cover FROM almanac.trip WHERE id = ANY(%s)", ([t["id"] for t in found],))}
+        covers = self._pictures([t["id"] for t in found])
+        return sorted(({**t, "beside": wider.get(t["id"]), "cover": covers[t["id"]]} for t in found), key=lambda t: t["first"], reverse=True)
+
+    def _pictures(self, trips: list[str], n: int | None = None) -> dict[str, list[str]]:
+        """{trip: the photos that show it} that this person can open. n: so many at most."""
+        covers = {t: c or [] for t, c in self.pipe.conn.execute("SELECT id, cover FROM almanac.trip WHERE id = ANY(%s)", (trips,))}
         open_, now = ask.open_photos(self.pipe, self.user, [a for c in covers.values() for a in c]), time.monotonic()
-        self._covers = {t: (now, open_ & set(c)) for t, c in covers.items()}
-        return sorted(({**t, "beside": wider.get(t["id"]), "cover": [str(a) for a in covers[t["id"]] if a in open_]} for t in found), key=lambda t: t["first"], reverse=True)
+        self._covers = {t: v for t, v in list(self._covers.items()) if now - v[0] < LISTED} | {t: (now, open_ & set(c)) for t, c in covers.items()}
+        return {t: [str(a) for a in _apart([a for a in covers.get(t, ()) if a in open_], n)] for t in trips}
+
+    def _outline(self) -> list[dict]:
+        """All trips of this person in short, read once for each answer."""
+        memo = self.pipe.conn.memo if isinstance(self.pipe.conn, Lines) else None
+        if memo is None:
+            return self.pipe.outline(self.groups, self.user)
+        if ("outline", self.user) not in memo:
+            found = self.kept("outline", lambda: self.pipe.outline(self.groups, self.user))
+            memo["outline", self.user] = found
+        return memo["outline", self.user]
+
+    def _seen(self, some: list[dict]) -> dict[str, dict]:
+        """{trip: all there is to see of it} for these of the outline."""
+        ids, theirs = [t["id"] for t in some], any(not t["mine"] for t in some)
+        known = self.kept("knows", lambda: self.pipe.knows(self.user)) if theirs else None
+        whose = {(tuple(sorted(m)), s) for m, s in self.pipe.conn.execute("SELECT DISTINCT members, source FROM almanac.trip WHERE id = ANY(%s)", (ids,)).fetchall()}
+        return {t["id"]: t for g in self.groups if (tuple(sorted(g.members)), g.source) in whose for t in self.pipe.trips(g.members, g.source, self.user, known, only=ids)}
+
+    def _tops(self) -> list[dict]:
+        """Trips that stand for themselves: neither a part of another one here nor a smaller copy of it."""
+        ids = {t["id"] for t in self._outline()}
+        return [t for t in self._outline() if t["parent"] not in ids and t["beside"] not in ids]
+
+    def listed(self, ask: dict) -> dict:
+        """One page of trips. ask: view, find (words), by (the order), and skip and n."""
+        every, tops, view, word = self._outline(), self._tops(), str(ask.get("view") or "open"), str(ask.get("find") or "").strip().lower()[:100]
+        open_ = [t for t in tops if t["status"] == "proposed"]
+        views = {"open": [t for t in open_ if not t["album"] and not t["near"]], "near": [t for t in open_ if not t["album"] and t["near"]], "album": [t for t in open_ if t["album"]],
+                 "made": [t for t in every if t["status"] in ("approved", "published")], "done": [t for t in every if t["status"] == "refused"]}
+        if view not in views:
+            raise ValueError("unknown view")
+        (by, back), some = _order(ask, "new"), views[view]
+        if word:
+            said = self._seen(some)
+            some = [t for t in some if (x := said.get(t["id"])) and word in " ".join([x["title"], x["description"], *x["people"], *x["activities"]]).lower()]
+        big = {t: k["big"] for t, k in compose.specials(self.pipe.conn, [t["id"] for t in some if t["mine"] and t["source"] != "album" and t["parent"] is None]).items()} if by == "big" and some else {}
+        key = {"new": lambda t: t["first"], "big": lambda t: (t["weight"], big.get(t["id"], 0), t["chosen"]), "prints": lambda t: t["prints"], "photos": lambda t: t["photos"]}.get(by)
+        if not key:
+            raise ValueError("unknown order")
+        page, more = _cut(sorted(some, key=key, reverse=not back), ask)
+        return {"counts": {k: len(v) for k, v in views.items()}, "of": len(some), "next": more, "trips": self._tiles(page, said if word else None)}
+
+    def _tiles(self, some: list[dict], seen: dict[str, dict] | None = None, more: tuple = ()) -> list[dict]:
+        seen, covers, parts = seen or self._seen(some), self._pictures([t["id"] for t in some], 4), {}
+        for t in self._outline():
+            parts[t["parent"]] = parts.get(t["parent"], 0) + (t["kind"] == "chapter")
+        return [{**{k: seen[t["id"]][k] for k in (*TILE, *more)}, "parts": parts.get(t["id"], 0), "cover": covers[t["id"]]} for t in some if t["id"] in seen]
+
+    def one(self, ask: dict) -> dict:
+        """One trip, with its parts and what it belongs to. trip: None if it is not here any more."""
+        every, tid = self._outline(), str(ask.get("id") or "")
+        t = next((t for t in every if t["id"] == tid), None)
+        if not t or not (whole := self._seen([t]).get(tid)):
+            return {"trip": None}
+        up, parts = next((x for x in every if x["id"] == t["parent"]), None), sorted((x for x in every if x["parent"] == tid and x["kind"] != "trip"), key=lambda x: x["first"])
+        above = up and self._seen([up]).get(up["id"])
+        return {"trip": {**whole, "beside": t["beside"], "cover": self._pictures([tid])[tid]}, "up": above and {"id": above["id"], "title": above["title"]},
+                "parts": self._tiles(parts, more=("description", "weight")), "wider": self._tiles([x for x in every if x["beside"] == tid])}
+
+    def titles(self) -> list[dict]:
+        """The names of all trips, to choose one from."""
+        every = self._outline()
+        seen = self._seen(every)
+        return [{k: seen[t["id"]][k] for k in ("id", "title", "parent", "status", "looked_at")} for t in every if t["id"] in seen]
+
+    def waits(self) -> dict:
+        """How much waits for this person."""
+        return {"trips": sum(t["status"] == "proposed" and not t["album"] for t in self._tops()), "sheets": sum(not s["allowed"] for s in self.sets())}
 
     def _cover(self, trip: str, asset: UUID) -> bool:
         """Whether this photo may stand for a trip here. The trip and whether the shot is held back are looked up every half minute; whether
@@ -147,7 +243,9 @@ class Site:
         return {**got, "written": sorted(out, key=lambda c: c["at"] or "", reverse=True), "immich": f"{base}/people/{own}" if base else None, "map": bool(self.pipe.settings.map_url)}
 
     def journeys(self) -> dict:
-        return {**where.journeys(self.pipe, self.user, self.trips(), self.pipe.db.user_names()), "map": bool(self.pipe.settings.map_url), "views": where.chosen(profile.load(self.pipe.conn, self.user).views)}
+        some = [t for t in self._outline() if t["parent"] is None and not t["beside"] and t["status"] != "refused" and not t["album"]]
+        seen = self._seen(some)
+        return {**where.journeys(self.pipe, self.user, [{**seen[t["id"]], "beside": None} for t in some if t["id"] in seen], self.pipe.db.user_names()), "map": bool(self.pipe.settings.map_url), "views": where.chosen(profile.load(self.pipe.conn, self.user).views)}
 
     def _still_open(self, asset: UUID) -> bool:
         return bool(self.pipe.db.visible_to(self.user, [asset])) and not self.pipe.conn.execute("SELECT 1 FROM almanac.moment_asset WHERE asset_id=%s AND left_out IS NOT NULL", (asset,)).fetchone()
@@ -167,13 +265,13 @@ class Site:
         status, typed_by, approved_by, typed = row
         return action == "approve" and status == "proposed" and (not typed or typed_by == self.user) or action == "reopen" and status == "approved" and approved_by == self.user
 
-    def _written(self, old: bool = False):
+    def _written(self, old: bool = False, only: str | None = None):
         """Captions of this person's trips, while every photo behind them can still be opened. old: instead those whose contact sheets
-        were drawn anew since, or are no longer allowed. These are put aside until a run writes them again."""
+        were drawn anew since, or are no longer allowed. These are put aside until a run writes them again. only: this one."""
         ours = {g.members for g in self.groups if g.source != "album"}
         rows = self.pipe.conn.execute("SELECT c.id, c.trip_id, c.part_id, c.kind, c.position, c.photos, c.people, c.card->>'plain', c.sha, c.moments, r.members, "
                                       "r.status <> 'refused', c.sheets FROM almanac.caption c JOIN almanac.trip r ON r.id = c.trip_id WHERE " + self.pipe.THEIRS.replace("t.", "r.") + " "
-                                      "ORDER BY r.first_day DESC, c.position, c.kind, c.id", (self.user, list(self.pipe.pool_members(self.user)))).fetchall()
+                                      "AND (%s::text IS NULL OR c.id = %s) ORDER BY r.first_day DESC, c.position, c.kind, c.id", (self.user, list(self.pipe.pool_members(self.user)), only, only)).fetchall()
         can = self.pipe.viewable(self.user, sorted({m for r in rows for m in r[12]}))
         holds = captions.standing(self.pipe.conn, [r[12] for r in rows])
         known = self.pipe.knows(self.user) if any(self.user not in r[10] for r in rows) else set()
@@ -189,6 +287,25 @@ class Site:
         return {"captions": out, "aside": sum(self.user in r[10] for r in self._written(old=True)), "stopped": stopped, "voice": chosen, "picked": {known.get(v, {"name": v})["name"]: n for v, n in picked.items()},
                 "voices": {k: {**v, "own": k in me.voices} for k, v in known.items()}, "trips": self._to_write([r for r in rows if self.user in r[10]], known[chosen]["prompt"] if chosen in known else "", chosen)}
 
+    def written(self, ask: dict) -> dict:
+        """One page of what was written. ask: view (several writers of one thing, or album, photo, occasion), by (the order), and skip and n. All else comes with the first page."""
+        whole = self.kept("captions", self.captions)
+        views = {"several": lambda c: len(c["texts"]) > 1, **{k: lambda c, k=k: len(c["texts"]) == 1 and c["kind"] == k for k in ("album", "photo", "occasion")}}
+        of = {k: [c for c in whole["captions"] if is_(c)] for k, is_ in views.items()}
+        view = str(ask.get("view") or next((k for k, v in of.items() if v), "album"))
+        flags, (by, back) = lambda c: max((0 if t["verdict"] else len(t["flags"]) for t in c["texts"]), default=0), _order(ask, "new")
+        key = {"new": lambda c: c["at"] or "", "moment": lambda c: c["weight"], "check": lambda c: (flags(c), c["at"] or "")}.get(by)
+        if view not in of or not key:
+            raise ValueError("unknown view or order")
+        page, more = _cut(sorted(of[view], key=key, reverse=not back), ask)
+        out = {"view": view, "counts": {k: len(v) for k, v in of.items()}, "next": more, "captions": page}
+        if int(ask.get("skip") or 0) > 0:
+            return out
+        left = {t["id"]: t for t in whole["trips"] if t["missing"]}
+        seen = self._seen([t for t in self._outline() if t["id"] in left]) if left else {}
+        return {**{k: v for k, v in whole.items() if k != "captions"}, **out,
+                "trips": [{**t, "title": seen[i]["title"] if i in seen else "A trip", "people": len(seen[i]["members"]) if i in seen else 1} for i, t in left.items()]}
+
     def _texts(self, rows, picked: dict | None = None) -> list[dict]:
         """These captions with every text written for them. picked: counts how often a voice was the better one."""
         me, texts, picked = profile.load(self.pipe.conn, self.user), {}, {} if picked is None else picked
@@ -198,15 +315,15 @@ class Site:
             texts.setdefault(cid, []).append((voice, answer, bad, verdict, better))
         out, ours = [], {r[0] for r in rows if self.user in r[10]}
         # When it was, and how much it matters: of an occasion its own, of a picture that of the occasion it is from, of an album its best day.
-        when = {i: (str(at) if at else None, float(w or 0)) for i, at, w in self.pipe.conn.execute(
+        when = {i: (str(at) if at else None, float(w or 0), first, last) for i, at, w, first, last in self.pipe.conn.execute(
             "SELECT c.id, COALESCE((SELECT min(m.starts_at) FROM almanac.moment m WHERE m.id = ANY(c.moments)), t.first_day), COALESCE(c.weight, (SELECT max(o.weight) FROM almanac.caption o "
-            "WHERE o.kind='occasion' AND o.trip_id = c.trip_id AND (o.moments && c.moments OR c.kind='album' AND o.part_id = c.part_id))) FROM almanac.caption c JOIN almanac.trip t ON t.id = c.part_id WHERE c.id = ANY(%s)", ([r[0] for r in rows],))}
+            "WHERE o.kind='occasion' AND o.trip_id = c.trip_id AND (o.moments && c.moments OR c.kind='album' AND o.part_id = c.part_id))), t.first_day, t.last_day FROM almanac.caption c JOIN almanac.trip t ON t.id = c.part_id WHERE c.id = ANY(%s)", ([r[0] for r in rows],))}
         for cid, trip, part, kind, _, _, people, plain, sha, *_ in rows:
             mine = texts.get(cid, [])
             for v, *_, better in mine:
                 picked[v] = picked.get(v, 0) + bool(better)
             if mine:
-                out.append({"mine": cid in ours, "id": cid, "trip": trip, "part": part, "kind": kind, "at": when.get(cid, (None, 0))[0], "weight": when.get(cid, (None, 0))[1], "picture": sha is not None, "texts": [
+                out.append({"mine": cid in ours, "id": cid, "trip": trip, "part": part, "kind": kind, "at": when.get(cid, (None, 0))[0], "weight": when.get(cid, (None, 0))[1], "picture": sha is not None, "dates": describe.when(*((d - EPOCH).days for d in when[cid][2:])) if sha is None and cid in when else None, "texts": [
                     {"voice": known.get(v, {"name": v})["name"], "title": captions.named(a.get("title", ""), people), "text": captions.named(a.get("text") or a.get("caption") or "", people) or plain,
                      "flags": [captions.named(x, people) for x in bad], "verdict": verdict, "better": better} for v, a, bad, verdict, better in mine]})
         return out
@@ -249,11 +366,12 @@ class Site:
             raise ValueError("not a trip or a writer of yours")
         composer = compose.Composer(self.pipe)
         credits.afford(self.pipe.conn, self.user, credits.need(self._cost(composer.missing(trip, voice, known[voice]["prompt"]))))
-        return {"queued": composer.ask(trip, voice, known[voice]["prompt"]), **self.captions()}
+        return {"queued": composer.ask(trip, voice, known[voice]["prompt"])}
 
     def judge(self, cid: str, which: int, verdict=None, better=None) -> dict:
         """which: the place of the text as shown. better: use this one."""
-        now = next((c for c in self.captions()["captions"] if c["id"] == cid), None)
+        row = self._written(only=cid)
+        now = next(iter(self._texts(row)), None)
         if not now or not now["mine"] or not 0 <= which < len(now["texts"]):
             raise ValueError("not a caption of yours")
         c, me = self.pipe.conn, profile.load(self.pipe.conn, self.user)
@@ -264,7 +382,7 @@ class Site:
             c.execute("UPDATE almanac.caption_text SET verdict=%s WHERE caption_id=%s AND variant=%s", (verdict, cid, shown[which]))
         else:
             raise ValueError("unknown mark")
-        return self.captions()
+        return {"caption": self._texts(row)[0]}
 
     def _keep_up(self) -> None:
         """What has to be looked at again every now and then while somebody is here."""
@@ -303,10 +421,14 @@ class Site:
                 "providers": self.pipe.recipients(self.may_send()),
                 "route": route, "places": p.places or s.places_level, "names_level": p.names or s.names_level, "signs_level": p.signs or s.signs_level, "judge_names": p.judge_names or s.judge_names_level, "health": self.health(), "progress": self.progress()}
 
+    def kinds(self) -> dict:
+        """The words for what a photo is and how good it is."""
+        return {"kinds": {k: {"name": v["name"], "good": v["good"], "weigh": v["weigh"]} for k, v in KINDS.items()}, "questions": QUESTIONS, "scale": SCALE, "feeling": FEELING, "worth": worth.RULES,
+                "dimensions": {k: {x: v.get(x, {}) for x in ("name", "part", "low", "high", "faults", "strengths")} for k, v in DIMENSIONS.items()}}
+
     def quality(self) -> dict:
         """Photos to judge, with the questions. Free, and stays on this server."""
-        return {"kinds": {k: {"name": v["name"], "good": v["good"], "weigh": v["weigh"]} for k, v in KINDS.items()}, "questions": QUESTIONS, "scale": SCALE, "feeling": FEELING, "worth": worth.RULES,
-                "dimensions": {k: {x: v.get(x, {}) for x in ("name", "part", "low", "high", "faults", "strengths")} for k, v in DIMENSIONS.items()}, "tasks": ask.tasks(self.pipe, self.user), "shift": ask.shift(self.pipe.conn, self.user), "critics": ask.critics(self.pipe.settings),
+        return {**self.kinds(), "tasks": ask.tasks(self.pipe, self.user), "shift": ask.shift(self.pipe.conn, self.user), "critics": ask.critics(self.pipe.settings),
                 "names": (names := profile.judges_told([profile.load(self.pipe.conn, self.user)], self.pipe.settings)), "what": ask.NAMED if names else ask.WHAT}
 
     def stacks(self) -> dict:
@@ -315,12 +437,14 @@ class Site:
     def picture(self, name: str) -> bytes | None:
         """A contact sheet of this person's groups, one of its photos, or the face of someone in their own library."""
         kind, _, key = name.removesuffix(".jpg").partition("/")
-        if kind in ("cover", "hero") and (of := re.fullmatch(r"([0-9a-f]{16})-([0-9a-f-]{36})", key)):  # small, and large
+        if kind in ("cover", "tile", "hero") and (of := re.fullmatch(r"([0-9a-f]{16})-([0-9a-f-]{36})", key)):  # small, medium and large
             asset = UUID(of[2])
             if not self._cover(of[1], asset):
                 return None
-            path = (self.pipe.db.previews if kind == "hero" else self.pipe.db.thumbnails)([asset])[0]
+            path = (self.pipe.db.thumbnails if kind == "cover" else self.pipe.db.previews)([asset])[0]
             path = path and map_path(path, self.pipe.settings.path_map)
+            if kind == "tile" and path and self.small:
+                return self.small.get(Path(path))
             return Path(path).read_bytes() if path and Path(path).is_file() else None
         if kind in ("spot", "spotted") and re.fullmatch(r"[0-9a-f-]{36}", key):  # from the map: small, and large
             if not self._still_open(asset := UUID(key)):
@@ -373,7 +497,7 @@ class Site:
             path = path and map_path(path, self.pipe.settings.path_map)
             return Path(path).read_bytes() if path and Path(path).is_file() else None
         if kind == "caps":
-            row = next((r for r in self._written() if r[0] == key and r[8]), None)
+            row = next((r for r in self._written(only=key) if r[8]), None)
             for file in (self.pipe.sheets / f"cap-{key}.jpg", self.pipe.sheets / f"{row[9][0]}.jpg") if row else ():
                 if file.is_file() and hashlib.sha256(data := file.read_bytes()).hexdigest() == row[8]:
                     return data
@@ -789,7 +913,7 @@ class Site:
             p = profile.load(self.pipe.conn, self.user)
             profile.choose_voice(p, str(body.get("voice") or ""), body.get("name"), body.get("prompt"))
             profile.save(self.pipe.conn, self.user, p)
-            return self.captions()
+            return {"voice": p.voice}
         if path == "writing":
             return self.writing(str(body["trip"]), str(body.get("do") or "state"), body.get("note"))
         if path == "live":
@@ -837,6 +961,8 @@ class People:
         self.tiles = Tiles(pipe.settings.map_url, pipe.settings.data_dir / "map")
         self.lock, self.office_lock, self._making, self._made = threading.RLock(), threading.RLock(), threading.Lock(), {}
         self._before: dict[tuple, tuple] = {}  # answers given before: (when nothing had changed since, when, the answer)
+        self._busy: dict[tuple, list] = {}  # answers being made right now: [lock, how many want it]
+        self.small = Small(pipe.settings.data_dir / "tiles")
         self._said = 0  # how often somebody changed something here
         if office is None:
             self.office_lock = self.lock
@@ -845,7 +971,8 @@ class People:
         with self._making:
             if user not in self._made:
                 site = Site(self.pipe, user, self.build and [*self.build, "--user", str(user)], self.lock)
-                site.address = self.access.address
+                site.address, site.small = self.access.address, self.small
+                site.kept = lambda name, make: self._again((user, name), make)
                 if site.health() is None:
                     site.health(again=True)
                 self._made[user] = site
@@ -875,11 +1002,12 @@ class People:
 
     shown, said = property(lambda self: SHOWN + OFFICE), property(lambda self: SAID + RUNS)  # what may be asked for at all
 
-    def get(self, user: UUID, name: str):
-        """What a page shows."""
+    def get(self, user: UUID, name: str, ask: dict | None = None):
+        """What a page shows. ask: which part of it, for those in PARTS."""
         with self._turn(self.lock, True):
-            make = lambda: getattr(self.site(user) if name in SHOWN else self.admin(user), name)()
-            return self._again((user, name), make) if name in SLOW else make()
+            who = self.site(user) if name in SHOWN else self.admin(user)
+            make = (lambda: getattr(who, PARTS[name])(ask or {})) if name in PARTS else getattr(who, name)
+            return self._again((user, name, tuple(sorted((ask or {}).items()))), make) if name in SLOW else make()
 
     def post(self, user: UUID, path: str, body: dict):
         asks = path == "price" or only_asks(path, body)
@@ -893,25 +1021,49 @@ class People:
                 self._said += 1
 
     def _again(self, key: tuple, make):
-        """The same answer as before, if nothing has changed in either database since, and it is a minute old at most."""
+        """The same answer as before, if nothing has changed in either database since, and it is a minute old at most. What a run or the sorting writes
+        meanwhile may show up a few seconds later: else nothing would be kept while one goes on. What people do here, and all in Immich, counts at once.
+        Several who ask the same at the same time wait for one answer."""
         if not isinstance(self.pipe.conn, Lines):
             return make()
-        now, stamp = time.monotonic(), (self._said, self.pipe.db.changed(), self.pipe.conn.execute(
-            "SELECT sum(n_tup_ins + n_tup_upd + n_tup_del) FROM pg_stat_all_tables WHERE schemaname='almanac' AND relname <> ALL(%s)", (["alive", "job", "model_call", "session"],)).fetchone())
-        was = self._before.get(key)
-        if was and was[0] == stamp and now - was[1] < 60:
-            return was[2]
-        answer = make()
+        if (old := self._fresh(key))[0]:
+            return old[1]
         with self._making:
-            self._before = {k: v for k, v in list(self._before.items())[-99:] if k != key and now - v[1] < 60} | {key: (stamp, now, answer)}
-        return answer
+            mine = self._busy.setdefault(key, [threading.Lock(), 0])
+            mine[1] += 1
+        try:
+            with mine[0]:
+                if (old := self._fresh(key))[0]:
+                    return old[1]
+                now, stamp = time.monotonic(), self._stamp()  # before it is made: a change meanwhile makes it old
+                answer = make()
+                with self._making:
+                    self._before = {k: v for k, v in list(self._before.items())[-199:] if k != key and now - v[1] < 60} | {key: (stamp, now, answer)}
+                return answer
+        finally:
+            with self._making:
+                mine[1] -= 1
+                if not mine[1]:
+                    self._busy.pop(key, None)
+
+    def _stamp(self) -> tuple:
+        return (self._said, self.pipe.db.changed()), self.pipe.conn.execute(
+            "SELECT sum(n_tup_ins + n_tup_upd + n_tup_del) FROM pg_stat_all_tables WHERE schemaname='almanac' AND relname <> ALL(%s)", (["alive", "job", "model_call", "session"],)).fetchone()
+
+    def _fresh(self, key: tuple) -> tuple:
+        """(whether what was kept still counts, it)"""
+        was, now = self._before.get(key), time.monotonic()
+        if not was or now - was[1] >= 60:
+            return False, None
+        strict, ours = self._stamp()
+        return (was[0][0] == strict and (was[0][1] == ours or now - was[1] < LATE)), was[2]
 
     def warm(self) -> None:
         """What takes longest is read before anybody asks for it: for everybody who was here in the last days."""
         for user, in self.access.conn.execute("SELECT user_id FROM almanac.session WHERE seen_at > now() - interval '3 days' GROUP BY 1 ORDER BY max(seen_at) DESC").fetchall():
             try:
                 if self.access.may(user):
-                    self.get(user, "trips")
+                    self.get(user, "trips", {})
             except Exception as e:  # noqa: BLE001  then it is read when somebody asks
                 print(f"getting ready: {type(e).__name__}", flush=True)
         with self._turn(self.lock, True):
@@ -922,9 +1074,11 @@ class People:
             return self.site(user).picture(name)
 
 
-SLOW = ("trips", "journeys", "captions", "picks", "company", "readers", "person")  # answers worth keeping for a while
+LATE = 8  # seconds until a page shows what a program in the background wrote
+SLOW = ("trips", "trip", "titles", "waits", "journeys", "captions", "picks", "company", "readers", "person")  # answers worth keeping for a while
+PARTS = {"trips": "listed", "trip": "one", "captions": "written"}  # what is given in parts, and by whom
 OFFICE = ("home", "people", "counted", "reach", "usage", "queue", "money")  # of the whole server
 RUNS = ("run", "price", "spending", "start", "access", "again", "credits")
-SHOWN = ("journeys", "state", "progress", "trips", "sets", "captions", "quality", "stacks")
+SHOWN = ("journeys", "state", "progress", "trips", "trip", "titles", "waits", "sets", "captions", "kinds", "quality", "stacks")
 SAID = ("heard", "who", "swap", "views", "company", "person", "readers", "guests", "contact", "testmail", "spots", "photos", "profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "writing", "live", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "why", "lend", "faces", "words", "albums", "adding", "day", "score",
         "everyone", "costs", "keys", "size", "immich")

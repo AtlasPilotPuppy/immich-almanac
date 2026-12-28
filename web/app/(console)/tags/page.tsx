@@ -16,15 +16,15 @@ import { Labels, LOOKS, type Said, type Shot, type Tags } from "@/components/lab
 import { Update } from "@/components/update";
 import { post, tell, useApi } from "@/lib/api";
 import { count, num } from "@/lib/format";
-import { useMe, useTrips } from "@/lib/site";
-import type { Quality } from "@/lib/worth";
+import { useMe, useTitles } from "@/lib/site";
+import type { Kinds } from "@/lib/worth";
 import { cn } from "@/lib/utils";
 
 const KEEP: Record<string, string> = { best: "one of the best", album: "album", keep: "just keep", out: "left out" };
 
-const about = (f: Shot, q: Quality) => { const x = { ...f.guess, ...f.said }, k = f.said.kind ?? f.kind; return [k && q.kinds[k]?.name, x.focus && LOOKS.focus[x.focus], x.light && LOOKS.light[x.light], f.said.score !== undefined ? `${f.said.score} of 10` : f.technical !== null ? `craft ${f.technical.toFixed(1)}` : "", f.frames.length > 1 && `${f.frames.length} frames`, f.print && "old print", x.keep && KEEP[x.keep]].filter(Boolean).join(", "); };
+const about = (f: Shot, q: Kinds) => { const x = { ...f.guess, ...f.said }, k = f.said.kind ?? f.kind; return [k && q.kinds[k]?.name, x.focus && LOOKS.focus[x.focus], x.light && LOOKS.light[x.light], f.said.score !== undefined ? `${f.said.score} of 10` : f.technical !== null ? `craft ${f.technical.toFixed(1)}` : "", f.frames.length > 1 && `${f.frames.length} frames`, f.print && "old print", x.keep && KEEP[x.keep]].filter(Boolean).join(", "); };
 
-function Edit({ f, q, close, put }: { f: Shot; q: Quality; close: () => void; put: (f: Shot) => void }) {
+function Edit({ f, q, close, put }: { f: Shot; q: Kinds; close: () => void; put: (f: Shot) => void }) {
   const said = f.said, now = { ...f.guess, ...said }, top = f.top ?? f.frames[0];
   const send = async (next: Said) => { if (await tell("mark", { photo: f.id, said: Object.keys(next).length ? next : null })) put({ ...f, said: next }); };
   const set = (k: keyof Said, v: unknown, keep = false) => { const next = { ...said, [k]: v } as Said; if (!keep && said[k] === v) delete next[k]; void send(next); };
@@ -42,7 +42,7 @@ function Edit({ f, q, close, put }: { f: Shot; q: Quality; close: () => void; pu
 }
 
 export default function Page() {
-  const { data: me } = useMe(), { data: all } = useTrips(), { data: q } = useApi<Quality>("quality"), [chosen, setChosen] = useState<string | null>(null), [skip, setSkip] = useState(0), [unsure, setUnsure] = useState(false), [order, setOrder] = useState("time"), [edits, setEdits] = useState(0), [open, setOpen] = useState<[string, string] | null>(null);
+  const { data: me } = useMe(), { data: all } = useTitles(), { data: q } = useApi<Kinds>("kinds"), [chosen, setChosen] = useState<string | null>(null), [skip, setSkip] = useState(0), [unsure, setUnsure] = useState(false), [order, setOrder] = useState("time"), [edits, setEdits] = useState(0), [open, setOpen] = useState<[string, string] | null>(null);
   const trips = all?.filter((t) => t.status !== "refused") ?? [], trip = trips.find((t) => t.id === chosen) ?? (trips.length ? trips.reduce((a, b) => (b.looked_at > a.looked_at ? b : a)) : null);
   const { data: T, mutate, error } = useSWR<Tags, Error>(trip && ["tags", trip.id, skip, unsure, order], () => post<Tags>("tags", { trip: trip!.id, skip, unsure, order }), { revalidateOnFocus: false, keepPreviousData: false });
   if (!me || !all || !q) return <Loading tall />;

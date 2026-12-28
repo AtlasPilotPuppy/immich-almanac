@@ -11,6 +11,9 @@ export type Quality = {
   dimensions: Record<string, Dimension>; tasks: Task[]; shift: Record<string, number>; critics: string[]; names: boolean; what: string;
 };
 
+/** The words for what a photo is and how good it is, without the photos to judge. */
+export type Kinds = Omit<Quality, "tasks" | "shift" | "critics" | "names" | "what">;
+
 export function reasons(q: Quality, s: Said, t: Task) { return [...(s.kind === "group" ? ["group"] : []), ...t.worth.filter((k) => k !== "group")]; }
 const points = (q: Quality, s: Said, t: Task) => reasons(q, s, t).reduce((a, k) => a + q.worth.reasons[k].points, 0);
 export function album(q: Quality, s: Said, t: Task): number {
