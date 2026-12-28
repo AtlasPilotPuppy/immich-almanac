@@ -133,9 +133,8 @@ def home_regions(p: Photos) -> set[str]:
     """States someone has a home in, so a trip is not named after them when it went anywhere else."""
     seen = Counter()
     for half, bases in p.bases().items():
-        for i in np.flatnonzero((p.day // 182 == half) & ~np.isnan(p.own_place[:, 0])):
-            if from_home(p.own_place[i], bases[:1]) <= AWAY_KM and p.rows["state"][i]:
-                seen[p.rows["state"][i]] += 1
+        ix = np.flatnonzero((p.day // 182 == half) & ~np.isnan(p.own_place[:, 0]))
+        seen.update(s for i in ix[from_home(p.own_place[ix], bases[:1]) <= AWAY_KM] if (s := p.rows["state"][i]))
     return {s for s, n in seen.items() if n >= 0.2 * sum(seen.values())}
 
 
@@ -206,7 +205,11 @@ def together(libraries: dict, others: Photos | None = None) -> list[Trip]:
     """libraries: owner -> Photos. others: photos of more people that everyone here can see."""
     single, home = [], {}
     for owner, p in libraries.items():
-        found, home[owner] = own_trips(p)
+        found, bases = own_trips(p)
+        home[owner] = np.zeros(len(p), bool)  # which photos were taken at a home; for all at once, since for one alone it takes nearly as long
+        for half, base in bases.items():
+            ix = np.flatnonzero((p.day // 182 == half) & ~np.isnan(p.place[:, 0]))
+            home[owner][ix] = from_home(p.place[ix], base) <= AWAY_KM
         single += [(owner, a, b, where(p, a, b)) for a, b in found]
     parent = list(range(len(single)))
 
@@ -235,9 +238,7 @@ def together(libraries: dict, others: Photos | None = None) -> list[Trip]:
         for owner, a, b, _ in parts:
             p = libraries[owner]
             for i in np.flatnonzero((p.day >= a) & (p.day <= b)):
-                base = home[owner].get(int(p.day[i] // 182))
-                known = not np.isnan(p.place[i, 0])
-                if not (known and base is not None and from_home(p.place[i], base) <= AWAY_KM):  # packing at home
+                if not home[owner][i]:  # else packing at home
                     chosen[owner, int(i)] = p.when[i]
         travellers = {}
         for owner, a, b, _ in parts:

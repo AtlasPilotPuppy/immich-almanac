@@ -35,8 +35,8 @@ TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=u
 RULES = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 ALWAYS = {"Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY"}
 # What a browser may keep. ASK: a copy that counts only after we said that nothing has changed. WHILE: a picture need not be fetched twice while
-# somebody goes back and forth. Signing out empties it all.
-NEVER, ASK, WHILE, EVER = "no-store", "private, no-cache", "private, max-age=300, stale-while-revalidate=86400", "public, max-age=31536000, immutable"
+# somebody goes back and forth. A copy counts only for the login it was made for, and signing out empties it all.
+NEVER, ASK, WHILE, EVER = "no-store", "private, no-cache", "private, max-age=300", "public, max-age=31536000, immutable"
 MOST = 400_000  # bytes somebody may send
 SILENT = "The database did not answer. Please try again."
 
@@ -71,8 +71,8 @@ def said(request: Request, data: bytes, kind: str, keep: str) -> Response:
     """An answer the browser may have already."""
     mark = f'W/"{hashlib.blake2b(data, digest_size=12).hexdigest()}"'
     if mark in [x.strip() for x in request.headers.get("if-none-match", "").split(",")]:
-        return reply(304, kind=kind, keep=keep, ETag=mark)
-    return reply(200, data, kind, keep, ETag=mark)
+        return reply(304, kind=kind, keep=keep, ETag=mark, Vary="Cookie")
+    return reply(200, data, kind, keep, ETag=mark, Vary="Cookie")
 
 
 def onward(to: str, *cookies: str) -> Response:

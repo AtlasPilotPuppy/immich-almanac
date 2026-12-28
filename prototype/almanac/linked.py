@@ -37,10 +37,11 @@ def shown(pipe, trip: str, user: UUID) -> list[dict]:
     whole = root(pipe.conn, trip)
     members, words, day, here = pipe.conn.execute("SELECT members FROM almanac.trip WHERE id=%s", (whole,)).fetchone()[0], said(pipe.conn, whole), days(pipe.conn, whole), days(pipe.conn, trip)
     ours, count, out = pipe.own_albums(), pipe.db.albums_with(list(here)), []
+    photos = pipe.db.photos_in(list(count))
     for a, name, who, _ in pipe.db.albums():
         if a in ours or a not in count or not name.strip() or not (user in who or words.get(a)):
             continue
-        by_itself = a not in words and set(members) <= set(who) and bool(about(day, {UUID(x) for x in pipe.db.album_members_of(a)}))
+        by_itself = a not in words and set(members) <= set(who) and bool(about(day, {UUID(x) for x in photos[a]}))
         n, of = count[a]
         out.append({"album": str(a), "name": " ".join(name.split())[:80], "photos": n, "of": of, "linked": words.get(a, by_itself), "itself": by_itself, "open": user in who})
     return sorted(out, key=lambda x: (not x["linked"], -x["photos"], x["name"]))

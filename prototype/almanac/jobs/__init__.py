@@ -39,13 +39,20 @@ class Queue:
             "OR j.state='queued' AND j.work_id IS NULL AND excluded.payer IS NOT NULL AND j.payer IS DISTINCT FROM excluded.payer)", (kind, key, Jsonb(payload or {}), priority, self.work, self.payer, again))
         return cur.rowcount == 1
 
+    def bury(self) -> int:
+        """A job that keeps killing its worker must not be retried for ever."""
+        return self.conn.execute("UPDATE almanac.job SET state='dead', last_error='lease expired on final attempt' "
+                                 "WHERE state='running' AND lease_until < now() AND attempts >= max_attempts").rowcount
+
+    def waiting(self, kinds) -> list[str]:
+        """Those of these kinds of which one may be ready, in this order. Only a look: whoever wants one has to claim it."""
+        found = {k for k, in self.conn.execute(
+            "SELECT k FROM unnest(%s::text[]) k WHERE EXISTS (SELECT 1 FROM almanac.job j WHERE j.kind = k AND (j.state='queued' AND j.run_after <= now() OR j.state='running' AND j.lease_until < now() AND j.attempts < j.max_attempts) "
+            "AND (j.work_id IS NULL OR EXISTS (SELECT 1 FROM almanac.work w WHERE w.id = j.work_id AND w.state='sending')))", (list(kinds),))}
+        return [k for k in kinds if k in found]
+
     def claim(self, kind: str, lease_seconds: float = 300, stuck: tuple[str, ...] = ()) -> Job | None:
         """stuck: instead one that waits for one of these reasons, whenever it was to be tried again."""
-        # A job that keeps killing its worker must not be retried for ever.
-        self.conn.execute(
-            "UPDATE almanac.job SET state='dead', last_error='lease expired on final attempt' "
-            "WHERE kind=%s AND state='running' AND lease_until < now() AND attempts >= max_attempts",
-            (kind,))
         row = self.conn.execute(
             """
             UPDATE almanac.job SET state='running', attempts=attempts+1,
@@ -54,6 +61,7 @@ class Queue:
               SELECT id FROM almanac.job
               WHERE kind=%s AND CASE WHEN %s::text[] = '{}' THEN state='queued' AND run_after <= now() OR state='running' AND lease_until < now()
                                      ELSE state='queued' AND last_error = ANY(%s) END
+                AND NOT (state='running' AND attempts >= max_attempts)
                 AND (work_id IS NULL OR EXISTS (SELECT 1 FROM almanac.work w WHERE w.id = work_id AND w.state='sending'))
               ORDER BY priority DESC, id
               FOR UPDATE SKIP LOCKED LIMIT 1)

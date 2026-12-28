@@ -176,7 +176,7 @@ def test_the_browser_keeps_what_has_not_changed(world, pages, tmp_path):  # noqa
         assert data == b"the console" and "no-cache" in head["Cache-Control"] and "default-src 'self'" in head["Content-Security-Policy"]
         assert ask("/", Cookie=me, If_None_Match=head["ETag"])[:2] == (304, b"") and ask("/", If_None_Match=head["ETag"])[1] == b"sign in here"
         status, data, head = ask("/api/state", Cookie=me)
-        assert json.loads(data)["user"] == str(world.a) and head["Cache-Control"] == "private, no-cache" and head["X-Frame-Options"] == "DENY"
+        assert json.loads(data)["user"] == str(world.a) and head["Cache-Control"] == "private, no-cache" and "Cookie" in head["Vary"] and head["X-Frame-Options"] == "DENY"
         assert ask("/api/state", Cookie=me, If_None_Match=head["ETag"])[0] == 304 and ask("/api/state", If_None_Match=head["ETag"])[0] == 401
         assert ask("/%00.js")[0] == ask("/%2e%2e/x.js")[0] == 404
         assert c.sock is kept  # all of it over one connection

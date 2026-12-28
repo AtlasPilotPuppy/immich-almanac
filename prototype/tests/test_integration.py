@@ -48,7 +48,7 @@ def test_queue_gives_up_after_max_attempts(conn):
     q.enqueue("k", "poison")
     for _ in range(5):
         assert q.claim("k", lease_seconds=0)
-    assert q.claim("k") is None
+    assert q.claim("k") is None and q.bury() == 1
     assert conn.execute("select state from almanac.job").fetchone()[0] == "dead"
 
 

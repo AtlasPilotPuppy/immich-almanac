@@ -61,7 +61,8 @@ deploy/testbed/suite.sh prototype/tests/test_heard.py
 - **A person's word wins**, over models and over what is worked out: `typed`, `photo_mark`, `answer.source='person'`. It survives every new sort.
 - **Undo.** What is written to Immich is recorded before it happens and can be taken back.
 - **Sorting must be repeatable:** the same photos give the same ids and the same result, and a second sort writes only rows that differ. If the result should
-  change for photos already sorted, raise `RULES` in `watch.py`.
+  change for photos already sorted, raise `RULES` in `watch.py`. If something new decides a result, a setting or a table, it belongs into `watch.Now` too, or
+  it is seen only at night.
 - **Names people gave** to albums are context for writers, never the truth to measure models by.
 - **Settings** are a file (`config.py`), then what an admin chose on the page (`instance.py`), then a person's own. What suits one family is a setting with a
   careful default, not a constant.

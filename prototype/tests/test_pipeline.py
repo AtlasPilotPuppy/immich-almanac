@@ -578,10 +578,10 @@ def test_a_photo_of_which_the_file_is_gone_is_in_no_album_until_it_is_back(world
     album = lambda: {a for a, in c.execute("SELECT asset_id FROM almanac.trip_asset WHERE trip_id=%s", (trip,))}  # it stays the same trip, although its first photo is gone
     on_sheets = lambda: {a for t, in c.execute("SELECT tiles FROM almanac.moment WHERE tiles IS NOT NULL") for a in t}
     before, two = album(), [a for a, in c.execute("SELECT asset_id FROM almanac.trip_asset WHERE trip_id=%s ORDER BY position LIMIT 2", (trip,))]
-    states = [pipe.db.state([world.a, world.b], pipe.settings.date_floor)]
+    states = [pipe.db.states(pipe.settings.date_floor)[world.a]]
 
     def again():
-        states.append(pipe.db.state([world.a, world.b], pipe.settings.date_floor))
+        states.append(pipe.db.states(pipe.settings.date_floor)[world.a])
         pipe._libraries.clear()
         pipe.build(world.group(), 10)
     c.execute("UPDATE public.asset_file SET path='/up/gone.jpg', \"updateId\"=immich_uuid_v7() WHERE type='preview' AND \"assetId\" = ANY(%s)", (two,))

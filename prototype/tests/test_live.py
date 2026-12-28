@@ -293,6 +293,7 @@ def test_the_free_look_has_its_own_clock(world, admin, monkeypatch):  # noqa: F8
     monkeypatch.setattr(watch.threading, "Event", Stop)
     monkeypatch.setattr(watch.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(watch, "Pipeline", lambda *_: world.pipe)
+    monkeypatch.setattr(world.pipe, "anew", lambda: world.pipe)
     monkeypatch.setattr(watch, "look", lambda pipe: None)
     monkeypatch.setattr(watch, "build", lambda pipe: did.append(("look", clock[0])))
     monkeypatch.setattr(work, "by_itself", lambda pipe, who: did.append(("run", clock[0])))

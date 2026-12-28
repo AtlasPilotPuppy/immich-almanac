@@ -145,7 +145,7 @@ def test_new_trip_photos_are_scored_by_themselves_only_for_who_wants_it(world, c
 def test_watch_builds_only_when_something_changed(world, monkeypatch):  # noqa: F811
     ready(world)
     built = []
-    monkeypatch.setattr(type(world.pipe), "build", lambda self, g, sets: built.append(g.members) or {})
+    monkeypatch.setattr(type(world.pipe), "build", lambda self, g, sets, changed: built.append((g.source, g.members)) or changed.clear() or {})
     assert not watch.build(world.pipe, lambda *_: None) and not built  # nobody has been through the setup page
     for who in (world.a, world.b):
         profile.save(world.conn, who, profile.Profile(consent=True, done=True))

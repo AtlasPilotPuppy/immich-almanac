@@ -94,17 +94,18 @@ meet only in the database, they can move one at a time.
 
 ### What Rust would gain, and what it would not
 
-Measured by looking every 4 ms at what a full sort is doing, on a large library after the improvements below. The shares move with the machine; the order does not.
+Measured by looking every 4 ms at what the runner is doing when one new photo came to a large library that is sorted already, as it is most of the time. The first
+look after a start does more: it loads place names and looks for every picture file once. That is left out here.
 
 | Part | Share | Would Rust help? |
 |---|---|---|
-| Waiting for the databases, and taking in what they answer | a third to a half | little: the queries stay the same, only taking in many rows gets quicker |
-| Python's own work: rows, times, places, choosing photos | a third to a half | yes, this is the part a port is for |
+| Waiting for the databases, and taking in what they answer | close to a half | little: the queries stay the same, only taking in many rows gets quicker |
+| Python's own work: rows, times, places, choosing photos | close to a half | yes, this is the part a port is for |
 | numpy | a tenth | hardly, it is compiled already |
-| Files, and the local model | a few hundredths | no |
 
-So a full sort could become up to twice as fast, and the pages not at all: they wait for queries, and most answers are kept. A run waits for the
-models. Before a port, it pays to ask less: one pass over the queries and the busiest lines cut more than any language would, with the same result.
+So such a look could become up to twice as fast. It runs beside everything else, once an hour, and nobody waits for it. The pages would gain nothing: they wait for
+queries, and most answers are kept. A run waits for the models. No single line is left that stands out, so there is no small core worth taking out either. What did pay
+was to do less: a look at one new photo takes a fifth of the time it did before each group knew what it depends on.
 The first candidates for Rust are `moments/` and `choose.py`, once libraries of a million photos make them hurt.
 
 ## Speed
@@ -112,12 +113,20 @@ The first candidates for Rust are `moments/` and `choose.py`, once libraries of 
 - **The page** answers with Starlette and uvicorn, each question with a database connection of its own from a pool (psycopg_pool, `almanac/lines.py`). Who only
   looks never waits for who changes something, and within one answer the same query is asked once.
 - **Answers are kept** until something they depend on changes (Postgres counts the changes of each table), and are made when the page starts, not when the
-  first person opens it. The browser gets an `ETag` for them; files of the pages with a hash in their name are kept for a year, pictures for a while.
+  first person opens it. The browser gets an `ETag` for them; files of the pages with a hash in their name are kept for a year, pictures for five minutes and only for the login they were made for.
 - **The pages are compiled** (`next build`) to plain files, all of them prerendered. Next's own caches on a server (ISR, partial prerendering) do not apply: there is no
   Next server, and what is on a page differs for each person. SWR shows what is known at once and asks again behind it.
 - **What a person changes shows at once**, and is saved behind it; if that fails, it comes back with a word why.
+- **Lists come a page at a time**: 24 trips or captions, the next ones when somebody comes near the end. One trip is worked out alone, not found in the list of all. What stands further
+  down on a page, and the scripts that draw charts and maps, are fetched when they are needed (`next/dynamic`). Tiles get a picture of 720 pixels (`web/small.py`).
+- **A look first asks what changed**, with one question for everybody (`states`, `album_states`), and compares it with what each group was sorted from
+  (`watch.Now`). Then it does only the libraries, trips and shared albums that this photo, name or answer can change. With nothing new it writes nothing. What
+  such a question cannot see, a file that went away for example, is found by a sort of everything once a night, which also shows that nothing was missed: it should
+  find nothing to write.
 - **A sort reads each thing once** (`ImmichDB.once`), fetches the labels of many occasions together, takes vectors as blocks of numbers, and writes only
-  the rows that differ. A look that finds three new photos writes a few rows, not the whole library.
+  the rows that differ. A look that finds three new photos writes a few rows, not the whole library. Which picture files can be opened is remembered for a day
+  (`sheets.Files`); those that could not are looked for each time.
+- **Idle workers do not ask.** One of them looks for work every three seconds, for all kinds of jobs at once, and wakes the others when there is some (`worker.Door`).
 - **Indexes** are added where something is asked often and read from start to end: see `0055_quicker`. Never in Immich's tables: its check of its own schema would
   report them, and it has those that are needed.
 - **Almanac's Postgres** is told in `deploy/compose.yml` that it runs on an SSD and how much memory it may use.

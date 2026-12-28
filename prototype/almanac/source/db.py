@@ -118,7 +118,7 @@ class ImmichDB:
         finally:
             self._read.all = None
 
-    def _kept(self, key: tuple, ask):
+    def kept(self, key: tuple, ask):
         kept = getattr(self._read, "all", None)
         if kept is None:
             return ask()
@@ -129,7 +129,7 @@ class ImmichDB:
     def _lent(self) -> list[tuple]:
         memo = getattr(self.conn, "memo", None)
         if memo is None:
-            return self._kept(("lent",), self._lent_now)
+            return self.kept(("lent",), self._lent_now)
         if "lent" not in memo:
             memo["lent"] = self._lent_now()
         return memo["lent"]
@@ -200,9 +200,8 @@ class ImmichDB:
             ORDER BY a."localDateTime", a.id""", {"o": owner, "since": since}).fetchall()
 
     def changed(self) -> tuple:
-        """Changes soon after anything here did that decides what somebody sees. Postgres counts the changes of each table, so this costs next to nothing."""
-        return self.conn.execute("SELECT sum(n_tup_ins + n_tup_upd + n_tup_del) FROM pg_stat_all_tables WHERE schemaname='public' AND relname = ANY(%s)",
-                                 (["user", "partner", "album", "album_user", "album_asset", "asset", "asset_exif", "asset_face", "person", "stack", "shared_link"],)).fetchone()
+        """Changes soon after anything here did that decides what somebody sees."""
+        return self.counted("user", "partner", "album", "album_user", "album_asset", "asset", "asset_exif", "asset_face", "person", "stack", "shared_link")
 
     def stamp(self, owner: UUID) -> tuple:
         """Changes when a photo comes into this library, leaves it or is changed."""
@@ -242,7 +241,7 @@ class ImmichDB:
             WHERE p."inTimeline" ORDER BY 1, 2""").fetchall()
 
     def albums(self) -> list[tuple[UUID, str, list[UUID], list[UUID]]]:
-        return self._kept(("albums",), self._albums)
+        return self.kept(("albums",), self._albums)
 
     def _albums(self) -> list[tuple[UUID, str, list[UUID], list[UUID]]]:
         """(album, name, members, owners of the photos in it)"""
@@ -257,8 +256,22 @@ class ImmichDB:
         return {a: (n, of) for a, n, of in self.conn.execute("""SELECT x."albumId", count(*), (SELECT count(*) FROM public.album_asset y WHERE y."albumId" = x."albumId")
             FROM public.album_asset x WHERE x."assetId" = ANY(%s) GROUP BY 1""", (photos,))}
 
+    def photos_in(self, albums) -> dict[UUID, set[str]]:
+        """{album: its photos}, whoever owns them."""
+        if getattr(self._read, "all", None) is None:
+            return self._photos_in(list(albums))
+        every = self.kept(("photos in",), lambda: self._photos_in(None))
+        return {a: every.get(a, set()) for a in albums}
+
+    def _photos_in(self, albums: list[UUID] | None) -> dict[UUID, set[str]]:
+        out = {a: set(x) for a, x in self.conn.execute('SELECT "albumId", array_agg("assetId"::text) FROM public.album_asset WHERE %s::uuid[] IS NULL OR "albumId" = ANY(%s) GROUP BY 1', (albums, albums))}
+        for i, _, _, _, photos, *_ in self._lent():
+            if albums is None or i in albums:
+                out[i] = out.get(i, set()) | set(map(str, photos))
+        return out if albums is None else {a: out.get(a, set()) for a in albums}
+
     def album_members_of(self, album: UUID) -> set[str]:
-        return {str(r[0]) for r in self.conn.execute('SELECT "assetId" FROM public.album_asset WHERE "albumId"=%s', (album,))} | {str(p) for r in self._lent() if r[0] == album for p in r[4]}
+        return self.photos_in([album])[album]
 
     # {person: the name that counts for them} in one library, or in all: see almanac.people. Stands above what Immich has.
     called = staticmethod(lambda owner=None: {})
@@ -370,7 +383,7 @@ class ImmichDB:
         return out
 
     def named_faces(self, owner: UUID, since: date, said: dict | None = None) -> list[tuple[str, str, str]]:
-        return self._named_faces(owner, since, said) if said is not None else self._kept(("named", owner, since), lambda: self._named_faces(owner, since))
+        return self._named_faces(owner, since, said) if said is not None else self.kept(("named", owner, since), lambda: self._named_faces(owner, since))
 
     def _named_faces(self, owner: UUID, since: date, said: dict | None = None) -> list[tuple[str, str, str]]:
         """(photo, person, name) for everybody who has a name here, and with the names that count for all also whom somebody tagged. said: other names instead."""
@@ -444,16 +457,35 @@ class ImmichDB:
         return self.conn.execute("""SELECT "ownerId", extract(year FROM "localDateTime")::int, "originalFileName", substring("originalPath" FROM 'Photos from ((?:19|20)[0-9]{2})/')::int
             FROM public.asset WHERE type='IMAGE' AND "deletedAt" IS NULL AND id = ANY(%s::uuid[])""", (ids,)).fetchall()
 
-    def state(self, owners: list[UUID], since: date) -> str:
-        """Changes whenever a photo, its small copy, a face, name or share of these people does."""
-        return "|".join(str(x) for x in self.conn.execute(
-            """SELECT (SELECT count(*) FROM public.asset WHERE "ownerId" = ANY(%(o)s) AND "deletedAt" IS NULL AND "localDateTime" >= %(since)s),
-                      (SELECT max("updateId"::text) FROM public.asset WHERE "ownerId" = ANY(%(o)s)),
-                      (SELECT max(f."updateId"::text) FROM public.asset_face f JOIN public.asset a ON a.id = f."assetId" WHERE a."ownerId" = ANY(%(o)s)),
-                      (SELECT max(f."updateId"::text) FROM public.asset_file f JOIN public.asset a ON a.id = f."assetId" WHERE a."ownerId" = ANY(%(o)s) AND f.type='preview'),
-                      (SELECT max("updateId"::text) FROM public.person WHERE "ownerId" = ANY(%(o)s)),
-                      (SELECT concat(count(*), max("updateId"::text)) FROM public.partner), (SELECT concat(count(*), max("updateId"::text)) FROM public.album_asset)""",
-            {"o": owners, "since": since}).fetchone())
+    def states(self, since: date) -> dict[UUID, tuple[str, str]]:
+        """{owner: (changes whenever a photo of theirs, its place, its small copy, its vector, a face on it or what Immich read in it does; the same for the people they
+        named)}. One question for everybody: asked for one person after the other, it reads the same tables as often as there are people."""
+        out: dict[UUID, list[str]] = {}
+        for o, *x in self.conn.execute("""SELECT u.id, concat_ws(',', a.n, a.at, e.place, f.n, f.at, v.n, t.n, t.at, k.n, k.at), concat_ws(',', p.n, p.at) FROM public."user" u
+            LEFT JOIN (SELECT "ownerId" o, count(*) FILTER (WHERE "deletedAt" IS NULL AND "localDateTime" >= %s) n, max("updateId"::text) at FROM public.asset GROUP BY 1) a ON a.o = u.id
+            LEFT JOIN (SELECT x."ownerId" o, sum(hashtext(concat_ws(',', x.id, y.latitude, y.longitude, y.city, y.state))) place FROM public.asset_exif y JOIN public.asset x ON x.id = y."assetId" GROUP BY 1) e ON e.o = u.id
+            LEFT JOIN (SELECT x."ownerId" o, count(*) n, max(y."updateId"::text) at FROM public.asset_file y JOIN public.asset x ON x.id = y."assetId" WHERE y.type='preview' GROUP BY 1) f ON f.o = u.id
+            LEFT JOIN (SELECT x."ownerId" o, count(*) n FROM public.smart_search y JOIN public.asset x ON x.id = y."assetId" GROUP BY 1) v ON v.o = u.id
+            LEFT JOIN (SELECT x."ownerId" o, sum(y.n) n, max(y.at) at FROM (SELECT "assetId", count(*) n, max("updateId"::text) at FROM public.asset_ocr GROUP BY 1) y JOIN public.asset x ON x.id = y."assetId" GROUP BY 1) t ON t.o = u.id
+            LEFT JOIN (SELECT "ownerId" o, count(*) n, max("updateId"::text) at FROM public.asset_face GROUP BY 1) k ON k.o = u.id
+            LEFT JOIN (SELECT "ownerId" o, count(*) n, max("updateId"::text) at FROM public.person GROUP BY 1) p ON p.o = u.id""", (since,)):
+            out[o] = x
+        return {o: (a, b) for o, (a, b) in out.items()}
+
+    def album_states(self) -> dict[UUID, tuple[str, str]]:
+        """{album: (changes whenever its name, its people or which photos are in it do; whenever one of these photos, its place, its small copy, its vector or a face on it does)},
+        and what is lent as one."""
+        out = {a: (x, y) for a, x, y in self.conn.execute("""SELECT a.id, concat_ws(',', a."albumName", x.n, x.at, (SELECT string_agg(u."userId"::text, ',' ORDER BY u."userId") FROM public.album_user u WHERE u."albumId" = a.id)),
+              concat_ws(',', x.photo, x.place, x.vectors, x.small, x.face)
+            FROM public.album a LEFT JOIN (SELECT x."albumId", count(*) n, max(x."updateId"::text) at, max(p."updateId"::text) photo, sum(hashtext(concat_ws(',', p.id, e.latitude, e.longitude, e.city, e.state))) place, count(v."assetId") vectors, max(f.at) small, max(k.at) face
+              FROM public.album_asset x JOIN public.asset p ON p.id = x."assetId" LEFT JOIN public.asset_exif e ON e."assetId" = p.id LEFT JOIN public.smart_search v ON v."assetId" = p.id
+              LEFT JOIN (SELECT "assetId", max("updateId"::text) at FROM public.asset_file WHERE type='preview' GROUP BY 1) f ON f."assetId" = p.id
+              LEFT JOIN (SELECT "assetId", max("updateId"::text) at FROM public.asset_face GROUP BY 1) k ON k."assetId" = p.id GROUP BY 1) x ON x."albumId" = a.id WHERE a."deletedAt" IS NULL""")}
+        return out | {r[0]: (",".join(sorted(map(str, r[4]))), "") for r in self._lent()}
+
+    def counted(self, *tables: str) -> tuple:
+        """Changes soon after anything in these tables did. Postgres counts that anyway, so it costs next to nothing."""
+        return self.conn.execute("SELECT sum(n_tup_ins + n_tup_upd + n_tup_del) FROM pg_stat_all_tables WHERE schemaname='public' AND relname = ANY(%s)", (list(tables),)).fetchone()
 
     def owners_of(self, ids: list) -> set[UUID]:
         return {r[0] for r in self.conn.execute('SELECT DISTINCT "ownerId" FROM public.asset WHERE id = ANY(%s::uuid[])', (ids,))}
@@ -492,7 +524,7 @@ class ImmichDB:
         if only is not None:
             return dict(self.conn.execute("""SELECT "assetId"::text, count(*) FROM public.asset_face
                 WHERE "assetId" = ANY(%s::uuid[]) AND "ownerId"=%s AND "deletedAt" IS NULL AND "isVisible" GROUP BY 1""", (only, owner)).fetchall())
-        return self._kept(("faces", owner), lambda: self._face_counts(owner))
+        return self.kept(("faces", owner), lambda: self._face_counts(owner))
 
     def _face_counts(self, owner: UUID) -> dict[str, int]:
         return dict(self.conn.execute("""SELECT "assetId"::text, count(*) FROM public.asset_face
@@ -502,7 +534,7 @@ class ImmichDB:
         """{photo: exposure time as Immich stores it, such as 1/250 or 8}. only: these photos."""
         if only is not None:
             return dict(self.conn.execute('SELECT "assetId"::text, "exposureTime" FROM public.asset_exif WHERE "assetId" = ANY(%s::uuid[]) AND "exposureTime" IS NOT NULL', (only,)).fetchall())
-        return self._kept(("shutters", owner, since), lambda: self._shutters(owner, since))
+        return self.kept(("shutters", owner, since), lambda: self._shutters(owner, since))
 
     def _shutters(self, owner: UUID, since: date) -> dict[str, str]:
         return dict(self.conn.execute("""SELECT a.id::text, e."exposureTime" FROM public.asset a JOIN public.asset_exif e ON e."assetId" = a.id

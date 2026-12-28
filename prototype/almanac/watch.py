@@ -2,11 +2,14 @@
 itself and works on what is new. Nothing that costs money begins without one of the two. Albums are proposals until a person makes them."""
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import signal
 import threading
 import time
 from contextlib import closing
+from datetime import datetime, timedelta
 from uuid import UUID
 
 import psycopg
@@ -20,7 +23,8 @@ from almanac.similarity import raw
 from almanac.source.direct import Direct
 from almanac.quality import score
 
-RULES = "6:"  # another number sorts every library once more: what a photo needs to count has changed, or what is noted of a trip
+RULES = "7:"  # another number sorts every library once more: what a photo needs to count has changed, or what is noted of a trip
+NIGHT = timedelta(hours=3)  # the first look after this time of day sorts everything once more
 TURN = 5  # seconds until another choice of how often to look for RAW and finished pictures is noticed
 LOOK, STEP = 60, 3  # seconds between looks at what waits for the worker and at new scores; and at what the page asks for
 
@@ -30,47 +34,108 @@ def people(pipe) -> list:
     return [u for u in pipe.db.user_names() if pipe.settings.everybody or profile.load(pipe.conn, u).done]
 
 
-def said(conn, owners: list) -> str:
-    """Changes whenever a person lets a held-back photo in or keeps one out, photos are lent to a trip, or somebody has another name: Immich
-    knows nothing of that."""
-    return conn.execute("SELECT concat((SELECT md5(string_agg(asset_id::text || fine, ',' ORDER BY asset_id)) FROM almanac.reviewed_asset WHERE owner_id = ANY(%(o)s)), '|', (SELECT md5(string_agg(concat(asset_id, how, told), ',' ORDER BY asset_id)) FROM almanac.late_photo WHERE owner_id = ANY(%(o)s)), '|', "
-                        "(SELECT md5(string_agg(concat(id, state = 'back', photos), ',' ORDER BY id)) FROM almanac.lent WHERE state <> 'here' AND (owner_id = ANY(%(o)s) OR members && %(o)s)), '|', (SELECT md5(string_agg(concat(person, name), ',' ORDER BY person)) FROM almanac.face_name WHERE owner_id = ANY(%(o)s)))", {"o": owners}).fetchone()[0]
+class Now:
+    """What each library and each group of people looks like at this moment, in short. A sort does only what has another look than when it was sorted last, so
+    everything that decides a result has to be in here. What is not, such as a file that went away or how much an occasion matters since it was written about,
+    is seen by the sort of all things once a night."""
+
+    def __init__(self, pipe):
+        c, self.ours = pipe.conn, pipe.own_albums()
+        self.photos, self.names, self.said, self.always = {}, {}, {}, f"{RULES}{(datetime.now() - NIGHT).date()}"
+        said = {o: x for o, *x in c.execute(
+            """SELECT u.o, concat_ws(',', r.x, l.x), n.x FROM unnest(%s::uuid[]) u(o)
+               LEFT JOIN (SELECT owner_id, md5(string_agg(asset_id::text || fine, ',' ORDER BY asset_id)) x FROM almanac.reviewed_asset GROUP BY 1) r ON r.owner_id = u.o
+               LEFT JOIN (SELECT owner_id, md5(string_agg(concat(asset_id, how, told), ',' ORDER BY asset_id)) x FROM almanac.late_photo GROUP BY 1) l ON l.owner_id = u.o
+               LEFT JOIN (SELECT owner_id, md5(string_agg(concat(person, name), ',' ORDER BY person)) x FROM almanac.face_name GROUP BY 1) n ON n.owner_id = u.o""", (pipe.db.owners(),))}
+        for o, (photos, people_) in pipe.db.states(pipe.settings.date_floor).items():
+            mine, called = said.get(o, ("", ""))
+            self.photos[o], self.names[o], self.said[o] = f"{self.always}|{photos}|{mine}", f"{people_}|{called}", mine
+        self.trips_too = f"near{pipe.settings.near}:{','.join(sorted(str(u)[:8] for u in lend.adding(c, pipe.settings)))}:{pipe.db.partners()}"
+        self.albums, self.seen_by = pipe.db.album_states(), {a: set(who) for a, _, who, _ in pipe.db.albums()}
+        self.lent = c.execute("SELECT owner_id, members, md5(concat(id, state = 'back', photos)) FROM almanac.lent WHERE state <> 'here' ORDER BY id").fetchall()
+        self.pools = {}
+        self.pipe = pipe
+
+    def moments(self, owner) -> str:
+        return hashlib.md5(self.photos.get(owner, "").encode()).hexdigest()
+
+    def trips(self, g) -> str:
+        if g not in self.pools:
+            self.pools[g] = self.pipe.deciders(g)
+        whose, who = {*g.contributors, *self.pools[g]}, set(g.members)
+        some = {*g.shared_albums, *g.pool, *(a for a, by in self.seen_by.items() if who <= by and a not in self.ours)}
+        # Trips of an album come from its photos alone, whatever else those people took.
+        photos = [self.always, *(self.said.get(o, "") for o in sorted(whose)), *(self.albums.get(a, ("", ""))[1] for a in sorted(g.pool))] if g.pool else [self.photos.get(o, "") for o in sorted(whose)]
+        return hashlib.md5("|".join([self.trips_too, *photos, *(self.names.get(o, "") for o in sorted(whose | who)), *(f"{a}{self.albums.get(a, (None,))[0]}" for a in sorted(some)),
+                                     *(x for o, by, x in self.lent if o in whose | who or who & set(by))]).encode()).hexdigest()
+
+
+def _key(g) -> str:
+    return "|".join((g.source, ",".join(map(str, g.members)), hashlib.md5(",".join(map(str, sorted(g.pool))).encode()).hexdigest()[:8] if g.pool else ""))
+
+
+def _names(pipe) -> None:
+    """Who is who, worked out again when a face, a person or a word about one changed. Between two of those it always comes out the same,
+    so apart from once a night it is left alone."""
+    c, s = pipe.conn, pipe.settings
+    now = ((datetime.now() - NIGHT).date(), pipe.db.counted("person", "asset_face", "face_search", "user"), s.same_people, s.join_faces, c.execute(
+        "SELECT sum(n_tup_ins + n_tup_upd + n_tup_del) FROM pg_stat_all_tables WHERE schemaname='almanac' AND relname = ANY(%s)", (["person_name", "same_face", "not_same", "somebody", "photo_person", "contact", "user_setting"],)).fetchone())
+    if getattr(pipe.files, "named", None) != now:
+        faces.refresh(pipe)
+        pipe.files.named = now
 
 
 def build(pipe, report=print, who=None, since=None, step=lambda n, of, name: True) -> int | None:
     """Bring the trips of these people up to date (default: of everybody) if photos of theirs, or of those they share with, changed since,
-    or if they were not sorted that far back yet. Free, and nothing leaves the server. step: told before each group; False ends it (None)."""
-    due, state = {}, {}
-    faces.refresh(pipe)
+    or if they were not sorted that far back yet. Free, and nothing leaves the server. step: told before each group; False ends it (None).
+    Returns how many groups were sorted."""
+    _names(pipe)
     late.look(pipe)
     since = min(since or pipe.settings.date_floor, pipe.settings.date_floor)
-    for u in people(pipe) if who is None else who:
-        ours = pipe.groups_of(u)
-        owners = sorted({u, *(o for g in ours for o in g.contributors)})
-        now = f"{RULES}near{pipe.settings.near}:{','.join(sorted(str(u)[:8] for u in lend.adding(pipe.conn, pipe.settings)))}:" + pipe.db.state(owners, pipe.settings.date_floor) + "|" + said(pipe.conn, owners)
-        row = pipe.conn.execute("SELECT state, since FROM almanac.watched WHERE user_id=%s", (u,)).fetchone()
-        if not row or row[0] != now or who is not None and (row[1] is None or row[1] > since):
-            state[u] = (now, [(g.source, g.members, g.pool) for g in ours])
-            due |= {(g.source, g.members, g.pool): g for g in ours}
-    names, left = pipe.db.user_names(), dict.fromkeys(due)
+    with pipe.db.once():
+        n = _sort(pipe, report, people(pipe) if who is None else who, who is not None, since, step)
+    if not n:
+        return n
+    groups_, changed = n
+    for g in pipe.groups():  # when everybody's occasions are known, also those of the others who were there
+        if not (_key(g) in groups_ or changed & lend.adding(pipe.conn, pipe.settings)):
+            continue
+        if not step(len(groups_), len(groups_), "trips taken together"):
+            return None
+        if lend.auto(pipe, g):
+            for x in pipe.groups():
+                if (x.source, x.members) == (g.source, g.members):
+                    pipe.build_trips(x)
+    return len(groups_)
+
+
+def _sort(pipe, report, who, asked: bool, since, step):
+    """(the groups that were sorted, whose photos changed); 0 if nothing was to do, None if it was ended."""
+    now, every, due, state, stale = Now(pipe), pipe.groups(), {}, {}, set()
+    had = {u: (s, far) for u, s, far in pipe.conn.execute("SELECT user_id, state, since FROM almanac.watched WHERE user_id = ANY(%s)", (list(who),))}
+    for u in who:
+        ours, (was, far) = pipe.groups_of(u, every), had.get(u, ("", None))
+        was = json.loads(was) if was.startswith("{") and not (asked and (far is None or far > since)) else {}
+        want = {_key(g): now.trips(g) for g in ours} | {f"moments {o}": now.moments(o) for g in ours if not g.pool for o in g.contributors}
+        if want != was:
+            state[u] = want, {_key(g) for g in ours if was.get(_key(g)) != want[_key(g)]}
+            due |= {_key(g): g for g in ours if _key(g) in state[u][1]}
+            stale |= {o for g in ours if not g.pool for o in g.contributors if was.get(f"moments {o}") != want[f"moments {o}"]}
+    names, left, changed = pipe.db.user_names(), set(due), set(stale)
+
+    def noted():
+        for u in [u for u, (_, keys) in state.items() if not left & keys]:  # a run that is broken off goes on from here
+            want, _ = state.pop(u)
+            pipe.withdraw_unlisted(u)
+            pipe.conn.execute("INSERT INTO almanac.watched (user_id, state, since) VALUES (%s,%s,%s) ON CONFLICT (user_id) DO UPDATE SET state=excluded.state, since=excluded.since, at=now()", (u, json.dumps(want), pipe.settings.date_floor))
+    noted()
     for n, (key, g) in enumerate(due.items()):
         if not step(n, len(due), " and ".join(names.get(m, "?") for m in g.members) if g.source != "album" else "a shared album"):
             return None
-        report(g.source, len(g.members), pipe.build(g, 0))
-        left.pop(key)
-        for u in [u for u, (_, keys) in state.items() if not left.keys() & set(keys)]:  # a run that is broken off goes on from here
-            now, _ = state.pop(u)
-            pipe.withdraw_unlisted(u)
-            pipe.conn.execute("INSERT INTO almanac.watched (user_id, state, since) VALUES (%s,%s,%s) ON CONFLICT (user_id) DO UPDATE SET state=excluded.state, since=excluded.since, at=now()", (u, now, pipe.settings.date_floor))
-    if due:  # when everybody's occasions are known, also those of the others who were there
-        for g in pipe.groups():
-            if not step(len(due), len(due), "trips taken together"):
-                return None
-            if lend.auto(pipe, g):
-                for x in pipe.groups():
-                    if (x.source, x.members) == (g.source, g.members):
-                        pipe.build_trips(x)
-    return len(due)
+        report(g.source, len(g.members), pipe.build(g, 0, changed=stale))
+        left.remove(key)
+        noted()
+    return (set(due), changed) if due else 0
 
 
 def look(pipe) -> None:
@@ -154,7 +219,7 @@ def straight(pipe, dsn: str | None) -> bool:
 
 def run(settings, db, conn, every: int | None = None, once: bool = False, connect=None) -> None:
     """every: seconds between two looks for changes, and between two runs by themselves; None: as an admin chose on the page. connect: see soon."""
-    stop, built, worked, looked, gets, grew = threading.Event(), None, None, 0.0, None, None
+    stop, built, worked, looked, gets, grew, news = threading.Event(), None, None, 0.0, None, None, 0
     if threading.current_thread() is threading.main_thread():
         for s in (signal.SIGTERM, signal.SIGINT):
             signal.signal(s, lambda *_: stop.set())
@@ -169,15 +234,15 @@ def run(settings, db, conn, every: int | None = None, once: bool = False, connec
         pay = bool(pipe.settings.auto) and over(worked, pipe.settings.every_hours * 3600) and not any(r["asked_by"] is None for r in work.opened(conn))
         # Sorting is free and does not wait for the paid work, nor for a run that waits for a person.
         if not work.busy(conn) and (over(built, pipe.settings.look_every * 60) or pay):
-            pipe, built = Pipeline(settings, db, conn), time.monotonic()  # a new one each time: it remembers libraries
-            build(pipe)
+            pipe, built = pipe.anew(), time.monotonic()  # a new one each time: it remembers libraries
+            news += bool(build(pipe))
             if pay:
                 worked = time.monotonic()
                 busy = work.by_itself(pipe, people(pipe)) is not None
-        if grew != (now := (built, conn.execute("SELECT max(ended_at) FROM almanac.work").fetchone()[0])):  # after new photos, scores or words
+        if grew != (now := (news, conn.execute("SELECT max(ended_at) FROM almanac.work").fetchone()[0])):  # after new photos, scores or words
             live.follow(pipe)
             grew = now
-        if gets != (now := (pipe.settings.gets, built)):  # after new photos and names, or another choice: who was there and has no album yet
+        if gets != (now := (pipe.settings.gets, news, conn.execute("SELECT md5(string_agg(id, ',' ORDER BY id)) FROM almanac.trip WHERE status='published'").fetchone()[0])):  # after new photos, names or albums, or another choice: who was there and has no album yet
             readers.all_follow(pipe)
             gets = now
         if time.monotonic() - looked > LOOK:

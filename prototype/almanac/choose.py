@@ -526,16 +526,21 @@ def _beside(conn, known: dict[str, Photo], told: set) -> None:
             p.occasion, p.weight = same[p.moment].occasion, same[p.moment].weight
 
 
+def read_labels(pipe, moments: set, labels: dict) -> None:
+    """Fills labels, {moment: activities}, with those that are not in it yet."""
+    if todo := moments - labels.keys() - {None}:
+        new = detect.current_all(pipe.conn, todo)
+        labels |= {m: detect.labels(new.get(m, {})).get("activity", {}).get("yes", []) for m in todo}
+
+
 def about(pipe, photos: list[Photo], labels: dict) -> dict[str, list[str]]:
     """{occasion: what the trip was about that went on there}, from the labels; and mark the photos of this trip that show it, as this
     server sees it. labels: {moment: activities}, filled here and kept from trip to trip."""
     fits = lambda a: a not in RULES["not_about"] and (a in RULES["about"] or a.split("/")[0] in RULES["about"])
     went, names = {}, taxonomy.names()
     here = {p.moment for p in photos} - {None}
-    new = detect.current_all(pipe.conn, here - labels.keys())
+    read_labels(pipe, here, labels)
     for m in here:
-        if m not in labels:
-            labels[m] = detect.labels(new.get(m, {})).get("activity", {}).get("yes", [])
         if some := [a for a in labels[m] if a in names and fits(a)]:
             went[m] = some
     for p in photos:
@@ -590,6 +595,7 @@ def run(pipe, trips: list[str], decided: bool = False, fresh: bool = False, cove
     labels: dict = {}
     for (members, source), some in of.items():
         known = look(pipe, members, source, sorted({a for _, ids, *_ in some for a in ids}))
+        read_labels(pipe, {p.moment for p in known.values()}, labels)  # for all trips at once
         weigh(conn, members, source, known)
         key = {str(a) for a, in conn.execute("SELECT DISTINCT unnest(c.photos) FROM almanac.caption c JOIN almanac.trip t ON t.id = c.trip_id WHERE c.kind='photo' AND t.members=%s AND t.source=%s", (list(members), source))}
         every = [UUID(a) for a in known]

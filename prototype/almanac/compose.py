@@ -336,6 +336,7 @@ class Composer:
             by = self.db.album_owner(album)
             if words.get(album) is False or not by or not self.pipe.cloud_allowed(by) or not name.strip():
                 continue
+            ids = {UUID(x) for x in ids}
             if mine := ids & day.keys() if words.get(album) else linked.about(day, ids):
                 taken = [{"start": a.astimezone(timezone.utc), "end": b.astimezone(timezone.utc), "spot": spot and tuple(spot)} for a, b, spot in self.conn.execute(
                     "SELECT m.starts_at, m.ends_at, m.context->'spot' FROM almanac.moment m WHERE EXISTS (SELECT 1 FROM almanac.moment_asset a WHERE a.moment_id = m.id AND a.asset_id = ANY(%s))", (list(mine),))]
@@ -624,6 +625,7 @@ class Composer:
             kept, dropped = {r["id"] for r in rows}, set()
             gone = [i for i in was if i not in kept]
             self.conn.execute("DELETE FROM almanac.caption WHERE id = ANY(%s)", (gone,))
+            new = []
             for r in sorted(rows, key=lambda r: bool(r["on"])):  # what others build on comes first
                 on = [i for i in r["on"] if i in kept]
                 card, basis = r["card"], {m: sheets[m] for m in sorted(r["basis"])}
@@ -632,10 +634,13 @@ class Composer:
                 if _facts(old_card) != _facts(card) or old_sha != r["sha"] or any(basis.get(m) != sha for m, sha in old_sheets.items()) or not dropped.isdisjoint(r["on"]) or len(on) < len(r["on"]):
                     if self.conn.execute("DELETE FROM almanac.caption_text WHERE caption_id=%s", (r["id"],)).rowcount:
                         dropped.add(r["id"])
-                self.conn.execute("INSERT INTO almanac.caption (id, trip_id, part_id, kind, position, moments, photos, owners, builds_on, card, people, sha, sheets, level, names, signs) "
-                                  "VALUES (%s,%s,%s,%s,%s,%s,%s::uuid[],%s::uuid[],%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (id) DO UPDATE SET part_id=excluded.part_id, position=excluded.position, "
-                                  "moments=excluded.moments, photos=excluded.photos, owners=excluded.owners, builds_on=excluded.builds_on, card=excluded.card, people=excluded.people, sha=excluded.sha, sheets=excluded.sheets, level=excluded.level, names=excluded.names, signs=excluded.signs, stopped=NULL",
-                                  (r["id"], root, r["part"], r["kind"], r["position"], r["moments"], r["photos"], r["owners"], on, Jsonb(card), Jsonb(r["names"]), r["sha"], Jsonb(basis), level, self.names, self.signs))
+                new.append((r["id"], root, r["part"], r["kind"], r["position"], r["moments"], r["photos"], r["owners"], on, Jsonb(card), Jsonb(r["names"]), r["sha"], Jsonb(basis), level, self.names, self.signs))
+            says = "part_id position moments photos owners builds_on card people sha sheets level names signs".split()
+            with self.conn.cursor() as cur:  # only what is different is written
+                cur.executemany("INSERT INTO almanac.caption AS c (id, trip_id, part_id, kind, position, moments, photos, owners, builds_on, card, people, sha, sheets, level, names, signs) "
+                                "VALUES (%s,%s,%s,%s,%s,%s,%s::uuid[],%s::uuid[],%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (id) DO UPDATE SET "
+                                + ", ".join(f"{x}=excluded.{x}" for x in says) + ", stopped=NULL WHERE c.stopped IS NOT NULL OR "
+                                f"({', '.join('c.' + x for x in says)}) IS DISTINCT FROM ({', '.join('excluded.' + x for x in says)})", new)
 
     def ask(self, root: str, voice: str, prompt: str, sample: dict[str, int] | None = None, kinds=ALL) -> int:
         """Queue the writing in one voice, and note when. sample: how many of each kind, spread over the trip; then albums are built on what is written already."""

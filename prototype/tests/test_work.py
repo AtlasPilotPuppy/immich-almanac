@@ -158,6 +158,7 @@ def test_only_the_people_and_the_days_that_were_asked_for(world, admin):  # noqa
 
 def test_nothing_starts_by_itself_unless_an_admin_said_so(world, admin, monkeypatch):  # noqa: F811
     monkeypatch.setattr(watch, "Pipeline", lambda *_: world.pipe)
+    monkeypatch.setattr(world.pipe, "anew", lambda: world.pipe)
     model = All()
     watch.run(world.settings, world.pipe.db, world.conn, once=True)
     assert not work.shown(world.pipe) and not world.conn.execute("SELECT 1 FROM almanac.job LIMIT 1").fetchone()

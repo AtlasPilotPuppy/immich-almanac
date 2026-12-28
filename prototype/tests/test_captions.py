@@ -223,6 +223,21 @@ def run(world, provider):
         worker.handle(world.conn, world.settings, {"p": provider}, queue, job)
 
 
+def test_laying_out_again_writes_only_what_differs(world):
+    tid, rows = written(world), lambda: dict(world.conn.execute("SELECT id, xmin::text FROM almanac.caption").fetchall())
+    composer = compose.Composer(world.pipe)
+    composer.compose(tid)
+    before = rows()
+    composer.compose(tid)
+    assert len(before) > 1 and rows() == before
+    one = min(before)
+    world.conn.execute("UPDATE almanac.caption SET stopped='settings' WHERE id=%s", (one,))
+    marked = rows()
+    composer.compose(tid)
+    assert {i for i, x in rows().items() if marked[i] != x} == {one}, "what stopped it is forgotten, so that it is tried again"
+    assert world.conn.execute("SELECT stopped FROM almanac.caption WHERE id=%s", (one,)).fetchone()[0] is None
+
+
 def test_from_allowed_sets_to_the_words_of_an_album(world):
     tid, writer = written(world), Writer()
     run(world, writer)

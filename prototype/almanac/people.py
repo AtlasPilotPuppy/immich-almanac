@@ -38,6 +38,15 @@ def _first(name: str) -> str:
 def own_names(pipe, all_: bool = False) -> dict[tuple[UUID, UUID], str]:
     """Names given here, unless that person was changed in Immich since. Only what the owner of the library said; all_: also what others call a
     face there. Those are for showing, never for who was on a trip or who gets an album."""
+    return pipe.db.kept(("given", all_), lambda: _own_names(pipe, all_))
+
+
+def own_faces(pipe, owner: UUID, since) -> list[tuple[str, str, str]]:
+    """(photo, person, name) in this library, by the names its owner gave."""
+    return pipe.db.kept(("own faces", owner, since), lambda: pipe.db.named_faces(owner, since, {p: n for (x, p), n in own_names(pipe).items() if x == owner}))
+
+
+def _own_names(pipe, all_: bool) -> dict[tuple[UUID, UUID], str]:
     later = pipe.db.persons_changed()
     return {(o, p): n for o, p, n, at in pipe.conn.execute("SELECT owner_id, person, name, at FROM almanac.person_name WHERE said_by IS NULL OR %s", (all_,)) if not (later.get((o, p)) and later[o, p] > at)}
 

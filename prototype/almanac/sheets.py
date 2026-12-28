@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image, ImageDraw, ImageOps
@@ -25,6 +26,31 @@ def cut_out(path, box, side=250) -> bytes:
     out = io.BytesIO()
     ImageOps.fit(image, (side, side)).save(out, "JPEG", quality=85)
     return out.getvalue()
+
+
+class Files:
+    """Which pictures can be opened. One that could is asked for again only after a day, one that could not each time: a big library has a hundred thousand of
+    them, and looking for each costs more than all the rest of a sort. Some of the known ones are looked for each time, so that a folder that went away is noticed."""
+    AGAIN, SOME = 86400, 50
+
+    def __init__(self):
+        self._good: set[int] = set()  # the hash of each path: the paths of a whole server take a lot of room
+        self._since = time.monotonic()
+
+    def readable(self, paths) -> list[bool]:
+        if time.monotonic() - self._since > self.AGAIN:
+            self._good, self._since = set(), time.monotonic()
+        paths = list(paths)
+        good = [bool(p) and hash(p) in self._good for p in paths]
+        known = [i for i, ok in enumerate(good) if ok]
+        if known and not any(readable([paths[i] for i in known[::len(known) // self.SOME + 1]])):
+            self._good, good = set(), [False] * len(paths)
+        todo = [i for i, ok in enumerate(good) if not ok]
+        for i, ok in zip(todo, readable([paths[i] for i in todo]) if todo else ()):
+            good[i] = ok
+            if ok:
+                self._good.add(hash(paths[i]))
+        return good
 
 
 def readable(paths) -> list[bool]:

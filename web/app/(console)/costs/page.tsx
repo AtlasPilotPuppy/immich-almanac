@@ -1,4 +1,5 @@
 "use client";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useState } from "react";
 import { Calculator, Loader2 } from "lucide-react";
@@ -7,11 +8,16 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Columns, Ranked, Spending, UsageTable } from "@/components/charts";
 import { AskFor, Said, useCredits, useMoney } from "@/components/credits";
 import { StateBadge } from "@/components/run";
 import { tell, useApi, useHome, type Usage } from "@/lib/api";
 import { count, model, num, span, usd, when } from "@/lib/format";
+
+// The numbers come first; what draws the charts is a big script of its own.
+const Spending = dynamic(() => import("@/components/charts").then((m) => m.Spending), { ssr: false, loading: () => <Skeleton className="h-80" /> });
+const Ranked = dynamic(() => import("@/components/charts").then((m) => m.Ranked), { ssr: false, loading: () => <Skeleton className="h-52" /> });
+const Columns = dynamic(() => import("@/components/charts").then((m) => m.Columns), { ssr: false, loading: () => <Skeleton className="h-52" /> });
+const UsageTable = dynamic(() => import("@/components/charts").then((m) => m.UsageTable), { ssr: false, loading: () => <Skeleton className="h-40" /> });
 
 type Whole = { images: number; per_million_images: number; rows: { step: string; by: string; sends: string; n: number; of: string; each: number; usd: number; per_million_images: number }[] };
 

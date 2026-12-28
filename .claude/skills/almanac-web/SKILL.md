@@ -31,6 +31,7 @@ Read `web/AGENTS.md`: this Next is newer than what you know, its docs are in `we
 - Works at 390 pixels, with a thumb, with the keyboard, in dark mode. Icons alone get an `aria-label`. No link inside a link.
 - Say why: why a photo is out, why something waits and for whom, what it costs before it does. An undo beside what was done.
 - Colours have a meaning (`globals.css`); never only a colour. Charts with Recharts, from the palette there.
-- Lists of photos load small pictures and only what is in view.
+- Lists of photos load small pictures and only what is in view. Long lists come in pages: `usePages` with `More` on the page, `skip` and `next` on the server (`Site.listed`), and the
+  search and order are the server's too. What is further down or opens on a click comes with `next/dynamic` or `Near`; its options must be written out in place, or the build stops.
 
 Then check as in the skill `almanac-test`.

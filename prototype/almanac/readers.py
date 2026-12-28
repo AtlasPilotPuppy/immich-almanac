@@ -24,12 +24,13 @@ def seen(pipe, trip: str) -> tuple[dict[UUID, int], list[dict]]:
     or their own photos were taken at the same time and place. An account counts only by a name that the owner of the photo gave: a name from
     another library must not open an album. For guests, whom a person picks by hand, every name is a help."""
     members, first = pipe.conn.execute("SELECT members, first_day FROM almanac.trip WHERE id=%s", (trip,)).fetchone()
+    first = min(first, pipe.settings.date_floor)  # the same for all trips, so that the names are read once for all of them
     ids, known, users = defaultdict(set), accounts(pipe), pipe.db.user_names()
     for a, o in pipe.conn.execute("SELECT a.asset_id::text, m.owner_id FROM almanac.trip_moment x JOIN almanac.moment m ON m.id = x.moment_id JOIN almanac.moment_asset a ON a.moment_id = m.id WHERE x.trip_id=%s AND a.left_out IS NULL", (trip,)):
         ids[o].add(a)
     given, there, others, faces = people.own_names(pipe), defaultdict(set), defaultdict(set), {}
     for o, photos in ids.items():
-        for a, _, name in pipe.db.named_faces(o, first, {p: n for (x, p), n in given.items() if x == o}):
+        for a, _, name in people.own_faces(pipe, o, first):
             if a in photos and (u := known.get(people._first(name))) and u not in members:
                 there[u].add(a)
         for a, p, name in pipe.db.named_faces(o, first):
@@ -78,7 +79,8 @@ def follow(pipe, trip: str) -> bool:
 
 
 def all_follow(pipe) -> int:
-    return sum(follow(pipe, t) for t, in pipe.conn.execute("SELECT id FROM almanac.trip WHERE status='published' AND source <> 'album' ORDER BY id").fetchall())
+    with pipe.db.once():
+        return sum(follow(pipe, t) for t, in pipe.conn.execute("SELECT id FROM almanac.trip WHERE status='published' AND source <> 'album' ORDER BY id").fetchall())
 
 
 def choose(pipe, user: UUID, trip: str, who: UUID, yes: bool) -> None:

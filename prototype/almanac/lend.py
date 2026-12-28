@@ -91,10 +91,10 @@ def near(pipe, tid: str) -> dict[UUID, list[UUID]]:
         far, long = IN_CITY if x["state"] in CITIES else NEAR
         k = np.abs(when - x["utc"].timestamp()) <= long.total_seconds()
         return bool(k.any()) and float(km(np.array((x["lat"], x["lon"]), float), at[k]).min()) <= far
-    users, seen, given = pipe.db.user_names(), set(), people.own_names(pipe)
+    users, seen, since = pipe.db.user_names(), set(), min(first, pipe.settings.date_floor)
     names = {users[m].split()[0].casefold() for m in members if users.get(m, "").strip()}
     for o in {o for o, _ in sets}:  # by the names they gave themselves: a name from another library decides nothing about their photos
-        seen |= {UUID(a) for a, _, name in pipe.db.named_faces(o, first, {p: n for (x, p), n in given.items() if x == o}) if name.split()[:1] and name.split()[0].casefold() in names}
+        seen |= {UUID(a) for a, _, name in people.own_faces(pipe, o, since) if name.split()[:1] and name.split()[0].casefold() in names}
     for (o, _), ids in sets.items():
         known = {a: close(shots[a]) for a in ids if a in shots and shots[a]["lat"] is not None}
         # Of one occasion all, if most of it was with them: a phone does not write down the place of every photo.

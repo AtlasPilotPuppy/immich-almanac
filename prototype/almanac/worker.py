@@ -305,6 +305,32 @@ def handle(conn, settings, providers, queue: Queue, job: Job) -> None:
         queue.fail(job, f"{type(e).__name__}: {e}", retry_in=30)
 
 
+class Door:
+    """Where threads with nothing to do wait. Only one of them looks for work, with one question for all kinds, and wakes the others when there is some:
+    a dozen that each look for themselves keep the database busy day and night."""
+    EVERY = 3  # seconds
+
+    def __init__(self, kinds: list[str], stop: threading.Event):
+        self.kinds, self.stop, self._looks, self._some, self.buried = kinds, stop, threading.Lock(), threading.Condition(), 0.0
+
+    def wait(self, queue: Queue) -> None:
+        if not self._looks.acquire(blocking=False):
+            with self._some:
+                self._some.wait(self.EVERY * 10)  # not for ever: who looks may have lost the database
+            return
+        try:
+            while True:
+                if time.monotonic() - self.buried > 60:
+                    queue.bury()
+                    self.buried = time.monotonic()
+                if self.stop.wait(self.EVERY) or queue.waiting(self.kinds):
+                    break
+        finally:
+            self._looks.release()
+            with self._some:
+                self._some.notify_all()
+
+
 def run(settings: Settings, dsn: str, providers, workers: int = 12, once: bool = False) -> None:
     """Work until stopped, or with once=True until nothing is ready."""
     stop = threading.Event()
@@ -312,19 +338,19 @@ def run(settings: Settings, dsn: str, providers, workers: int = 12, once: bool =
         for s in (signal.SIGTERM, signal.SIGINT):
             signal.signal(s, lambda *_: stop.set())
 
-    def loop(kinds):
+    def loop(door):
         while not stop.is_set():
             try:
                 with psycopg.connect(dsn, autocommit=True) as conn:
                     queue = Queue(conn)
                     while not stop.is_set():
-                        job = next((j for k in kinds if (j := queue.claim(k, lease_seconds=LEASE))), None)
+                        job = next((j for k in door.kinds if (j := queue.claim(k, lease_seconds=LEASE))), None)
                         if job:
                             handle(conn, settings, providers, queue, job)
                         elif once:
                             return
                         else:
-                            stop.wait(3)
+                            door.wait(queue)
             except psycopg.OperationalError:  # the database restarted
                 if once:
                     raise
@@ -340,8 +366,9 @@ def run(settings: Settings, dsn: str, providers, workers: int = 12, once: bool =
             except psycopg.Error:
                 stop.wait(5)
     # Albums one at a time: they must not wait behind hundreds of detections, nor race each other.
-    threads = [threading.Thread(target=loop, args=(["lend", "publish", "mail", "stack", "note", "name", "face"],))]
-    threads += [threading.Thread(target=loop, args=(["detect", "caption", "weigh", "score"],)) for _ in range(workers)]
+    threads = [threading.Thread(target=loop, args=(Door(["lend", "publish", "mail", "stack", "note", "name", "face"], stop),))]
+    models = Door(["detect", "caption", "weigh", "score"], stop)
+    threads += [threading.Thread(target=loop, args=(models,)) for _ in range(workers)]
     threads.append(threading.Thread(target=beat, daemon=True))
     for t in threads:
         t.start()
