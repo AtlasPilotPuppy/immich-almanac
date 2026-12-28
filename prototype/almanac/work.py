@@ -294,7 +294,8 @@ UNSEEN = """ AND NOT EXISTS (SELECT 1 FROM almanac.answer a, LATERAL (SELECT ARR
 
 DUE = """SELECT DISTINCT a.asset_id FROM almanac.trip_asset a JOIN almanac.moment_asset x USING (asset_id) JOIN almanac.moment m ON m.id = x.moment_id WHERE a.trip_id = ANY(%s)
          AND m.owner_id = ANY(%s) AND x.left_out IS NULL AND (a.value IS NULL OR a.value >= %s) AND NOT EXISTS (SELECT 1 FROM almanac.photo_score s WHERE s.asset_id = a.asset_id AND
-         (s.draft IS NOT NULL OR s.stopped_by IS NOT NULL)) AND NOT EXISTS (SELECT 1 FROM almanac.photo_mark k WHERE k.asset_id = a.asset_id AND k.said ? 'keep')"""
+         (s.draft IS NOT NULL OR s.stopped_by IS NOT NULL)) AND NOT EXISTS (SELECT 1 FROM almanac.photo_mark k WHERE k.asset_id = a.asset_id AND k.said ? 'keep')
+         AND NOT EXISTS (SELECT 1 FROM almanac.passed_over o WHERE o.asset_id = a.asset_id)"""
 
 
 def _ready(c, run: dict) -> list[UUID]:
@@ -359,7 +360,7 @@ def price(pipe, run: dict, exact: bool = False) -> dict:
         nonlocal guessed
         if n[k] and model:
             guessed += more[k] * each
-            rows.append({"key": k, "step": step, "what": what, "by": model if isinstance(model, str) else " and ".join(model), "n": n[k], "of": of, "usd": n[k] * each,
+            rows.append({"key": k, "step": step, "what": what, "by": model if isinstance(model, str) else " and ".join(model), "n": n[k], "guess": more[k], "of": of, "usd": n[k] * each,
                          "later": n[k] * each * (s.models[model].batch if isinstance(model, str) else 1.0)})
     if "score" in run["steps"] and score.judges(s):
         add("score", "Score photos", "score", score.judges(s), score.usd(s), "photos")

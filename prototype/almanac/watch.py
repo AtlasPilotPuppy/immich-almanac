@@ -268,6 +268,9 @@ def run(settings, db, conn, every: int | None = None, once: bool = False, connec
         work.alive(conn, "runner", {"writes": bool(dsn)})
         pipe.settings = instance.over(settings, conn)
         mended(pipe)
+        if time.monotonic() - getattr(pipe.files, "settled", -LOOK) >= LOOK:
+            pipe.files.settled = time.monotonic()
+            score.settle(pipe)
         busy = work.tick(pipe, print) or straight(pipe, dsn)
         over = lambda last, seconds: last is None or time.monotonic() - last > (every or seconds)
         pay = bool(pipe.settings.auto) and over(worked, pipe.settings.every_hours * 3600) and not any(r["asked_by"] is None for r in work.opened(conn))

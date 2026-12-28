@@ -37,10 +37,10 @@ export type Usage = {
 };
 
 /** Every photo of the server once. usd: for what is still to send; rest_usd: a guess for what is not sorted yet; older: a guess for the years not sorted yet. */
-export type Fate = "sent" | "to_send" | "repeat" | "no_memory" | "misdated" | "private" | "ordinary" | "weak" | "older" | "rest";
+export type Fate = "sent" | "to_send" | "repeat" | "no_memory" | "misdated" | "private" | "ordinary" | "weak" | "older" | "rest" | "people" | "archived";
 /** {person: {what: {month: photos}}}. "2011" without a month: only the year is known. "": not even that. */
 export type Counted = { at: string; since: string; n: Record<string, Record<string, Record<string, number>>> };
-export type Reach = { images: number; sorted: number; at: string; since: string; n: Partial<Record<Fate, number>>; usd: number; rest_usd: number; held: { trips: number; other: number; others: number }; older: { send: number; usd: number } };
+export type Reach = { images: number; sorted: number; at: string; since: string; n: Partial<Record<Fate, number>>; usd: number; rest_usd: number; todo: Record<Step, { n: number; usd: number }>; held: { trips: number; other: number; others: number }; older: { send: number; usd: number } };
 
 export type Purse = { left: number; short: boolean; need: number };
 export type Asked = {

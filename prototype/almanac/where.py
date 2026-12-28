@@ -98,11 +98,11 @@ def photos(pipe, user: UUID, lib: Library, body: dict, only: set | None = None) 
 
 
 COUNTED = 60  # seconds until the overview counts again
-FATE = ("sent", "to_send", "repeat", "weak", "ordinary", "no_memory", "misdated", "private", "later")  # what became of a photo: always one of these
+FATE = ("sent", "to_send", "repeat", "weak", "ordinary", "no_memory", "misdated", "private", "people", "archived", "later")  # what became of a photo: always one of these
 FATES = """SELECT m.owner_id, to_char(m.starts_at, 'YYYY-MM'), CASE WHEN p.asset_id IS NOT NULL THEN 'sent' WHEN a.left_out IN ('maybe private','kept private') THEN 'private'
-      WHEN a.left_out = %(lost)s THEN 'misdated' WHEN a.left_out IS NOT NULL THEN 'no_memory' WHEN a.asset_id = ANY(%(due)s) THEN 'to_send' WHEN a.behind IS NOT NULL THEN 'repeat' WHEN x.asset_id IS NOT NULL THEN 'weak' ELSE 'ordinary' END,
+      WHEN a.left_out = %(lost)s THEN 'misdated' WHEN a.left_out IS NOT NULL THEN 'no_memory' WHEN a.asset_id = ANY(%(due)s) THEN 'to_send' WHEN a.behind IS NOT NULL OR o.why = 'alike' THEN 'repeat' WHEN o.why = 'people' THEN 'people' WHEN x.asset_id IS NOT NULL THEN 'weak' ELSE 'ordinary' END,
       count(*), count(*) FILTER (WHERE a.left_out IS NULL AND a.behind IS NULL), count(x.asset_id), count(a.left_out)
-    FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id LEFT JOIN almanac.photo_score p ON p.asset_id = a.asset_id AND p.draft IS NOT NULL
+    FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id LEFT JOIN almanac.photo_score p ON p.asset_id = a.asset_id AND p.draft IS NOT NULL LEFT JOIN almanac.passed_over o ON o.asset_id = a.asset_id
       LEFT JOIN (SELECT DISTINCT x.asset_id FROM almanac.trip_asset x JOIN almanac.trip t ON t.id = x.trip_id WHERE t.status <> 'refused') x ON x.asset_id = a.asset_id GROUP BY 1, 2, 3"""
 
 
@@ -119,10 +119,15 @@ def counted(pipe, due: list[UUID]) -> dict[str, dict[str, dict[str, int]]]:
     for owner, month, n, placed, camera in pipe.db.month_facts():
         x = out[str(owner)]
         x["all"][month], x["placed"][month], x["camera"][month] = n, placed, camera
+    away = pipe.db.put_away()  # what somebody archived in Immich is left alone, so it never waits to be sorted
+    known = {a for a, in pipe.conn.execute("SELECT asset_id FROM almanac.moment_asset WHERE asset_id = ANY(%s)", ([a for _, _, a in away],))}
+    for owner, month, asset in away:
+        if asset not in known:
+            out[str(owner)]["archived"][month] += 1
     for x in out.values():
         over = 0  # an occasion counts in the month it began, so a few of its photos may be of the next one
         for month in sorted({*x["all"], *x["done"]}):
-            left = x["all"][month] - x["done"][month] - over
+            left = x["all"][month] - x["done"][month] - x["archived"][month] - over
             x["later"][month], over = max(0, left), max(0, -left)
         del x["done"]
     began = dict(pipe.conn.execute("SELECT a.asset_id, to_char(m.starts_at, 'YYYY-MM') FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.left_out=%s AND NOT EXISTS "

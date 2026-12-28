@@ -50,6 +50,12 @@ def usd(settings) -> float:
 def waiting(pipe, user: UUID, trips: list[str] | None = None, owners=None) -> list[tuple[UUID, UUID]]:
     """[(photo, owner)] of trips nobody has scored, newest first: only photos of people on the trip who share their libraries and allow
     cloud models. One that was stopped waits again only for whoever stopped it, or its owner, and never for the setting (owners). What others put into a shared album is sent only where the server was told so (send_shared), and with its owner's yes. Nothing a person has judged or decided on: a score would change nothing."""
+    rows, _, best = _sifted(pipe, user, trips, owners)
+    return [r for r in rows if r[0] in best]
+
+
+def _sifted(pipe, user: UUID, trips, owners) -> tuple[list[tuple[UUID, UUID]], set[UUID], set[UUID]]:
+    """([(photo, owner)] nobody has scored, those of them that may go, those that do: one of each view)."""
     shared = pipe.settings.send_shared
     found = pipe.conn.execute(
         """SELECT a.asset_id, m.owner_id, m.id, max(a.value) FROM almanac.trip_asset a JOIN almanac.trip t ON t.id = a.trip_id
@@ -69,7 +75,33 @@ def waiting(pipe, user: UUID, trips: list[str] | None = None, owners=None) -> li
     also = held | {i for o in may for s in pipe.library(o, vectors=False).shots() if held & set(s) for i in s}
     left = {r[0] for r in rows if str(r[0]) not in also}
     best = _one_of_each(pipe, [r for r in found if r[0] in left])
-    return [r for r in rows if r[0] in best]
+    return rows, left, best
+
+
+OPEN = """SELECT DISTINCT a.asset_id FROM almanac.trip_asset a JOIN almanac.trip t ON t.id = a.trip_id JOIN almanac.moment_asset x USING (asset_id) JOIN almanac.moment m ON m.id = x.moment_id
+          WHERE m.owner_id = %s AND t.status <> 'refused' AND x.left_out IS NULL AND (a.value IS NULL OR a.value >= %s) AND NOT EXISTS (SELECT 1 FROM almanac.photo_score s WHERE s.asset_id = a.asset_id AND s.stopped_by IS NULL)"""
+
+
+def settle(pipe) -> int:
+    """Writes down which photos of trips a run passes over, and why, so that the page and every price count as the run does without comparing pictures.
+    Only for whom something changed since. Returns for how many people."""
+    c, n = pipe.conn, 0
+    for u, was, *now in c.execute("SELECT w.user_id, w.passed, w.at::text, (SELECT count(*) || ' ' || count(s.stopped_by) FROM almanac.photo_score s WHERE s.owner_id = w.user_id), "
+                                  "(SELECT max(k.said_at)::text FROM almanac.photo_mark k), (SELECT count(*) FROM almanac.quality_task q WHERE q.answer IS NOT NULL) FROM almanac.watched w").fetchall():
+        key = " ".join(str(x) for x in (*now, pipe.cloud_allowed(u), pipe.settings.send_shared))
+        if key == was:
+            continue
+        _, may, best = _sifted(pipe, u, None, {u})
+        why = {a: "alike" if a in may else "people" for a, in c.execute(OPEN, (u, choose.RULES["send"])) if a not in best}
+        with c.transaction():
+            had = dict(c.execute("SELECT asset_id, why FROM almanac.passed_over WHERE owner_id=%s", (u,)).fetchall())
+            c.execute("DELETE FROM almanac.passed_over WHERE asset_id = ANY(%s)", ([a for a, w in had.items() if why.get(a) != w],))
+            if new := [a for a, w in why.items() if had.get(a) != w]:
+                c.execute("INSERT INTO almanac.passed_over (asset_id, owner_id, why) SELECT a, %s, w FROM unnest(%s::uuid[], %s::text[]) AS x (a, w) ON CONFLICT (asset_id) DO UPDATE SET owner_id=excluded.owner_id, why=excluded.why",
+                          (u, new, [why[a] for a in new]))
+            c.execute("UPDATE almanac.watched SET passed=%s WHERE user_id=%s", (key, u))
+        n += 1
+    return n
 
 
 def _one_of_each(pipe, found: list[tuple]) -> set[UUID]:

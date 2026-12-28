@@ -159,7 +159,7 @@ class Admin:
             return old
         # What the numbers depend on. As long as that is the same, only new photos in Immich can change them, and those are looked for less often.
         mark = self.pipe.conn.execute("SELECT (SELECT max(at) FROM almanac.watched), (SELECT count(*) FILTER (WHERE draft IS NOT NULL) FROM almanac.photo_score), (SELECT max(said_at) FROM almanac.photo_mark), "
-                                      "(SELECT count(*) FROM almanac.moment_asset WHERE left_out IN ('maybe private','kept private')), %s::date", (self.pipe.settings.date_floor,)).fetchone()
+                                      "(SELECT count(*) FROM almanac.moment_asset WHERE left_out IN ('maybe private','kept private')), (SELECT count(*) FROM almanac.passed_over), %s::date", (self.pipe.settings.date_floor,)).fetchone()
         if old and mark == old[3] and now - old[4] < where.KEPT:
             self._facts = (now, *old[1:])
         else:
@@ -189,7 +189,8 @@ class Admin:
         images, floor = sum(n.values()), s.date_floor
         run = {"since": floor, "until": None, "people": list(self.pipe.db.user_names()), "steps": list(work.STEPS)}
         left, old = work.price(self.pipe, run), work.price(self.pipe, {**run, "since": date(1800, 1, 1), "until": floor})
-        self._reach = {"images": images, "sorted": images - n["older"] - n["rest"] - n["misdated"], "at": at.isoformat(), "since": floor.isoformat(), "n": {k: v for k, v in n.items() if v}, "usd": left["usd"] - left["guessed"], "rest_usd": left["guessed"],
+        self._reach = {"images": images, "sorted": images - n["older"] - n["rest"] - n["misdated"] - n["archived"], "at": at.isoformat(), "since": floor.isoformat(), "n": {k: v for k, v in n.items() if v}, "usd": left["usd"] - left["guessed"], "rest_usd": left["guessed"],
+                       "todo": {s: {"n": sum(r["n"] - r["guess"] for r in left["rows"] if r["step"] == s), "usd": sum(r["usd"] * (r["n"] - r["guess"]) / r["n"] for r in left["rows"] if r["step"] == s)} for s in work.STEPS},
                        "older": {"send": next((r["n"] for r in old["rows"] if r["key"] == "score"), 0), "usd": old["usd"]}}
         return {**self._reach, "held": self._held()}
 

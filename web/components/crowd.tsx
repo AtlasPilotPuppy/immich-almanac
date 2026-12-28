@@ -19,8 +19,9 @@ const SAY: Record<string, string> = { all: "Every image", kept: "The best frame 
 /** How far a photo is, in the order of the bar above: every photo is in one of them. */
 const STATES = [
   { key: "sent", name: "Sent to a model", of: ["sent"], colour: "var(--chart-1)" }, { key: "send", name: "Still to send", of: ["to_send"], colour: "var(--chart-4)" },
-  { key: "free", name: "Done without a model", of: ["repeat", "weak", "ordinary", "no_memory"], colour: "var(--chart-3)" }, { key: "private", name: "Held back", of: ["private"], colour: "var(--chart-7)" },
-  { key: "later", name: "Not sorted yet", of: ["later", "misdated"], colour: "color-mix(in oklab, var(--muted-foreground) 40%, var(--card))" }];
+  { key: "free", name: "Done without a model", of: ["repeat", "weak", "ordinary", "no_memory", "people"], colour: "var(--chart-3)" }, { key: "private", name: "Held back", of: ["private"], colour: "var(--chart-7)" },
+  { key: "later", name: "Not sorted yet", of: ["later"], colour: "color-mix(in oklab, var(--muted-foreground) 30%, var(--card))" },
+  { key: "aside", name: "Set aside", of: ["misdated", "archived"], colour: "color-mix(in oklab, var(--muted-foreground) 65%, var(--card))" }];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], COLOURS = 5, OTHERS = "others", FIRST = 1826;  // the first photo there is
 type Part = { key: string; name: string; colour: string; ids: string[]; whats: string[] };
 type Row = { at: string; name: string } & Record<string, number | string>;

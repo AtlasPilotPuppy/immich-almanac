@@ -297,6 +297,31 @@ def test_every_photo_is_counted_once(world, admin):  # noqa: F811
     assert sum(sum(x.get("sent", {}).values()) for x in by.values()) == now["n"]["sent"]
 
 
+def test_what_a_run_passes_over_is_not_counted_as_still_to_send(world, admin):  # noqa: F811
+    from almanac.quality import score
+    automatic(world, admin)
+    c, pipe = world.conn, world.pipe
+    run = {"since": world.settings.date_floor, "until": None, "people": watch.people(pipe), "steps": list(work.STEPS)}
+    real, was = score.choose.alike, len(work.due(pipe, run))
+    try:
+        score.choose.alike = lambda a, b: True  # every photo of an occasion looks like the first one
+        assert score.settle(pipe) and not score.settle(pipe), "worked out once, not at every look"
+        sent = {a for u in run["people"] for a, _ in score.waiting(pipe, u, owners={u})}
+        assert sent and set(work.due(pipe, run)) == sent and len(sent) < was, "the page counts what the run sends, and nothing else"
+        one = next(iter(sent))
+        owner = c.execute("SELECT m.owner_id FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.asset_id=%s", (one,)).fetchone()[0]
+        c.execute("INSERT INTO almanac.photo_mark (asset_id, said, said_by, said_at) VALUES (%s,%s,%s,now())", (one, Jsonb({"score": 5}), owner))
+        assert score.settle(pipe) and c.execute("SELECT why FROM almanac.passed_over WHERE asset_id=%s", (one,)).fetchone() == ("people",)
+    finally:
+        score.choose.alike = real
+    c.execute("UPDATE public.asset SET visibility='archive' WHERE id=%s", (one,))
+    c.execute("DELETE FROM almanac.moment_asset WHERE asset_id=%s", (one,))
+    admin._facts = None
+    r = admin.reach()
+    assert r["n"]["archived"] == 1 and r["n"].get("repeat") and not r["n"].get("rest") and sum(r["n"].values()) == r["images"], "what is archived does not wait to be sorted"
+    assert r["todo"]["score"]["n"] == r["n"]["to_send"] and abs(sum(x["usd"] for x in r["todo"].values()) - r["usd"]) < 1e-6
+
+
 # --- the free look ----------------------------------------------------------------------------------------------
 
 def test_the_free_look_has_its_own_clock(world, admin, monkeypatch):  # noqa: F811

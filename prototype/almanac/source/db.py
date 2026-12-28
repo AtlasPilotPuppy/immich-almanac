@@ -455,6 +455,10 @@ class ImmichDB:
         return self.conn.execute("""SELECT a."ownerId", to_char(a."localDateTime" AT TIME ZONE 'UTC', 'YYYY-MM'), count(*), count(e.latitude), count(e.make) FROM public.asset a LEFT JOIN public.asset_exif e ON e."assetId" = a.id
             WHERE a.type='IMAGE' AND a."deletedAt" IS NULL GROUP BY 1, 2""").fetchall()
 
+    def put_away(self) -> list[tuple[UUID, str, UUID]]:
+        """(owner, month, photo) of what somebody archived or locked in Immich."""
+        return self.conn.execute("""SELECT "ownerId", to_char("localDateTime" AT TIME ZONE 'UTC', 'YYYY-MM'), id FROM public.asset WHERE type='IMAGE' AND "deletedAt" IS NULL AND visibility <> 'timeline'""").fetchall()
+
     def file_months(self, ids: list) -> list[tuple[UUID, str, str, int | None, UUID]]:
         """(owner, month Immich has, file name, year in the folder, photo) of these photos."""
         return self.conn.execute("""SELECT "ownerId", to_char("localDateTime" AT TIME ZONE 'UTC', 'YYYY-MM'), "originalFileName", substring("originalPath" FROM 'Photos from ((?:19|20)[0-9]{2})/')::int, id
