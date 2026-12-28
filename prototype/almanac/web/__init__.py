@@ -26,7 +26,7 @@ from almanac.moments import describe
 from almanac.pipeline import EPOCH, Pipeline
 from almanac.publish import scores
 from almanac.quality import DIMENSIONS, FEELING, KINDS, QUESTIONS, SCALE, ask, score
-from almanac.sheets import cut_out
+from almanac.sheets import cut_out, kept
 from almanac.source.paths import map_path
 from almanac.web.access import Access
 from almanac.web.admin import Admin
@@ -498,21 +498,16 @@ class Site:
             return Path(path).read_bytes() if path and Path(path).is_file() else None
         if kind == "caps":
             row = next((r for r in self._written(only=key) if r[8]), None)
-            for file in (self.pipe.sheets / f"cap-{key}.jpg", self.pipe.sheets / f"{row[9][0]}.jpg") if row else ():
-                if file.is_file() and hashlib.sha256(data := file.read_bytes()).hexdigest() == row[8]:
-                    return data
-            return None
+            return (kept(self.pipe.sheets, f"cap-{key}", row[8]) or kept(self.pipe.sheets, row[9][0], row[8])) if row else None
         if kind != "sheets" or not re.fullmatch(r"[0-9a-f]{16}", key):
             return None
         c = self.pipe.conn
         row = c.execute("SELECT owner_id, sheet_sha FROM almanac.moment WHERE id=%s", (key,)).fetchone()
         shown = [r[0] for r in c.execute("SELECT asset_id FROM almanac.moment_asset WHERE moment_id=%s AND left_out IS NULL", (key,))]
         ok = bool(row) and row[0] in self.may_send()
-        path = self.pipe.sheets / f"{key}.jpg"
-        if not ok or not shown or not path.is_file() or not set(shown) <= self.pipe.db.visible_to(self.user, shown):
+        if not ok or not shown or not set(shown) <= self.pipe.db.visible_to(self.user, shown):
             return None
-        data = path.read_bytes()  # and only the very file that was drawn from those photos
-        return data if hashlib.sha256(data).hexdigest() == row[1] else None
+        return kept(self.pipe.sheets, key, row[1])  # and only the very file that was drawn from those photos
 
     def _tagged(self, trip: str) -> tuple[bool, bool, list[UUID]]:
         """(this person may see the tags of a trip, and correct them, who was on it). Those who share one library do both. In an album

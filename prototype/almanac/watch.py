@@ -23,6 +23,7 @@ from almanac.similarity import raw
 from almanac.source.direct import Direct
 from almanac.quality import ask, score
 
+MENDS = 600      # seconds between two looks whether every contact sheet is there
 SORT_TURN = 600  # seconds of sorting while a run stands still
 RULES = "8:"  # another number sorts every library once more: what a photo needs to count has changed, or what is noted of a trip
 NIGHT = timedelta(hours=3)  # the first look after this time of day sorts everything once more
@@ -172,6 +173,10 @@ def look(pipe) -> None:
         score.use(pipe, u)
     known.plan(pipe)
     heard.look(pipe)
+    if time.monotonic() - getattr(pipe.files, "mended", -MENDS) >= MENDS:
+        pipe.files.mended = time.monotonic()
+        if n := pipe.mend():
+            print("sheets drawn again", n)
 
 
 def money(pipe) -> None:

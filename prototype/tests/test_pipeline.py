@@ -125,7 +125,7 @@ def test_nothing_is_sent_without_consent_a_look_and_the_same_picture(world, dsn)
     first, second = sets[0], sets[1]
     assert site.post("look", {"to": ["p"], "allow": {first["id"]: "0" * 64}, "refuse": []})["queued"] == 0  # not the picture shown
     assert site.post("look", {"to": ["p"], "allow": {m: s for m, s in everything.items() if m != second["id"]}, "refuse": [second["id"]]})["queued"] == len(sets) - 1
-    (pipe.sheets / f"{first['id']}.jpg").write_bytes(b"swapped")    # changed after the look
+    next(pipe.sheets.glob(f"{first['id']}-*")).write_bytes(b"swapped")    # changed after the look
     sent = work(world, dsn)
     assert len(sent.images) == 2 * (len(sets) - 2) and b"swapped" not in sent.images
     assert not {second["id"]} & {s["id"] for s in site.sets()}
@@ -518,7 +518,7 @@ def test_a_picture_is_shown_only_as_drawn_and_only_while_its_photos_are_visible(
     world.conn.execute("UPDATE public.asset SET visibility='locked' WHERE id=%s", (hidden,))
     assert world.pictures(site, trip["id"]) == shown - {hidden} and str(hidden) not in site.trips()[0]["cover"]  # the others stay
     one = site.sets()[0]
-    (pipe.sheets / f"{one['id']}.jpg").write_bytes(b"older")
+    next(pipe.sheets.glob(f"{one['id']}-*")).write_bytes(b"older")
     assert site.picture(f"sheets/{one['id']}.jpg") is None
 
 
@@ -992,22 +992,42 @@ def test_a_second_sort_writes_only_what_is_different(world):
     assert now[a] != changed[a] and {k: v for k, v in now.items() if k != a} == {k: v for k, v in changed.items() if k != a}
 
 
-def test_a_sheet_that_is_another_than_the_allowed_one_is_drawn_again(world):  # noqa: F811
+def test_sheets_that_are_gone_or_wrong_are_drawn_again_by_themselves(world):  # noqa: F811
     c, pipe = world.conn, world.pipe
     world.consent(world.a, world.b)
     pipe.build(world.group(), 20)
     trip, = c.execute("SELECT id FROM almanac.trip LIMIT 1").fetchone()
-    ids = [m for m, in c.execute("SELECT id FROM almanac.moment WHERE sheet_sha IS NOT NULL AND cardinality(tiles) > 0 ORDER BY id LIMIT 3")]
-    assert len(ids) == 3
-    c.execute("UPDATE almanac.moment SET upload='allowed', sheet_sha='old', allowed_sha='old', looked_by=NULL WHERE id = ANY(%s)", (ids,))
-    c.execute("UPDATE almanac.moment SET looked_by=%s WHERE id=%s", (world.a, ids[1]))
-    c.execute("UPDATE almanac.moment_asset SET left_out='maybe private' WHERE moment_id=%s AND asset_id = (SELECT tiles[1] FROM almanac.moment WHERE id=%s)", (ids[2], ids[2]))
-    for n, m in enumerate(ids):
-        c.execute("INSERT INTO almanac.caption (id, trip_id, part_id, kind, position, moments, photos, owners, builds_on, card, people, sha, stopped) "
-                  "VALUES (%s,%s,%s,'occasion',%s,%s,'{}','{}','{}','{}','{}','old','redrawn')", (f"{n:016x}", trip, trip, n, [m]))
-    assert pipe.mend([trip]) == 2 and pipe.mend(["another"]) == 0
+    rows = c.execute("SELECT id, sheet_sha FROM almanac.moment WHERE sheet_sha IS NOT NULL AND cardinality(tiles) > 0 ORDER BY id LIMIT 4").fetchall()
+    ids = [m for m, _ in rows]
+    c.execute("UPDATE almanac.moment SET upload='allowed', allowed_sha=sheet_sha, looked_by=NULL WHERE id = ANY(%s)", (ids,))
     look = lambda m: c.execute("SELECT upload, sheet_sha, allowed_sha FROM almanac.moment WHERE id=%s", (m,)).fetchone()
-    file = lambda m: hashlib.sha256((pipe.sheets / f"{m}.jpg").read_bytes()).hexdigest()
-    assert look(ids[0]) == ("allowed", file(ids[0]), file(ids[0])), "nobody looked at the sheet: the go-ahead was for the photos"
-    assert look(ids[1]) == ("waiting", file(ids[1]), None), "whoever looked is asked again"
-    assert look(ids[2]) == ("allowed", "old", "old"), "with a photo that is held back now nothing is drawn"
+    assert len(ids) == 4 and pipe.mend() == 0
+    # Gone, and overwritten: the same picture comes out, so nothing else changes.
+    next(pipe.sheets.glob(f"{ids[0]}-*")).unlink()
+    next(pipe.sheets.glob(f"{ids[1]}-*")).write_bytes(b"swapped")
+    assert pipe.mend() == 2 and pipe.mend() == 0
+    assert [look(m) for m in ids[:2]] == [("allowed", sha, sha) for _, sha in rows[:2]]
+    # Another picture comes out than was allowed.
+    c.execute("UPDATE almanac.moment SET sheet_sha='old', allowed_sha='old' WHERE id = ANY(%s)", (ids[2:],))
+    c.execute("UPDATE almanac.moment SET looked_by=%s WHERE id=%s", (world.a, ids[3]))
+    for n, m in enumerate(ids[2:]):
+        c.execute("INSERT INTO almanac.caption (id, trip_id, part_id, kind, position, moments, photos, owners, builds_on, card, people, sha, sheets, stopped) "
+                  "VALUES (%s,%s,%s,'occasion',%s,%s,'{}','{}','{}','{}','{}','old',jsonb_build_object(%s::text,'old'),'redrawn')", (f"{n:016x}", trip, trip, n, [m], m))
+    c.execute("UPDATE almanac.trip SET wrote_at=now()")
+    assert pipe.mend() == 2
+    assert look(ids[2]) == ("allowed", rows[2][1], rows[2][1]), "nobody looked at the sheet: the go-ahead was for the photos"
+    assert look(ids[3]) == ("waiting", rows[3][1], None), "whoever looked is asked again"
+    said = c.execute("SELECT sha, sheets FROM almanac.caption ORDER BY position").fetchall()
+    assert said[0] == (rows[2][1], {ids[2]: rows[2][1]}) and said[1][0] == "old", "a text goes with the sheet whose go-ahead stays"
+    assert c.execute("SELECT wrote_at < now() - interval '23 hours' FROM almanac.trip WHERE id=%s", (trip,)).fetchone()[0], "what was missing is written with the next run"
+
+
+def test_another_database_with_the_same_folder_overwrites_nothing(world):  # noqa: F811
+    from almanac.sheets import keep, kept
+    old = hashlib.sha256(b"allowed").hexdigest()
+    (world.pipe.sheets / "0123.jpg").write_bytes(b"allowed")  # from before the hash was in the name
+    assert kept(world.pipe.sheets, "0123", old) == b"allowed"
+    new = keep(world.pipe.sheets, "0123", b"another")
+    (world.pipe.sheets / "0123.jpg").write_bytes(b"another")
+    assert kept(world.pipe.sheets, "0123", old) == b"allowed" and kept(world.pipe.sheets, "0123", new) == b"another"
+    assert kept(world.pipe.sheets, "0123", "0" * 64) is None and kept(world.pipe.sheets, "0123", None) is None

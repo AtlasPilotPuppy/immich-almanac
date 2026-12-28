@@ -18,7 +18,7 @@ from almanac import captions, context, detect, graph, linked, places, profile, r
 from almanac.jobs import Queue
 from almanac.moments import describe
 from almanac.moments.timeline import km
-from almanac.sheets import jpeg
+from almanac.sheets import jpeg, keep
 from almanac.source.paths import map_path
 from almanac.weather import Area
 
@@ -613,10 +613,7 @@ class Composer:
             data = jpeg(path, 512)
         except OSError:  # gone or broken: no picture, so no caption
             return None
-        file = self.pipe.sheets / f"cap-{cid}.jpg"
-        file.touch(mode=0o600)
-        file.write_bytes(data)
-        return hashlib.sha256(data).hexdigest()
+        return keep(self.pipe.sheets, f"cap-{cid}", data)
 
     def _save(self, root, rows, sheets, level) -> None:
         with self.conn.transaction():

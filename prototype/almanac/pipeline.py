@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import threading
 import time
@@ -27,7 +26,7 @@ from almanac.ledger import Ledger
 from almanac.moments import chapters, describe, nearby, origin, segment, trips
 from almanac.moments.trips import Photos
 from almanac.publish import albums, stacks
-from almanac.sheets import Files, sheet
+from almanac.sheets import Files, Seen, keep, kept, sheet, write
 from almanac.source.db import ImmichDB
 from almanac.source.paths import map_path
 from almanac.tagger import HOLD, PAPER_LABELS, Tagger
@@ -44,6 +43,8 @@ SHOTS = 50  # stacked in one go
 LOST = "no file"  # Immich knows the photo, but its picture is not on the disk
 OUT_FOR_GOOD, SEEN_ON, KEPT, FINE = "Screenshots and documents", "A photo of a screen or of film", "Kept private", "Probably fine"
 
+MEND = 300  # sheets that are drawn again at a time
+
 
 def day(n: int) -> date:
     return EPOCH + timedelta(days=int(n))
@@ -53,12 +54,7 @@ def _render(job):
     """(name, hash) of a contact sheet written to disk, or None if a preview cannot be read."""
     name, folder, paths, columns = job
     try:
-        data = sheet(paths, columns, 256)
-        path = folder / f"{name}.jpg"
-        with open(os.open(path.with_suffix(".part"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
-            f.write(data)
-        path.with_suffix(".part").rename(path)
-        return name, hashlib.sha256(data).hexdigest()
+        return name, keep(folder, name, sheet(paths, columns, 256))
     except Exception:
         return None
 
@@ -698,12 +694,15 @@ class Pipeline:
         if not jobs:
             return {}
         todo, done, listing = [], {}, self.settings.data_dir / "sheets.json"
-        drawn = json.loads(listing.read_text()) if listing.exists() else {}
+        try:
+            drawn = json.loads(listing.read_text())
+        except (OSError, ValueError):  # only saves drawing
+            drawn = {}
         for name, paths, columns in jobs:
             host = [map_path(x, self.settings.path_map) for x in paths if x]
             if host and all(host):
                 key = hashlib.sha256(json.dumps([host, columns]).encode()).hexdigest()
-                if drawn.get(name, {}).get("of") == key and (self.sheets / f"{name}.jpg").exists():
+                if drawn.get(name, {}).get("of") == key and kept(self.sheets, name, drawn[name].get("sha")) is not None:
                     done[name] = drawn[name]["sha"]
                 else:
                     drawn[name] = {"of": key}
@@ -714,7 +713,7 @@ class Pipeline:
             made = dict(filter(None, pool.map(_render, todo, chunksize=2)))
         for name, *_ in todo:
             drawn[name] = {**drawn[name], "sha": made[name]} if name in made else {}
-        listing.write_text(json.dumps(drawn))
+        write(listing, json.dumps(drawn).encode())
         return done | made
 
     def withdraw_unlisted(self, user: UUID) -> int:
@@ -866,6 +865,14 @@ class Pipeline:
         self.conn.execute("UPDATE almanac.moment SET sheet_sha=NULL, tiles=NULL WHERE id = ANY(%s) AND upload='waiting'", (moments,))
         return self.prepare(moments)
 
+    def _tiles(self, m: str) -> list[UUID]:
+        return segment.even([r[0] for r in self.conn.execute(  # one frame of each picture
+            "SELECT asset_id FROM almanac.moment_asset a WHERE moment_id=%s AND left_out IS NULL AND NOT EXISTS (SELECT 1 FROM almanac.moment_asset b "
+            "WHERE b.moment_id = a.moment_id AND b.asset_id = a.behind AND b.left_out IS NULL) "
+            # On the trip of others only what was shared with them.
+            "AND NOT EXISTS (SELECT 1 FROM almanac.trip_moment x JOIN almanac.trip t ON t.id = x.trip_id JOIN almanac.moment m ON m.id = x.moment_id WHERE x.moment_id = a.moment_id AND t.parent IS NULL "
+            "AND t.source <> 'album' AND m.owner_id <> ALL(t.members) AND NOT EXISTS (SELECT 1 FROM almanac.trip_asset y WHERE y.trip_id = t.id AND y.asset_id = a.asset_id)) ORDER BY position", (m,))], SHEET)
+
     def prepare(self, chosen: list[str]) -> int:
         """Draw the contact sheets. Only what is drawn here can be allowed, and only what is allowed can be sent. Drawing allows nothing:
         that takes a person, or a run somebody started."""
@@ -875,12 +882,7 @@ class Pipeline:
         for m in chosen:
             if m in settled:
                 continue
-            tiles[m] = segment.even([r[0] for r in self.conn.execute(  # one frame of each picture
-                "SELECT asset_id FROM almanac.moment_asset a WHERE moment_id=%s AND left_out IS NULL AND NOT EXISTS (SELECT 1 FROM almanac.moment_asset b "
-                "WHERE b.moment_id = a.moment_id AND b.asset_id = a.behind AND b.left_out IS NULL) "
-                # On the trip of others only what was shared with them.
-                "AND NOT EXISTS (SELECT 1 FROM almanac.trip_moment x JOIN almanac.trip t ON t.id = x.trip_id JOIN almanac.moment m ON m.id = x.moment_id WHERE x.moment_id = a.moment_id AND t.parent IS NULL "
-                "AND t.source <> 'album' AND m.owner_id <> ALL(t.members) AND NOT EXISTS (SELECT 1 FROM almanac.trip_asset y WHERE y.trip_id = t.id AND y.asset_id = a.asset_id)) ORDER BY position", (m,))], SHEET)
+            tiles[m] = self._tiles(m)
             jobs.append((m, self.db.thumbnails(tiles[m]), 4))
         made = self._draw(jobs)
         with self.conn.transaction(), self.conn.cursor() as cur:
@@ -890,19 +892,30 @@ class Pipeline:
                             [(sha, tiles[m], sha, m, sha, tiles[m], sha) for m, sha in made.items()])
         return len(made)
 
-    def mend(self, trips: list[str]) -> int:
-        """Sheets whose file is another than the one that was allowed, so no text can be written from it. Drawn once more from the photos the sheet had, and only
-        if all of those still count. A go-ahead nobody looked at the sheet for is about these photos, so it stays. Who did look is asked again."""
-        rows = {m: (sha, tiles, by) for m, sha, tiles, by in self.conn.execute(
-            "SELECT m.id, m.sheet_sha, m.tiles, m.looked_by FROM almanac.moment m WHERE m.upload='allowed' AND m.allowed_sha = m.sheet_sha AND cardinality(m.tiles) > 0 "
-            "AND EXISTS (SELECT 1 FROM almanac.caption c WHERE c.trip_id = ANY(%s) AND c.stopped='redrawn' AND c.moments = ARRAY[m.id]) "
-            "AND m.tiles <@ ARRAY(SELECT a.asset_id FROM almanac.moment_asset a WHERE a.moment_id = m.id AND a.left_out IS NULL)", (trips,))}
-        made = self._draw([(m, self.db.thumbnails(tiles), 4) for m, (_, tiles, _) in rows.items()])
+    def mend(self) -> int:
+        """Sheets that are gone, or are not the picture they should be, drawn again from the photos they had. A go-ahead for which nobody looked at the sheet is
+        about those photos: it stays, and so do the texts. Who did look is asked again, unless the very same picture comes out. What cannot be drawn now is
+        tried again later."""
+        seen = self.files.sheets = getattr(self.files, "sheets", None) or Seen()
+        bad = {m: x for m, *x in self.conn.execute(
+            "SELECT m.id, m.sheet_sha, m.upload, m.looked_by, CASE WHEN m.tiles <@ ARRAY(SELECT a.asset_id FROM almanac.moment_asset a WHERE a.moment_id = m.id AND a.left_out IS NULL) "
+            "THEN m.tiles END FROM almanac.moment m WHERE m.sheet_sha IS NOT NULL AND (m.upload='waiting' OR m.upload='allowed' AND m.allowed_sha = m.sheet_sha) ORDER BY m.id").fetchall()
+            if not seen.there(self.sheets, m, x[0])}
+        some = {m: bad[m][3] or self._tiles(m) for m in list(bad)[:MEND]}
+        made = self._draw([(m, self.db.thumbnails(tiles), 4) for m, tiles in some.items() if tiles])
         for m, new in made.items():
-            old, _, by = rows[m]
-            if new != old:
-                self.conn.execute("UPDATE almanac.moment SET sheet_sha=%s, allowed_sha=%s, upload=%s WHERE id=%s AND upload='allowed' AND sheet_sha=%s AND allowed_sha=%s",
-                                  (new, None if by else new, "waiting" if by else "allowed", m, old, old))
+            old, upload, by, _ = bad[m]
+            if new == old:
+                continue
+            stays = upload == "allowed" and by is None
+            with self.conn.transaction():
+                if self.conn.execute("UPDATE almanac.moment SET sheet_sha=%s, tiles=%s, allowed_sha=%s, upload=%s WHERE id=%s AND sheet_sha=%s AND upload=%s",
+                                     (new, some[m], new if stays else None, "allowed" if stays else "waiting", m, old, upload)).rowcount and stays:
+                    self.conn.execute("UPDATE almanac.caption SET sheets = jsonb_set(sheets, ARRAY[%s::text], to_jsonb(%s::text)), sha = CASE WHEN sha=%s THEN %s ELSE sha END WHERE sheets->>%s = %s",
+                                      (m, new, old, new, m, old))
+                    # What could not be written from it need not wait for a day.
+                    self.conn.execute("UPDATE almanac.trip t SET wrote_at = t.wrote_at - interval '1 day' WHERE EXISTS (SELECT 1 FROM almanac.caption c WHERE c.trip_id = t.id "
+                                      "AND c.stopped='redrawn' AND c.moments = ARRAY[%s::text])", (m,))
         return len(made)
 
     # --- a person's answers -------------------------------------------------------------------------------------

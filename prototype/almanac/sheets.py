@@ -1,12 +1,71 @@
 """Small copies and contact sheets. Always from Immich's previews or thumbnails, never from originals, and without metadata."""
 from __future__ import annotations
 
+import hashlib
 import io
 import os
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image, ImageDraw, ImageOps
+
+
+# A sheet carries its own hash in its name. So drawing another one never takes the place of the one somebody allowed: not from another process, not from one
+# that is stopped halfway, and not from a second database that was given the same folder.
+def _named(folder, name: str, sha: str):
+    return folder / f"{name}-{sha[:16]}.jpg"
+
+
+def write(path, data: bytes) -> None:
+    """The whole file or nothing, for this user only."""
+    fd, part = tempfile.mkstemp(dir=path.parent, prefix=".", suffix=".part")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.replace(part, path)
+    except BaseException:
+        os.unlink(part)
+        raise
+
+
+def keep(folder, name: str, data: bytes) -> str:
+    sha = hashlib.sha256(data).hexdigest()
+    write(_named(folder, name, sha), data)
+    return sha
+
+
+def kept(folder, name: str, sha: str | None) -> bytes | None:
+    """This very sheet, or None. Those from before the hash was in the name are found too, and get their name now."""
+    for path in (_named(folder, name, sha), folder / f"{name}.jpg") if sha else ():
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        if hashlib.sha256(data).hexdigest() == sha:
+            if path.name == f"{name}.jpg":
+                write(_named(folder, name, sha), data)
+            return data
+    return None
+
+
+class Seen:
+    """Which sheets are there as they should be. Each is read once, and again only if the file changed."""
+
+    def __init__(self):
+        self._good: dict[str, int] = {}
+
+    def there(self, folder, name: str, sha: str) -> bool:
+        path = _named(folder, name, sha)
+        try:
+            if self._good.get(path.name) == path.stat().st_mtime_ns:
+                return True
+        except OSError:
+            pass
+        if kept(folder, name, sha) is None:
+            return False
+        self._good[path.name] = path.stat().st_mtime_ns
+        return True
 
 
 def jpeg(path, side=768) -> bytes:

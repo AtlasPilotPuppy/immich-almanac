@@ -4,7 +4,6 @@ It needs the almanac schema and the folder with contact sheets, never Immich's d
 """
 from __future__ import annotations
 
-import hashlib
 import re
 import signal
 import threading
@@ -22,6 +21,7 @@ from almanac.ledger import BudgetExceeded
 from almanac.models import ConsentDenied, Gateway, InvalidModelOutput, RequestRejected
 from almanac.publish import albums, scores, stacks
 from almanac.quality import score
+from almanac.sheets import kept
 from almanac.source.api import ImmichAPI
 
 
@@ -50,9 +50,8 @@ def do_detect(conn: psycopg.Connection, settings: Settings, providers, queue: Qu
         raise NotReady("who may see these photos is checked once more first")
     if not re.fullmatch(r"[0-9a-f]{16}", payload["moment"]):
         raise ValueError("unexpected moment id")
-    image = (settings.data_dir / "sheets" / f"{payload['moment']}.jpg").read_bytes()
-    if hashlib.sha256(image).hexdigest() != payload["sha"]:
-        return
+    if (image := kept(settings.data_dir / "sheets", payload["moment"], payload["sha"])) is None:
+        return  # the runner draws it again
     owner, level = row[0], profile.load(conn, row[0]).places or settings.places_level
     known = detect.asked(conn, payload["moment"])
     request = detect.request(row[1], image, own_names(conn, settings, owner), level, len(row[7] or ()) or None)
@@ -141,9 +140,8 @@ def do_caption(conn: psycopg.Connection, settings: Settings, providers, queue: Q
         return stop(why)
     image = None
     if sha:
-        own = settings.data_dir / "sheets" / f"cap-{p['caption']}.jpg"
-        image = (own if len(moments) > 1 or kind == "photo" else settings.data_dir / "sheets" / f"{moments[0]}.jpg").read_bytes()
-        if hashlib.sha256(image).hexdigest() != sha:
+        image = kept(settings.data_dir / "sheets", f"cap-{p['caption']}" if len(moments) > 1 or kind == "photo" else moments[0], sha)
+        if image is None:
             return stop("redrawn")
     if builds_on:
         found = conn.execute(
