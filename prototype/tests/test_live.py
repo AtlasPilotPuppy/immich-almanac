@@ -344,6 +344,12 @@ def test_the_choices_are_checked(world, admin):  # noqa: F811
             site.post("everyone", {**now, **bad})
     after = site.post("everyone", {**now, "look_every": 15, "write_every": "week"})["everyone"]
     assert (after["look_every"], after["write_every"]) == (15, "week")
+    with pytest.raises(ValueError):
+        site.post("everyone", {**after, "score": now["score"], "private_filter": "off"})
+    assert site.post("everyone", {**after, "score": now["score"], "private_filter": "balanced"})["everyone"]["private_filter"] == "balanced"
+    world.conn.execute('UPDATE public."user" SET "isAdmin"=false WHERE id=%s', (world.a,))
+    with pytest.raises(ValueError, match="admin of Immich"):
+        site.post("everyone", {**after, "score": now["score"], "private_filter": "careful"})
 
 
 # --- what somebody misses, and does not want to wait for ------------------------------------------------------

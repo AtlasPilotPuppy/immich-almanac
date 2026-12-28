@@ -16,7 +16,7 @@ GETS = ("there", "ask", "members")  # who gets the album of a trip, see almanac.
 MAIL_TO = ("guests", "all")  # who is told by mail when an album is shared
 RULES = ("most", "taken", "asked")  # whose an album of several people is
 # What lets people see more of each other's photos and words, or send more of them. Only an admin of Immich changes these.
-OPENS = ("send_shared", "admins_lend", "open_words", "same_people", "join_faces", "write_back", "write_words", "link_albums", "take_changes", "db_write", "gets", "guest_upload", "mail_to", "cloud", "score")
+OPENS = ("send_shared", "admins_lend", "open_words", "same_people", "join_faces", "write_back", "write_words", "link_albums", "take_changes", "db_write", "gets", "guest_upload", "mail_to", "cloud", "score", "private_filter")
 PAIRS = (15, 60, 300, 900, 0)  # seconds
 LOOKS = (15, 60, 360, 720, 1440)  # minutes
 FILTERS = ("careful", "balanced")  # see tagger.closer
