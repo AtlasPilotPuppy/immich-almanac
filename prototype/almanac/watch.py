@@ -11,7 +11,7 @@ from uuid import UUID
 
 import psycopg
 
-from almanac import credits, instance, known, late, lend, live, people as faces, profile, readers, work
+from almanac import credits, heard, instance, known, late, lend, live, people as faces, profile, readers, work
 from almanac.jobs import Queue
 from almanac.ledger import Ledger
 from almanac.pipeline import Pipeline
@@ -79,6 +79,7 @@ def look(pipe) -> None:
         pipe.recheck(u)
         score.use(pipe, u)
     known.plan(pipe)
+    heard.look(pipe)
 
 
 def money(pipe) -> None:
@@ -144,7 +145,7 @@ def straight(pipe, dsn: str | None) -> bool:
         if job:
             owner = UUID(job.payload["owner"])
             try:
-                scores.write(conn, Direct(immich, owner), owner, settings.write_back, lambda: queue.renew(job, 900))
+                scores.write(conn, Direct(immich, owner), owner, settings, lambda: queue.renew(job, 900))
                 queue.complete(job)
             except psycopg.Error as e:
                 queue.fail(job, f"{type(e).__name__} while writing into Immich's database", retry_in=600)

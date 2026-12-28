@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
-import { BookImage, Loader2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
+import { Logo } from "@/components/logo";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -39,7 +40,7 @@ export default function SignIn() {
   return (
     <main className="grid min-h-svh place-items-center bg-sidebar p-6">
       <div className="w-full max-w-sm">
-        <div className="mb-6 flex items-center justify-center gap-2 text-lg font-semibold"><span className="grid size-8 place-items-center rounded-lg bg-primary text-primary-foreground"><BookImage className="size-4.5" /></span>Almanac</div>
+        <div className="mb-6 flex items-center justify-center gap-2 text-lg font-semibold"><Logo className="size-9" />Almanac</div>
         <Card>
           <CardHeader className="text-center"><CardTitle className="text-xl">Welcome</CardTitle><CardDescription>Sign in the way you sign in to Immich.</CardDescription></CardHeader>
           <CardContent className="grid gap-5">

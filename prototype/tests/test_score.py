@@ -266,6 +266,7 @@ def test_one_frame_of_each_view_goes_and_only_what_is_worth_it(world, monkeypatc
     one, two = next((a, b) for a in first for b in first if a != b and of[a] == of[b] and {str(a), str(b)} <= set(lib.rows["id"]))
     at = {a: i for i, a in enumerate(lib.rows["id"])}
     lib.vecs[at[str(two)]] = lib.vecs[at[str(one)]]
+    monkeypatch.setattr(pipe.db, "vectors_of", lambda ids: {i: v for o in (world.a, world.b) for i, v in zip(pipe.library(o).rows["id"], pipe.library(o).vecs) if UUID(i) in set(ids)})
     conn.execute("UPDATE almanac.trip_asset SET value=5.5 WHERE asset_id=%s", (one,))
     conn.execute("UPDATE almanac.trip_asset SET value=5.9 WHERE asset_id=%s", (two,))
     assert two in wait() and one not in wait()  # the better of the two

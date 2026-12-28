@@ -2,24 +2,26 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useTheme } from "next-themes";
-import { BookImage, CircleDollarSign, EyeOff, Gauge, HandCoins, Images, LayoutDashboard, ListTodo, LogOut, Luggage, Map as MapIcon, MoonStar, Play, Route, ScanEye, ScanFace, Settings, SlidersHorizontal, Stethoscope, Sun, Tags, TextQuote, UserRound, Users } from "lucide-react";
+import { CircleDollarSign, EyeOff, Gauge, HandCoins, Images, Inbox, LayoutDashboard, ListTodo, LogOut, Luggage, Map as MapIcon, MoonStar, Play, Route, ScanEye, ScanFace, Settings, SlidersHorizontal, Stethoscope, Sun, Tags, TextQuote, UserRound, Users } from "lucide-react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Separator } from "@/components/ui/separator";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarRail, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
+import { Logo } from "@/components/logo";
 import { leave, openRun, tell, useHome } from "@/lib/api";
 import { usd } from "@/lib/format";
+import { useMe } from "@/lib/site";
 
 const PAGES = [
   { group: "Work", items: [{ to: "/", name: "Overview", icon: LayoutDashboard }, { to: "/runs", name: "Runs", icon: Play }, { to: "/queue", name: "Queue", icon: ListTodo }, { to: "/costs", name: "Costs", icon: CircleDollarSign }, { to: "/requests", name: "Requests", icon: HandCoins }, { to: "/people", name: "People", icon: Users }] },
-  { group: "Photos", items: [{ to: "/rate", name: "Rate photos", icon: SlidersHorizontal }, { to: "/trips", name: "Trips", icon: Luggage }, { to: "/faces", name: "Faces", icon: ScanFace }, { to: "/map", name: "Map", icon: MapIcon }, { to: "/when", name: "Who, when, where", icon: Route }, { to: "/captions", name: "Captions", icon: TextQuote }, { to: "/look", name: "Quick look", icon: ScanEye }, { to: "/held", name: "Held back", icon: EyeOff }, { to: "/tags", name: "Tags", icon: Tags }] },
+  { group: "Photos", items: [{ to: "/rate", name: "Rate photos", icon: SlidersHorizontal }, { to: "/trips", name: "Trips", icon: Luggage }, { to: "/faces", name: "Faces", icon: ScanFace }, { to: "/map", name: "Map", icon: MapIcon }, { to: "/when", name: "Who, when, where", icon: Route }, { to: "/captions", name: "Captions", icon: TextQuote }, { to: "/changes", name: "From Immich", icon: Inbox }, { to: "/look", name: "Quick look", icon: ScanEye }, { to: "/held", name: "Held back", icon: EyeOff }, { to: "/tags", name: "Tags", icon: Tags }] },
   { group: "Setup", items: [{ to: "/settings", name: "Settings", icon: Settings }, { to: "/you", name: "About you", icon: UserRound }, { to: "/check", name: "Library check", icon: Stethoscope }] },
 ];
 const STATE = { sorting: "Sorting", ready: "Waiting for your yes", asked: "Waiting for approval", line: "In line", sending: "Running", look: "Waiting for a look", paused: "Paused", done: "", stopped: "" };
 
 function Nav() {
-  const path = usePathname(), { setOpenMobile } = useSidebar(), { data: home } = useHome();
+  const path = usePathname(), { setOpenMobile } = useSidebar(), { data: home } = useHome(), { data: me } = useMe();
   return PAGES.map((g) => (
     <SidebarGroup key={g.group}>
       <SidebarGroupLabel>{g.group}</SidebarGroupLabel>
@@ -30,6 +32,7 @@ function Nav() {
               <Link href={to} aria-current={path === to ? "page" : undefined} onClick={() => setOpenMobile(false)}><Icon /><span>{name}</span></Link>
             </SidebarMenuButton>
             {to === "/requests" && !!home?.money.requests && <SidebarMenuBadge>{home.money.requests}</SidebarMenuBadge>}
+            {to === "/changes" && !!me?.suggested && <SidebarMenuBadge>{me.suggested}</SidebarMenuBadge>}
           </SidebarMenuItem>
         ))}
       </SidebarMenu></SidebarGroupContent>
@@ -44,7 +47,7 @@ export default function Shell({ children }: { children: React.ReactNode }) {
     <SidebarProvider>
       <Sidebar collapsible="icon" variant="inset">
         <SidebarHeader>
-          <SidebarMenu><SidebarMenuItem><SidebarMenuButton size="lg" asChild><Link href="/"><span className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground"><BookImage className="size-4" /></span><span className="text-base font-semibold">Almanac</span></Link></SidebarMenuButton></SidebarMenuItem></SidebarMenu>
+          <SidebarMenu><SidebarMenuItem><SidebarMenuButton size="lg" asChild><Link href="/"><Logo className="size-8! shrink-0" /><span className="text-base font-semibold">Almanac</span></Link></SidebarMenuButton></SidebarMenuItem></SidebarMenu>
         </SidebarHeader>
         <SidebarContent><Nav /></SidebarContent>
         <SidebarFooter>

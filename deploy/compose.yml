@@ -37,6 +37,8 @@ services:
   almanac-db:
     container_name: almanac-db
     image: postgres:19
+    # Postgres expects a spinning disk and very little memory unless it is told otherwise. All of Almanac's tables fit into this.
+    command: [postgres, -c, shared_buffers=256MB, -c, work_mem=16MB, -c, effective_cache_size=2GB, -c, random_page_cost=1.2, -c, jit=off, -c, wal_compression=on]
     environment:
       POSTGRES_PASSWORD: ${ALMANAC_DB_ADMIN_PASSWORD:?set by the secrets manager}
       ALMANAC_DB_PASSWORD: ${ALMANAC_DB_PASSWORD}

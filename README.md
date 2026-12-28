@@ -1,4 +1,4 @@
-# Almanac for Immich
+# <img src="docs/images/logo.svg" alt="" width="40" align="top"> Almanac for Immich
 
 Almanac finds the trips and big days in your [Immich](https://immich.app) library and proposes an album for each: the best photo of every moment, a title, and
 captions that know where you were, who was there and what the day was about. It runs beside Immich, for everybody who has an account there.

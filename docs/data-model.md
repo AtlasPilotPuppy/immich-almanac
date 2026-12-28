@@ -45,6 +45,8 @@ Implemented in `contracts/migrations`:
 | `0051_known_there` | `known_there`: which person of Immich somebody named by hand is, in each library; `face_given`: faces given to them there, or waiting for it |
 | `0052_under_way` | `trip.open_until`: until when a trip counts as still going on; `live`: its album grows with it; `wrote_at`, `wrote_open`: when it was written about last, and whether that was before its end |
 | `0053_credits` | `money`: who manages, who gets mails, what comes each month; `credit`: each amount given, by whom and why; `request`: what waits for a yes; `payer` on runs, jobs and calls: whose credits they use |
+| `0054_heard` | `heard`: what people changed in Immich, whether it counts here, and what was before; `last_seen`: the stars, favourites, descriptions and print tags of photos in our albums at the last look; `written.words`: the caption written into Immich |
+| `0055_quicker` | indexes for what is asked before each paid call and each scored photo |
 
 `moment` belongs to one owner, `trip` to a group (`members`). `answer` holds one row per moment and model, and
 `person` for a correction, which always wins. Ids are hashes of the owner or group and the first photo, so a

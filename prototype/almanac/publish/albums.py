@@ -11,6 +11,7 @@ import httpx
 import psycopg
 from psycopg.types.json import Jsonb
 
+from almanac import instance
 from almanac.ledger import Change, Ledger
 from almanac.source.api import ImmichAPI
 from almanac.source.db import SUPPORTED_VERSIONS, UnsupportedImmichVersion
@@ -18,6 +19,17 @@ from almanac.source.db import SUPPORTED_VERSIONS, UnsupportedImmichVersion
 
 class Changed(RuntimeError):
     """A person has worked on the album since, so it is theirs now."""
+
+
+PART, LINK = "Part of ", "More in Almanac: "  # what is added below the text of an album
+
+
+def own_words(text: str) -> str:
+    """The text of an album without what was added below it."""
+    parts = text.strip().split("\n\n")
+    while parts and (parts[-1].startswith(LINK) or parts[-1].startswith(PART + "“")):
+        parts.pop()
+    return "\n\n".join(parts).strip()
 
 
 def _look(api: ImmichAPI, album: str) -> dict | None:
@@ -56,7 +68,10 @@ def wanted(conn, trip: str) -> tuple[str, str, list[str]]:
     # Immich has no albums within albums: the album of a part says which journey it belongs to.
     whole = conn.execute("SELECT p.title FROM almanac.trip t JOIN almanac.trip p ON p.id = t.parent AND p.status IN ('approved','published') AND p.title IS NOT NULL WHERE t.id=%s", (trip,)).fetchone()
     if whole:
-        text = f"{(text or '').strip()}\n\nPart of “{whole[0]}”.".strip()
+        text = f"{(text or '').strip()}\n\n{PART}“{whole[0]}”.".strip()
+    now = instance.said(conn)
+    if now.get("link_albums") and now.get("address"):
+        text = f"{(text or '').strip()}\n\n{LINK}{now['address']}/trips?id={trip}".strip()
     return title, text or "", [str(a) for a, in conn.execute("SELECT asset_id FROM almanac.trip_asset WHERE trip_id=%s AND short AND (chosen IS NOT NULL OR value IS NULL) ORDER BY position", (trip,))]
 
 

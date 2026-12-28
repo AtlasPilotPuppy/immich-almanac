@@ -90,6 +90,9 @@ docker compose -f deploy/compose.yml up -d --build --force-recreate
 New tables are added by themselves. **Before updating Immich**, look at `SUPPORTED_VERSIONS` in `prototype/almanac/source/db.py`: with another version Almanac stops and
 says so, and goes on once it knows that version.
 
+Some updates need a right that `almanac_ro` or `almanac_rw` did not have before. Running `deploy/roles.sql` (and `deploy/roles-write.sql`, if you use it) again is
+harmless and gives it. Without `activity`, likes and comments are not seen; all else works.
+
 ## Backup and restore
 
 `almanac-backup` writes a dump every night into `local/backup/nightly`, restores it once to see that it can be, and keeps 14. Keep `ALMANAC_SECRET` somewhere else: without

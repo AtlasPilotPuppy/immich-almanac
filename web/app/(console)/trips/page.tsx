@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
-import { ArrowLeft, ArrowRight, BookImage, Check, CheckCircle2, Loader2, Search, Star, Undo2 } from "lucide-react";
+import { ArrowLeft, ArrowRight, BookImage, Check, CheckCircle2, ExternalLink, Loader2, Search, Star, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -21,6 +21,7 @@ import { Picks } from "@/components/picks";
 import { Follows, StillGoing, Writing } from "@/components/going";
 import { HeldHere, Refresh, useFresh } from "@/components/fresh";
 import { inOrder, SortBy } from "@/components/sort";
+import { InImmich, useImmich } from "@/components/immich";
 import { Warn } from "@/components/run";
 import { tell } from "@/lib/api";
 import { count, list, num } from "@/lib/format";
@@ -41,13 +42,14 @@ function Mosaic({ t }: { t: Trip }) {
 }
 
 function Tile({ t, me, all }: { t: Trip; me: Me; all: Trip[] }) {
-  const parts = all.filter((x) => x.parent === t.id && x.kind === "chapter").length, others = t.members.filter((m) => m !== me.user).map((m) => me.names[m]);
+  const parts = all.filter((x) => x.parent === t.id && x.kind === "chapter").length, others = t.members.filter((m) => m !== me.user).map((m) => me.names[m]), album = useImmich().album(t.immich);
   return (
-    <Link href={`/trips?id=${t.id}`} className="group overflow-hidden rounded-xl border bg-card outline-none transition-shadow hover:shadow-md focus-visible:ring-3 focus-visible:ring-ring">
+    <div className="relative grid"><Link href={`/trips?id=${t.id}`} className="group overflow-hidden rounded-xl border bg-card outline-none transition-shadow hover:shadow-md focus-visible:ring-3 focus-visible:ring-ring">
       <Mosaic t={t} />
       <div className="grid gap-1 p-4"><h3 className="leading-snug font-medium">{t.title}</h3><p className="text-sm text-muted-foreground">{num(t.chosen)} of {count(t.photos, "photo")}{parts ? `, ${count(parts, "part")}` : ""}</p>
         <div className="mt-1 flex flex-wrap gap-1.5">{t.open && <Badge>Still travelling</Badge>}{t.status !== "proposed" && <Badge variant="secondary">{t.wait ? "Waits for Immich" : STATUS[t.status]}</Badge>}{t.behind && <Badge variant="outline" className="text-warn">Changed since</Badge>}{KIND[t.kind] && <Badge variant="outline">{KIND[t.kind]}</Badge>}{t.near && <Badge variant="outline">Near home</Badge>}{others.length > 0 && <Badge variant="outline">{t.members.includes(me.user) ? "With" : "Only"} {list(others)}</Badge>}{t.written && <Badge variant="outline">Written</Badge>}{t.flags.length > 0 && <Badge variant="outline" className="text-warn">Please check</Badge>}</div></div>
     </Link>
+      {album && <Button asChild size="icon" variant="secondary" className="absolute top-2 right-2 size-9 opacity-90 shadow-sm"><a href={album} target="_blank" rel="noreferrer" aria-label={`Open the album “${t.title}” in Immich`} title="Open the album in Immich"><ExternalLink /></a></Button>}</div>
   );
 }
 
@@ -122,12 +124,12 @@ function Detail({ t, me, all, put, reload }: { t: Trip; me: Me; all: Trip[]; put
           {t.album && <Warn>Your album “{t.album.name}” already holds {Math.round(t.album.share * 100)}% of these.</Warn>}
           {t.members.length > 1 && t.owner && <p className="text-sm text-muted-foreground">{t.status === "proposed" ? "It will be" : "It is"} {t.owner === me.user ? "your album" : `${me.names[t.owner]}’s album`}, shared with {list(t.members.filter((m) => m !== t.owner).map((m) => (m === me.user ? "you" : me.names[m])))}.{Object.keys(t.guests).length > 0 && ` ${list(Object.entries(t.guests).map(([o, n]) => `${me.names[o] ?? "Somebody"} (${num(n)})`))} also ${Object.keys(t.guests).length > 1 ? "have" : "has"} photos in it${(me.everyone.admins_lend && me.admin) || Object.keys(t.guests).every((o) => me.adding.includes(o)) ? ", so they are asked in as well and see the whole album" : ", which only they can add in Immich"}.`} Everybody on the trip can change it here.</p>}
           {t.status === "approved" && <Warn>{t.wait ? `Not in Immich yet: ${t.wait}.` : "The album is being made."} Until then, and after that too, you can go on choosing photos and words here.{t.wait?.includes("key") && <> <Link href="/you" className="underline underline-offset-4">Add a key</Link></>}</Warn>}
-          {there && <p className="text-sm text-good">{t.wait !== null ? (t.wait ? `The changes wait: ${t.wait}.` : "The changes are on their way to Immich.") : t.behind || changed ? "The album is in Immich. What you changed here since is not in it yet." : "Everyone on this trip can see the album in Immich, as chosen here."}</p>}
+          {there && <p className="text-sm text-good">{t.wait !== null ? (t.wait ? `The changes wait: ${t.wait}.` : "The changes are on their way to Immich.") : t.behind || changed ? "The album is in Immich. What you changed here since is not in it yet." : t.immich ? "Everyone on this trip can see the album in Immich, as chosen here." : "The album is in Immich, but not shared with you there, or somebody deleted it."}</p>}
           {edit && mine && t.size.good > 5 && <AlbumSize key={`${t.id}${t.chosen}${t.size.wish}`} t={t} done={put} />}
           {mine && edit && !t.parent && (t.open || t.live) && <Follows t={t} on={open ? live : t.live} set={open ? setLive : undefined} done={put} />}
-          <div className="flex flex-wrap gap-2">{open ? <><Button disabled={!!busy || !name.trim() || !t.chosen} onClick={() => act("approve", "The album is being made.")}>{wait("approve") || <BookImage />}{t.members.length > 1 || !mine ? "Make the shared album" : "Make the album"}</Button>{mine && <><Button variant="outline" disabled={!!busy || !changed} onClick={() => act("save", "Saved.")}>{wait("save") || <Check />}Save words</Button><Button variant="ghost" disabled={!!busy} onClick={() => act("refuse", "It will not be proposed again.")}>Not an album</Button></>}</> : <>{there && mine && <Button disabled={!!busy || !name.trim() || !t.chosen || t.wait !== null || !(t.behind || changed)} onClick={() => act("update", "The album in Immich follows.")}>{wait("update") || <BookImage />}Update the album in Immich</Button>}
+          <div className="flex flex-wrap gap-2">{open ? <><Button disabled={!!busy || !name.trim() || !t.chosen} onClick={() => act("approve", "The album is being made.")}>{wait("approve") || <BookImage />}{t.members.length > 1 || !mine ? "Make the shared album" : "Make the album"}</Button>{mine && <><Button variant="outline" disabled={!!busy || !changed} onClick={() => act("save", "Saved.")}>{wait("save") || <Check />}Save words</Button><Button variant="ghost" disabled={!!busy} onClick={() => act("refuse", "It will not be proposed again.")}>Not an album</Button></>}</> : <>{there && mine && <Button disabled={!!busy || !name.trim() || !t.chosen || t.wait !== null || !(t.behind || changed)} onClick={() => act("update", "The album in Immich follows.")}>{wait("update") || <BookImage />}Update the album in Immich</Button>}{there && <InImmich album={t.immich} />}
             {!there && edit && mine && <Button variant="outline" disabled={!!busy || !changed || !name.trim()} onClick={() => act("save", "Saved.")}>{wait("save") || <Check />}Save words</Button>}{!there && <Button variant="ghost" disabled={!!busy} onClick={() => act("reopen", "It is open again.")}><Undo2 />{edit ? "Do not make it yet" : "Undo"}</Button>}</>}</div>
-          {there && mine && <p className="text-xs text-muted-foreground">An update adds and takes out only what Almanac put there. Photos, a name or a text that somebody changed in Immich stay as they are.</p>}
+          {there && mine && <p className="text-xs text-muted-foreground">An update adds and takes out only what Almanac put there. Photos, a name or a text that somebody changed in Immich stay as they are, and are listed under <Link href="/changes" className="underline underline-offset-4">From Immich</Link>.</p>}
           <p className="border-t pt-3 text-xs text-muted-foreground"><b className="font-medium text-foreground">{num(t.chosen)} of {count(t.photos, "photo")} for the album{t.prints ? `, ${num(t.prints)} worth a print` : ""}.</b> {by.join(", ")}. Left out: {num(t.left_out - t.held)} repeated or received pictures, screenshots and documents{t.held ? <>, and {num(t.held)} that look private (<Link href={mine ? "#held" : "/held"} className="underline underline-offset-4">Held back</Link>)</> : null}. {t.looked_at ? `The models looked at ${count(t.looked_at, "occasion")}: ${t.activities.join(", ") || "nothing clear"}.` : "No model has looked at it yet: the name comes from dates and places only."}</p>
           {open && t.kind === "trip" && !t.people.length && t.activities.some((a) => /children|family|meals|birthday/.test(a)) && <Warn>This looks like a visit. Name the people in Immich, or write who it was with.</Warn>}</CardContent></Card>
       </div>

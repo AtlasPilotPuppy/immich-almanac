@@ -80,16 +80,18 @@ class Index:
         self.lon = np.array([p[1] for p in self.points])
         self.reach = np.array([p[4] for p in self.points])
         self.outlines = [(*o, np.min([r.min(0) for r in o[3]], 0), np.max([r.max(0) for r in o[3]], 0)) for o in outlines]
+        self.boxes = np.array([(*o[4], *o[5], o[2]) for o in self.outlines], float).reshape(-1, 5)
 
     def near(self, lat, lon, limit=5):
         """[{"name", "kind", "km", "source"}], areas the spot lies in first, then the nearest places."""
         found = []
-        for name, kind, reach, rings, low, high in self.outlines:
-            pad = reach / 111 / max(0.05, np.cos(np.radians(lat))) + 0.001
-            if low[1] - pad <= lat <= high[1] + pad and low[0] - pad <= lon <= high[0] + pad:
-                d = outline_km(lat, lon, rings)
-                if d <= reach:
-                    found.append({"name": name, "kind": kind, "km": round(d, 1), "source": "Natural Earth"})
+        west, south, east, north, reach = self.boxes.T
+        pad = reach / 111 / max(0.05, np.cos(np.radians(lat))) + 0.001
+        for n in np.flatnonzero((south - pad <= lat) & (lat <= north + pad) & (west - pad <= lon) & (lon <= east + pad)):
+            name, kind, reach, rings, *_ = self.outlines[n]
+            d = outline_km(lat, lon, rings)
+            if d <= reach:
+                found.append({"name": name, "kind": kind, "km": round(d, 1), "source": "Natural Earth"})
         a, b = np.searchsorted(self.lat, [lat - 0.05, lat + 0.05])
         d = km(lat, lon, self.lat[a:b], self.lon[a:b])
         for i in np.flatnonzero(d <= self.reach[a:b]):

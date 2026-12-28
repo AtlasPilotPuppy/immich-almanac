@@ -49,7 +49,7 @@ def test_only_what_waits_for_a_key_goes_straight_into_the_database(world, monkey
     world.pipe.settings = replace(world.pipe.settings, db_write=True, write_back=True)
     assert not watch.straight(world.pipe, None) and watch.straight(world.pipe, "dsn") and wrote == [(world.a, person, "Kim")], "a job nobody tried is the worker's"
     q.release(q.claim("note"), scores.MAY_NOT, 600)
-    assert watch.straight(world.pipe, "dsn") and wrote[1:] == [("scores", world.a, True)] and not watch.straight(world.pipe, "dsn")
+    assert watch.straight(world.pipe, "dsn") and wrote[1:] == [("scores", world.a, world.pipe.settings)] and not watch.straight(world.pipe, "dsn")
 
 
 def test_only_tags_of_ours():

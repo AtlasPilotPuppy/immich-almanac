@@ -78,7 +78,9 @@ address or photo, and keeps the pieces for a month. The service can still see wh
 ## What is written into Immich
 Albums and stacks a person asked for. With `write_back` (off by default) also tags under `Almanac/` and stars on photos of these albums, each with the photo owner's own
 key. Immich copies both into an XMP file beside the photo. Stars a person gave are never replaced, and switching it off takes all of it away again. The photo's own file is never changed.
-With `db_write` (off by default) the runner may do the same directly in Immich's database where there is no key: names of faces, tags under `Almanac/`, stars. Its login has rights to exactly these columns (`deploy/roles-write.sql`), and cannot change, add or
+With `write_words` (off by default) captions go into the description of photos in these albums, only where it is empty, and only words the photo's owner may read. What somebody writes there
+later is never replaced. Names in a caption are then seen by everybody who sees the photo in Immich.
+With `db_write` (off by default) the runner may do the same directly in Immich's database where there is no key: names of faces, tags under `Almanac/`, stars, descriptions that are empty. Its login has rights to exactly these columns (`deploy/roles-write.sql`), and cannot change, add or
 delete a photo, an album or a person. Immich writes no XMP file for these.
 
 ## Sensitive events

@@ -105,6 +105,10 @@ class ImmichAPI:
         for a in range(0, len(ids), 500):
             self._call("PATCH", "/assets", json={"ids": ids[a:a + 500], "rating": stars})
 
+    def describe(self, asset: str, text: str) -> None:
+        """The description of one photo. Immich writes it into an XMP file too."""
+        self._call("PATCH", f"/assets/{asset}", json={"description": text})
+
     def tags(self, names: list[str]) -> dict[str, str]:
         """{name: id} of these tags, such as "Almanac/Quality/7", made where they are missing."""
         return {t["value"]: t["id"] for t in self._call("PUT", "/tags", json={"tags": names})} if names else {}

@@ -272,7 +272,8 @@ def look(pipe, members, source: str, ids: list[str]) -> dict[str, Photo]:
         at = [i for i in at if p.rows["id"][i] in want]
         if not at or p.vecs is None:
             continue
-        faces, shutter = pipe.db.face_counts(owner), pipe.db.shutters(owner, pipe.settings.date_floor)
+        here = [p.rows["id"][i] for i in at]
+        faces, shutter = pipe.db.face_counts(owner, here), pipe.db.shutters(owner, pipe.settings.date_floor, here)
         try:
             kinds = quality.kinds(p.vecs[at], pipe.tagger.text, np.array([faces.get(p.rows["id"][i], 0) for i in at]),
                                   np.array([seconds(shutter.get(p.rows["id"][i])) or np.nan for i in at], float))[0]
@@ -524,9 +525,11 @@ def about(pipe, photos: list[Photo], labels: dict) -> dict[str, list[str]]:
     server sees it. labels: {moment: activities}, filled here and kept from trip to trip."""
     fits = lambda a: a not in RULES["not_about"] and (a in RULES["about"] or a.split("/")[0] in RULES["about"])
     went, names = {}, taxonomy.names()
-    for m in {p.moment for p in photos} - {None}:
+    here = {p.moment for p in photos} - {None}
+    new = detect.current_all(pipe.conn, here - labels.keys())
+    for m in here:
         if m not in labels:
-            labels[m] = detect.labels(detect.current(pipe.conn, m)).get("activity", {}).get("yes", [])
+            labels[m] = detect.labels(new.get(m, {})).get("activity", {}).get("yes", [])
         if some := [a for a in labels[m] if a in names and fits(a)]:
             went[m] = some
     for p in photos:

@@ -47,6 +47,7 @@ class World:
         self.settings = Settings(budget_usd=1.0, data_dir=folder / "data", path_map={"/up": str(folder)}, places_level="off",
                                  providers={"p": ProviderSpec("u", "K")}, models={m: ModelSpec(m, 1, 1, 100, "p") for m in "xy"},
                                  routes={"both": Route(("x", "y"))}, default_route="both")
+        self.dsn = dsn
         self.pipe = Pipeline(self.settings, ImmichDB(dsn), conn, places.Index([], []))
         self.pipe.tagger.private = lambda vecs: (np.zeros(len(vecs), bool), ["Underwear"] * len(vecs), np.zeros(len(vecs)))
         self.pipe.tagger.not_a_memory = lambda vecs, text, camera: (["document" if n >= 100 else None for n in text], np.minimum(text / 200, 1))
@@ -924,3 +925,20 @@ def test_a_partners_own_trip_shows_nothing_only_its_owner_has_and_is_closed_when
         with pytest.raises(ValueError):
             a.post("trip", {"id": mine["id"], "action": action, "title": "T", "description": ""})
     assert b.trips()[0]["status"] == "proposed"
+
+
+def test_a_second_sort_writes_only_what_is_different(world):
+    rows = lambda: dict(world.conn.execute("SELECT asset_id, xmin::text FROM almanac.moment_asset").fetchall())
+    group = world.group()
+    world.pipe.build(group, 0)
+    first = rows()
+    world.pipe._libraries.clear()
+    world.pipe.build(group, 0)
+    assert first and rows() == first
+    a = next(iter(first))
+    world.conn.execute("UPDATE almanac.moment_asset SET left_out='document' WHERE asset_id=%s", (a,))
+    changed = rows()
+    world.pipe._libraries.clear()
+    world.pipe.build(group, 0)
+    now = rows()
+    assert now[a] != changed[a] and {k: v for k, v in now.items() if k != a} == {k: v for k, v in changed.items() if k != a}

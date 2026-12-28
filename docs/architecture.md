@@ -92,6 +92,36 @@ JSON schemas, the activity lists and prompts under `contracts/`, and the JSON th
 exchanges with the server. A Rust stage replaces a Python one when it gives the same results on the same examples (fixtures, still to be made). Because stages
 meet only in the database, they can move one at a time.
 
+### What Rust would gain, and what it would not
+
+Measured by looking every 4 ms at what a full sort is doing, on a large library after the improvements below. The shares move with the machine; the order does not.
+
+| Part | Share | Would Rust help? |
+|---|---|---|
+| Waiting for the databases, and taking in what they answer | a third to a half | little: the queries stay the same, only taking in many rows gets quicker |
+| Python's own work: rows, times, places, choosing photos | a third to a half | yes, this is the part a port is for |
+| numpy | a tenth | hardly, it is compiled already |
+| Files, and the local model | a few hundredths | no |
+
+So a full sort could become up to twice as fast, and the pages not at all: they wait for queries, and most answers are kept. A run waits for the
+models. Before a port, it pays to ask less: one pass over the queries and the busiest lines cut more than any language would, with the same result.
+The first candidates for Rust are `moments/` and `choose.py`, once libraries of a million photos make them hurt.
+
+## Speed
+
+- **The page** answers with Starlette and uvicorn, each question with a database connection of its own from a pool (psycopg_pool, `almanac/lines.py`). Who only
+  looks never waits for who changes something, and within one answer the same query is asked once.
+- **Answers are kept** until something they depend on changes (Postgres counts the changes of each table), and are made when the page starts, not when the
+  first person opens it. The browser gets an `ETag` for them; files of the pages with a hash in their name are kept for a year, pictures for a while.
+- **The pages are compiled** (`next build`) to plain files, all of them prerendered. Next's own caches on a server (ISR, partial prerendering) do not apply: there is no
+  Next server, and what is on a page differs for each person. SWR shows what is known at once and asks again behind it.
+- **What a person changes shows at once**, and is saved behind it; if that fails, it comes back with a word why.
+- **A sort reads each thing once** (`ImmichDB.once`), fetches the labels of many occasions together, takes vectors as blocks of numbers, and writes only
+  the rows that differ. A look that finds three new photos writes a few rows, not the whole library.
+- **Indexes** are added where something is asked often and read from start to end: see `0055_quicker`. Never in Immich's tables: its check of its own schema would
+  report them, and it has those that are needed.
+- **Almanac's Postgres** is told in `deploy/compose.yml` that it runs on an SSD and how much memory it may use.
+
 ## Resource limits
 
 CPU inference only by default. Heavy runs take a CPU cap and low priority so Immich stays

@@ -1,13 +1,14 @@
 "use client";
 import { useState } from "react";
 import useSWR from "swr";
-import { BookImage, Check, History, Loader2, Pencil, Plus, Undo2 } from "lucide-react";
+import { BookImage, Check, ExternalLink, History, Loader2, Pencil, Plus, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Chip } from "@/components/bits";
+import { useImmich } from "@/components/immich";
 import { post, tell } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { num } from "@/lib/format";
@@ -15,7 +16,7 @@ import type { Trip } from "@/lib/site";
 
 export type Words = { name: string; text: string };
 type Before = { title: string; description: string; by: string | null; until: string };
-type Album = { album: string; name: string; photos: number; of: number; linked: boolean; itself: boolean };
+type Album = { album: string; name: string; photos: number; of: number; linked: boolean; itself: boolean; open: boolean };
 
 /** The name and text as typed, with every step back. Typing in one box is one step; a click that changes them is one of its own. */
 export function useWords(start: Words) {
@@ -44,13 +45,13 @@ export function Back({ trip, words, saved, names }: { trip: string; words: Retur
 
 /** Albums people made themselves, as a part of what is known of the trip. Never the name of it by a click. */
 export function Linked({ trip }: { trip: string }) {
-  const { data, mutate } = useSWR<{ albums: Album[] }, Error>(["albums", trip], () => post<{ albums: Album[] }>("albums", { trip }), { revalidateOnFocus: false }), [busy, setBusy] = useState(""), [more, setMore] = useState(false);
+  const { data, mutate } = useSWR<{ albums: Album[] }, Error>(["albums", trip], () => post<{ albums: Album[] }>("albums", { trip }), { revalidateOnFocus: false }), [busy, setBusy] = useState(""), [more, setMore] = useState(false), immich = useImmich();
   if (!data?.albums.length) return null;
   const set = async (a: Album, linked: boolean) => { setBusy(a.album); const r = await tell<{ albums: Album[] }>("albums", { trip, album: a.album, linked }); setBusy(""); if (r) { void mutate(r, false); toast.success(linked ? `“${a.name}” is linked. The next run writes with it in mind.` : `“${a.name}” is not linked any more.`, { action: { label: "Undo", onClick: () => void set(a, !linked) } }); } };
   const likely = data.albums.filter((a) => a.linked || (a.photos >= 5 && a.photos >= 0.2 * a.of)), shown = more ? data.albums : likely;
   return (
     <div className="grid gap-1.5"><span className="text-sm font-medium">Albums from this trip</span>
-      <div className="flex flex-wrap gap-1.5">{shown.map((a) => <button key={a.album} type="button" aria-pressed={a.linked} disabled={!!busy} title={`${num(a.photos)} of its ${num(a.of)} photos are from this trip`} onClick={() => set(a, !a.linked)} className={cn("inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-60", a.linked ? "border-primary bg-primary/10" : "border-dashed text-muted-foreground hover:text-foreground")}>{busy === a.album ? <Loader2 className="size-3.5 animate-spin" /> : a.linked ? <Check className="size-3.5" /> : <Plus className="size-3.5" />}<BookImage className="size-3.5" />{a.name}<span className="text-xs text-muted-foreground tabular-nums">{num(a.photos)}</span></button>)}
+      <div className="flex flex-wrap gap-1.5">{shown.map((a) => <span key={a.album} className="inline-flex max-w-full items-center"><button type="button" aria-pressed={a.linked} disabled={!!busy} title={`${num(a.photos)} of its ${num(a.of)} photos are from this trip`} onClick={() => set(a, !a.linked)} className={cn("inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-60", a.linked ? "border-primary bg-primary/10" : "border-dashed text-muted-foreground hover:text-foreground")}>{busy === a.album ? <Loader2 className="size-3.5 animate-spin" /> : a.linked ? <Check className="size-3.5" /> : <Plus className="size-3.5" />}<BookImage className="size-3.5" />{a.name}<span className="text-xs text-muted-foreground tabular-nums">{num(a.photos)}</span></button>{a.open && immich.album(a.album) && <Button asChild size="icon" variant="ghost" className="size-8 text-muted-foreground"><a href={immich.album(a.album)!} target="_blank" rel="noreferrer" aria-label={`Open “${a.name}” in Immich`} title="Open in Immich"><ExternalLink className="size-3.5" /></a></Button>}</span>)}
         {data.albums.length > shown.length && <Button size="sm" variant="ghost" onClick={() => setMore(true)}>{num(data.albums.length - shown.length)} more</Button>}</div>
       <p className="text-xs text-muted-foreground">Linked albums tell the writers what the photos in them were about, by the name you gave them. Those that clearly belong here are linked by themselves. Click to link or unlink; your album in Immich stays as it is.</p></div>
   );

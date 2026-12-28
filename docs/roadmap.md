@@ -49,7 +49,8 @@ the one in Immich follows on request, asked by anybody who was on the trip; whos
 (`album_owner`: whoever has the most photos in it, or took the most on the trip, whoever asks, or one named person, with a rule for trips that person was not on); photos that turn up later wait beside a made album; Immich keys are kept encrypted in Almanac's own database (`almanac/vault.py`). Rules: `contracts/worth.toml`.
 A print is in the album too. How many prints an occasion gets follows how much it matters; those that just missed it are listed as "Nearly a print" for a person
 to decide. Each photo shows what spoke for it (`trip_asset.facts`), can be scored by hand, and every list can be sorted. Photos nobody wrote about take the
-occasion of somebody else's of the same hour and place. With `write_back`, scores go into Immich as tags and stars (`publish/scores.py`); with
+occasion of somebody else's of the same hour and place. With `write_back`, scores go into Immich as tags and stars (`publish/scores.py`), and with `write_words` captions; what people change in
+Immich counts here (`almanac/heard.py`). Next: likes of several people together as a reason of their own, and learning a person's taste from what they take out. With
 `send_shared`, photos others put into a shared album of a trip are scored, labelled and written about too. Photos of somebody who was there but shared none are offered on the trip's page, and with `admins_lend` an admin
 can say yes for them (`almanac/lend.py`); guests' photos go into the album with the guest's own key. A run can be told to start later (`work.starts_at`).
 Photos of people in `auto_add`, or who said yes themselves, count on the trips of the others who were there (`lent.state='here'`, sorted in at the end of a run's sorting). Albums people

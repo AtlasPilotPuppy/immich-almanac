@@ -96,7 +96,7 @@ def do_weigh(conn: psycopg.Connection, settings: Settings, providers, queue: Que
     members = conn.execute("SELECT members FROM almanac.trip WHERE id=%s", (job.payload["trip"],)).fetchone()
     for cid, moments, sheets, photos, level, names, signs, owners, card, answer in conn.execute(
             "SELECT c.id, moments, sheets, photos, level, c.names, c.signs, owners, card, (SELECT answer FROM almanac.caption_text t WHERE t.caption_id = c.id "
-            "AND t.names <= c.names AND t.signs <= c.signs AND NOT 'empty' = ANY(t.problems) ORDER BY t.voice = %s DESC, t.better DESC NULLS LAST, t.created_at LIMIT 1) "
+            "AND t.names <= c.names AND t.signs <= c.signs AND NOT 'empty' = ANY(t.problems) ORDER BY t.variant = 'immich' DESC, t.voice = %s DESC, t.better DESC NULLS LAST, t.created_at LIMIT 1) "
             "FROM almanac.caption c WHERE trip_id=%s AND kind='occasion' ORDER BY position, id", (job.payload["voice"], job.payload["trip"])).fetchall():
         if stopped(conn, settings, moments, sheets, photos, level, names, signs, members[0], {model.provider}):
             continue
@@ -139,8 +139,8 @@ def do_caption(conn: psycopg.Connection, settings: Settings, providers, queue: Q
             return stop("redrawn")
     if builds_on:
         found = conn.execute(
-            "SELECT DISTINCT ON (c.id) c.id, t.answer, t.problems, c.card, t.variant FROM almanac.caption c JOIN almanac.caption_text t ON t.caption_id = c.id WHERE c.id = ANY(%s) AND (%s OR t.voice=%s) AND t.names <= %s AND t.signs <= %s AND (%s OR t.judged IS NOT NULL) "
-            "ORDER BY c.id, (t.voice=%s) DESC, t.better DESC NULLS LAST, t.created_at", (builds_on, p["sample"], p["voice"], names, signs, not p.get("check"), p["voice"])).fetchall()  # none that was told more than this one may be
+            "SELECT DISTINCT ON (c.id) c.id, t.answer, t.problems, c.card, t.variant FROM almanac.caption c JOIN almanac.caption_text t ON t.caption_id = c.id WHERE c.id = ANY(%s) AND (%s OR t.voice=%s OR t.variant='immich') AND t.names <= %s AND t.signs <= %s AND (%s OR t.judged IS NOT NULL OR t.variant='immich') "
+            "ORDER BY c.id, t.variant = 'immich' DESC, (t.voice=%s) DESC, t.better DESC NULLS LAST, t.created_at", (builds_on, p["sample"], p["voice"], names, signs, not p.get("check"), p["voice"])).fetchall()  # none that was told more than this one may be
         done, sources = {i: (a, bad, c) for i, a, bad, c, _ in found}, [(i, variant, a) for i, a, _, _, variant in found]
         if len(done) < len(builds_on) and not p["sample"]:
             raise NotReady("the occasions are written first")
@@ -228,7 +228,7 @@ def do_publish(conn: psycopg.Connection, settings: Settings, payload: dict) -> N
         albums.update(conn, ImmichAPI(settings.immich_url, key), payload["trip"], guest)
     else:
         albums.make(conn, ImmichAPI(settings.immich_url, key), payload["trip"], guest)
-    scores.queue(conn, settings.write_back)
+    scores.queue(conn, settings)
 
 
 def invited(conn, settings, key, trip) -> None:

@@ -117,11 +117,20 @@ def current(conn, moment: str) -> dict[str, dict]:
     """{who: answer} for a set as it is now. What a model said of other photos than the set still shows does not count: its words
     could tell of one that was taken out. What a person said of it stays. Always in the same order: a card that only reads
     differently would have all its texts written, and paid for, again."""
-    return dict(conn.execute("""
-        SELECT a.source, a.answer FROM almanac.answer a, LATERAL (SELECT ARRAY(SELECT asset_id FROM almanac.moment_asset
-            WHERE moment_id = a.moment_id AND left_out IS NULL) AS now) s
-        WHERE a.moment_id=%s AND (a.source='person' OR cardinality(a.photos) > 0 AND a.photos <@ s.now AND s.now <@ a.photos)
-        ORDER BY a.created_at, a.source""", (moment,)).fetchall())
+    return current_all(conn, [moment]).get(moment, {})
+
+
+def current_all(conn, moments) -> dict[str, dict[str, dict]]:
+    """{set: {who: answer}} for many at once, which is much quicker than one after the other."""
+    out: dict = {}
+    if moments := sorted(moments):
+        for m, who, answer in conn.execute("""
+                SELECT a.moment_id, a.source, a.answer FROM almanac.answer a, LATERAL (SELECT ARRAY(SELECT asset_id FROM almanac.moment_asset
+                    WHERE moment_id = a.moment_id AND left_out IS NULL) AS now) s
+                WHERE a.moment_id = ANY(%s) AND (a.source='person' OR cardinality(a.photos) > 0 AND a.photos <@ s.now AND s.now <@ a.photos)
+                ORDER BY a.moment_id, a.created_at, a.source""", (moments,)).fetchall():
+            out.setdefault(m, {})[who] = answer
+    return out
 
 
 def labels(answers: dict[str, dict], hobbies: list[str] = ()) -> dict:

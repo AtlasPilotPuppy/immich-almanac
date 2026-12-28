@@ -59,10 +59,15 @@ class Photos:
 
     def rank(self) -> list[int]:
         """How much a person wants each photo: more than 0 if they marked it, here or in Immich, and less if it is to be left out."""
-        def one(a, liked):
-            said = self.marks.get(a, {})
+        def one(said, liked):
             return 1000 if said.get("top") else -1 if said.get("keep") == "out" else liked + 500 * (said.get("keep") == "best") + 10 * max(0, said.get("score", 0) - 5)
-        return [one(a, x) for a, x in zip(self.rows["id"], self.rows["liked"])] if self.marks else self.rows["liked"]
+        if not self.marks:
+            return self.rows["liked"]
+        out = list(self.rows["liked"])
+        for n, a in enumerate(self.rows["id"]):  # asked for each trip, and few photos are marked
+            if a in self.marks:
+                out[n] = one(self.marks[a], out[n])
+        return out
 
     def shots(self) -> list[list[str]]:
         """Photos saved both as RAW and as a finished picture; see almanac.similarity.raw."""

@@ -371,13 +371,14 @@ class Composer:
     def _sets(self, moments, hobbies, level) -> list[dict]:
         """Sets a person allowed, with labels. One that was not allowed is not described from anything at all."""
         out, untold = [], detect.untold(self.conn, moments)
+        said = detect.current_all(self.conn, moments)
         for mid, owner, start, end, ctx, sha, tiles, photos in self.conn.execute(
                 "SELECT m.id, m.owner_id, m.starts_at, m.ends_at, m.context, m.sheet_sha, m.tiles, array_agg(a.asset_id ORDER BY a.position) FROM almanac.moment m "
                 "JOIN almanac.moment_asset a ON a.moment_id = m.id AND a.left_out IS NULL WHERE m.id = ANY(%s) AND m.upload='allowed' AND m.allowed_sha = m.sheet_sha "
                 "GROUP BY m.id ORDER BY m.starts_at", (sorted(moments),)).fetchall():
             if mid in untold:
                 continue
-            answers = detect.current(self.conn, mid)
+            answers = said.get(mid, {})
             if owner not in self.members:  # from a shared album: only what was shared, and only if nothing else is on the sheet
                 photos = [a for a in photos if a in self.kept]
                 if not photos or not set(tiles or photos) <= self.kept:

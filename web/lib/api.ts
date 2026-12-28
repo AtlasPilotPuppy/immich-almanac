@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import useSWR, { type SWRConfiguration } from "swr";
 import { toast } from "sonner";
 
@@ -70,6 +71,17 @@ export const post = <T,>(path: string, body: unknown = {}) => ask<T>(path, { met
 export async function tell<T>(path: string, body: unknown = {}): Promise<T | null> {
   try { return await post<T>(path, body); } catch (e) { toast.error((e as Error).message); return null; }
 }
+
+let line = Promise.resolve(), waits = 0;
+const heard = new Set<() => void>();
+/** Sent in the background, one after the other, while the page goes on. last: nothing else waits behind it, so its answer is how things are now. */
+export function later<T>(path: string, body: unknown, done: (answer: T | null, last: boolean) => void) {
+  const say = (n: number) => { waits += n; heard.forEach((f) => f()); };
+  say(1);
+  line = line.then(async () => { const r = await tell<T>(path, body); say(-1); done(r, waits === 0); });
+}
+/** How many of these are still on their way. */
+export const useWaiting = () => useSyncExternalStore((f) => { heard.add(f); return () => { heard.delete(f); }; }, () => waits, () => 0);
 
 export const useApi = <T,>(path: string | null, options?: SWRConfiguration<T>) => useSWR<T, ApiError>(path, get, { revalidateOnFocus: false, ...options });
 export const useHome = () => useApi<Home>("home", { refreshInterval: (h) => (h?.runs.some((r) => r.state === "sending" || r.state === "sorting") ? 3000 : 15000), revalidateOnFocus: true });

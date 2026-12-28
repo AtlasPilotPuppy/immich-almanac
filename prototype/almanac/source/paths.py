@@ -1,14 +1,16 @@
 """Translate paths stored by Immich (container view) into paths this process can read."""
 from __future__ import annotations
 
-from pathlib import PurePosixPath
+from posixpath import normpath
 
 
 def map_path(stored: str, path_map: dict[str, str]) -> str | None:
-    p = PurePosixPath(stored)
-    if ".." in p.parts:
+    """Plain text work: a library is sorted with a hundred thousand of these."""
+    if ".." in stored.split("/"):
         return None
+    stored = normpath(stored)
     for prefix in sorted(path_map, key=len, reverse=True):
-        if p.is_relative_to(prefix):
-            return str(PurePosixPath(path_map[prefix]) / p.relative_to(prefix))
+        base = normpath(prefix)
+        if stored == base or stored.startswith(base if base == "/" else base + "/"):
+            return normpath(f"{path_map[prefix]}/{stored[len(base):]}")
     return None

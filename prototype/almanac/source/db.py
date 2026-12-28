@@ -1,13 +1,18 @@
 """Read-only Immich database access. All SQL that touches Immich tables for reading lives here."""
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
 from uuid import UUID
 
+import numpy as np
 import psycopg
 from psycopg.rows import class_row
+
+from almanac.lines import Lines
 
 SUPPORTED_VERSIONS = frozenset({"4.0.0", "4.0.1"})
 
@@ -72,11 +77,24 @@ LEFT JOIN public.stack s ON s.id = a."stackId"
 """
 
 
+def _numbers(vector: bytes) -> np.ndarray:
+    """A vector as pgvector sends it: how many, two bytes of nothing, then the numbers, of four bytes each or (halfvec) two. Read as a whole."""
+    many = int.from_bytes(vector[:2], "big")
+    return np.frombuffer(vector, ">f4" if len(vector) - 4 == 4 * many else ">f2", count=many, offset=4).astype(np.float32)
+
+
 class ImmichDB:
-    def __init__(self, dsn: str):
-        self.conn = psycopg.connect(dsn, autocommit=True)
-        # Belt and braces: deploy/roles.sql also gives this role no write grants.
-        self.conn.execute("SET default_transaction_read_only = on")
+    def __init__(self, dsn: str, many: bool = False):
+        """many: several may ask at once, each with a turn of their own; see almanac.lines."""
+        self._read = threading.local()
+        self.conn = Lines(dsn, configure=self._only_read) if many else psycopg.connect(dsn, autocommit=True)
+        if not many:
+            self._only_read(self.conn)
+
+    @staticmethod
+    def _only_read(conn) -> None:
+        """Belt and braces: deploy/roles.sql also gives this role no write grants."""
+        conn.execute("SET default_transaction_read_only = on")
 
     # What is lent (almanac.lend): (id, name, with whom, whose, photos, its album in Immich, whether that was seen here). Counts like a shared
     # album until Immich's own tables show that album; from then on only they do, also when it is deleted there.
@@ -87,7 +105,36 @@ class ImmichDB:
     tags = staticmethod(lambda: [])
     unsaid = staticmethod(lambda: ([], [], []))  # faces and people in Immich that only others gave a name, see almanac.known
 
+    @contextmanager
+    def once(self):
+        """While a library is sorted, what takes long to read is read once: faces with names, cameras' settings, albums. All steps then also see the
+        same. Whoever gets it must not change it."""
+        if getattr(self._read, "all", None) is not None:
+            yield
+            return
+        self._read.all = {}
+        try:
+            yield
+        finally:
+            self._read.all = None
+
+    def _kept(self, key: tuple, ask):
+        kept = getattr(self._read, "all", None)
+        if kept is None:
+            return ask()
+        if key not in kept:
+            kept[key] = ask()
+        return kept[key]
+
     def _lent(self) -> list[tuple]:
+        memo = getattr(self.conn, "memo", None)
+        if memo is None:
+            return self._kept(("lent",), self._lent_now)
+        if "lent" not in memo:
+            memo["lent"] = self._lent_now()
+        return memo["lent"]
+
+    def _lent_now(self) -> list[tuple]:
         rows = self.lent()
         there = {r[0] for r in self.conn.execute("SELECT id FROM public.album WHERE id = ANY(%s)", ([r[5] for r in rows if r[5]],))} if any(r[5] for r in rows) else set()
         here, gone = [r[0] for r in rows if r[5] in there and not r[6]], [r[0] for r in rows if r[6] and r[5] not in there]
@@ -152,6 +199,15 @@ class ImmichDB:
                                                                             WHERE n."ownerId"=%(o)s AND n."createdAt" > now() - interval '1 day'))
             ORDER BY a."localDateTime", a.id""", {"o": owner, "since": since}).fetchall()
 
+    def changed(self) -> tuple:
+        """Changes soon after anything here did that decides what somebody sees. Postgres counts the changes of each table, so this costs next to nothing."""
+        return self.conn.execute("SELECT sum(n_tup_ins + n_tup_upd + n_tup_del) FROM pg_stat_all_tables WHERE schemaname='public' AND relname = ANY(%s)",
+                                 (["user", "partner", "album", "album_user", "album_asset", "asset", "asset_exif", "asset_face", "person", "stack", "shared_link"],)).fetchone()
+
+    def stamp(self, owner: UUID) -> tuple:
+        """Changes when a photo comes into this library, leaves it or is changed."""
+        return self.conn.execute("""SELECT count(*), max("updateId"::text) FROM public.asset WHERE "ownerId"=%s AND "deletedAt" IS NULL""", (owner,)).fetchone()
+
     def album_photos(self, albums: list[UUID], since: date) -> list[tuple]:
         """Photos in these albums, whoever owns them. Locked and hidden ones never."""
         return self.conn.execute(_LIBRARY + """
@@ -159,19 +215,20 @@ class ImmichDB:
               AND a.visibility IN ('timeline','archive') AND a.type='IMAGE' AND a."deletedAt" IS NULL
               AND a."localDateTime" >= %s ORDER BY a."localDateTime", a.id""", (albums, [p for r in self._lent() if r[0] in albums for p in r[4]], since)).fetchall()
 
-    def vectors(self, owner: UUID, since: date) -> Iterator[tuple[str, list[float]]]:
+    def vectors(self, owner: UUID, since: date) -> Iterator[tuple[str, np.ndarray]]:
         """Immich's own CLIP vectors, streamed."""
         with self.conn.transaction(), self.conn.cursor(name="vectors", binary=True) as cur:
             cur.itersize = 5000
-            cur.execute("""SELECT a.id::text, s.embedding::real[] FROM public.asset a
+            cur.execute("""SELECT a.id::text, s.embedding FROM public.asset a
                 JOIN public.smart_search s ON s."assetId" = a.id
                 WHERE a."ownerId"=%s AND a.visibility='timeline' AND a.type='IMAGE' AND a."deletedAt" IS NULL
                   AND a."localDateTime" >= %s""", (owner, since))
-            yield from cur
+            for i, v in cur:
+                yield i, _numbers(v)
 
-    def vectors_of(self, ids: list[UUID]) -> dict[str, list[float]]:
+    def vectors_of(self, ids: list[UUID]) -> dict[str, np.ndarray]:
         with self.conn.cursor(binary=True) as cur:
-            return dict(cur.execute('SELECT "assetId"::text, embedding::real[] FROM public.smart_search WHERE "assetId" = ANY(%s)', (ids,)).fetchall())
+            return {i: _numbers(v) for i, v in cur.execute('SELECT "assetId"::text, embedding FROM public.smart_search WHERE "assetId" = ANY(%s)', (ids,))}
 
     def sharing_since(self) -> dict[tuple[UUID, UUID], date]:
         """{(who shares, with whom): since when}"""
@@ -185,6 +242,9 @@ class ImmichDB:
             WHERE p."inTimeline" ORDER BY 1, 2""").fetchall()
 
     def albums(self) -> list[tuple[UUID, str, list[UUID], list[UUID]]]:
+        return self._kept(("albums",), self._albums)
+
+    def _albums(self) -> list[tuple[UUID, str, list[UUID], list[UUID]]]:
         """(album, name, members, owners of the photos in it)"""
         return self.conn.execute("""SELECT a.id, a."albumName",
               ARRAY(SELECT "userId" FROM public.album_user u WHERE u."albumId" = a.id ORDER BY 1),
@@ -231,11 +291,13 @@ class ImmichDB:
             WHERE NOT p."isHidden" AND f."deletedAt" IS NULL AND f."assetDeletedAt" IS NULL AND f."isVisible" AND f."assetVisibility" = 'timeline'
             GROUP BY 1, 2, 3 HAVING count(*) >= %s ORDER BY 1, 2""", (least,)).fetchall()
 
-    def named_looks(self, more: list[UUID]) -> list[tuple]:
-        """(owner, person, name or '', faces, average face, small picture) of everybody with a name in Immich, and of these."""
+    def named_looks(self, more: list[UUID], others: bool = True) -> list[tuple]:
+        """(owner, person, name or '', faces, average face, small picture) of these, and, with others, of everybody with a name in Immich."""
+        if not more and not others:
+            return []
         return self.conn.execute("""SELECT p."ownerId", p."personGroupId", p.name, count(*), avg(s.embedding)::real[], p."thumbnailPath"
             FROM public.person p JOIN public.asset_face f ON f."personGroupId" = p."personGroupId" AND f."ownerId" = p."ownerId" JOIN public.face_search s ON s."faceId" = f.id
-            WHERE (p.name <> '' OR p."personGroupId" = ANY(%s)) AND f."deletedAt" IS NULL AND f."isVisible" GROUP BY 1, 2, 3, 6""", (more,)).fetchall()
+            WHERE (p."personGroupId" = ANY(%s) OR %s AND p.name <> '') AND f."deletedAt" IS NULL AND f."isVisible" GROUP BY 1, 2, 3, 6""", (more, others)).fetchall()
 
     def persons(self, people: list[UUID]) -> dict[tuple[UUID, UUID], str]:
         """{(owner, person): name or ''} for those of these whom Immich still has."""
@@ -305,6 +367,9 @@ class ImmichDB:
             """SELECT name FROM public.person WHERE "personGroupId" = ANY(%s::uuid[]) AND name <> ''""", (sorted(people),))} if people else set()
 
     def named_faces(self, owner: UUID, since: date, said: dict | None = None) -> list[tuple[str, str, str]]:
+        return self._named_faces(owner, since, said) if said is not None else self._kept(("named", owner, since), lambda: self._named_faces(owner, since))
+
+    def _named_faces(self, owner: UUID, since: date, said: dict | None = None) -> list[tuple[str, str, str]]:
         """(photo, person, name) for everybody who has a name here, and with the names that count for all also whom somebody tagged. said: other names instead."""
         tags = {(t[0], t[2]): t[4] for t in self.tags() if t[4]} if said is None else {}
         if tags:
@@ -419,12 +484,24 @@ class ImmichDB:
             FROM public.asset_face f JOIN public.asset a ON a.id = f."assetId" AND a."ownerId" = f."ownerId"
             WHERE f."assetId" = ANY(%s::uuid[]) AND f."deletedAt" IS NULL AND f."isVisible" AND f."imageWidth" > 0 AND f."imageHeight" > 0""", (ids,)).fetchall()
 
-    def face_counts(self, owner: UUID) -> dict[str, int]:
+    def face_counts(self, owner: UUID, only: list | None = None) -> dict[str, int]:
+        """{photo: faces}. only: these photos, which is much quicker for a few."""
+        if only is not None:
+            return dict(self.conn.execute("""SELECT "assetId"::text, count(*) FROM public.asset_face
+                WHERE "assetId" = ANY(%s::uuid[]) AND "ownerId"=%s AND "deletedAt" IS NULL AND "isVisible" GROUP BY 1""", (only, owner)).fetchall())
+        return self._kept(("faces", owner), lambda: self._face_counts(owner))
+
+    def _face_counts(self, owner: UUID) -> dict[str, int]:
         return dict(self.conn.execute("""SELECT "assetId"::text, count(*) FROM public.asset_face
             WHERE "ownerId"=%s AND "deletedAt" IS NULL AND "isVisible" GROUP BY 1""", (owner,)).fetchall())
 
-    def shutters(self, owner: UUID, since: date) -> dict[str, str]:
-        """Exposure time as Immich stores it, such as 1/250 or 8."""
+    def shutters(self, owner: UUID, since: date, only: list | None = None) -> dict[str, str]:
+        """{photo: exposure time as Immich stores it, such as 1/250 or 8}. only: these photos."""
+        if only is not None:
+            return dict(self.conn.execute('SELECT "assetId"::text, "exposureTime" FROM public.asset_exif WHERE "assetId" = ANY(%s::uuid[]) AND "exposureTime" IS NOT NULL', (only,)).fetchall())
+        return self._kept(("shutters", owner, since), lambda: self._shutters(owner, since))
+
+    def _shutters(self, owner: UUID, since: date) -> dict[str, str]:
         return dict(self.conn.execute("""SELECT a.id::text, e."exposureTime" FROM public.asset a JOIN public.asset_exif e ON e."assetId" = a.id
             WHERE a."ownerId"=%s AND a."localDateTime" >= %s AND e."exposureTime" IS NOT NULL""", (owner, since)).fetchall())
 
@@ -478,9 +555,45 @@ class ImmichDB:
         return self.conn.execute("""SELECT x."albumId", a.id, a."ownerId", a."createdAt", x."createdAt" FROM public.album_asset x JOIN public.asset a ON a.id = x."assetId"
             WHERE x."albumId" = ANY(%s) AND a.type='IMAGE' AND a."deletedAt" IS NULL AND a.visibility IN ('timeline','archive') ORDER BY x."createdAt", a.id""", (albums,)).fetchall()
 
+    def opens(self, user: UUID, album: str) -> bool:
+        """Whether this album is in Immich and shown to this person there."""
+        return bool(self.conn.execute("""SELECT 1 FROM public.album a JOIN public.album_user u ON u."albumId" = a.id
+            WHERE a.id=%s::uuid AND u."userId"=%s AND a."deletedAt" IS NULL""", (album, user)).fetchone())
+
+    def albums_now(self, albums: list[UUID]) -> dict[UUID, dict]:
+        """These albums as they are in Immich, if they are still there. editors: who may change them, their owner too."""
+        out = {i: {"title": t, "description": d or "", "editors": set(e or ()), "photos": set()} for i, t, d, e in self.conn.execute(
+            """SELECT a.id, a."albumName", a.description, (SELECT array_agg(u."userId") FROM public.album_user u WHERE u."albumId" = a.id AND u.role::text IN ('owner','editor'))
+            FROM public.album a WHERE a.id = ANY(%s) AND a."deletedAt" IS NULL""", (albums,))}
+        for album, a in self.conn.execute('SELECT "albumId", "assetId" FROM public.album_asset WHERE "albumId" = ANY(%s)', (list(out),)):
+            out[album]["photos"].add(a)
+        return out
+
+    def said_there(self, ids: list[UUID], tag: str) -> dict[UUID, tuple]:
+        """{photo: (owner, stars, favourite, description, whether it has this tag)} of those that are not deleted."""
+        return {r[0]: r[1:] for r in self.conn.execute("""SELECT a.id, a."ownerId", NULLIF(e.rating, 0), a."isFavorite", btrim(COALESCE(e.description, '')),
+                EXISTS (SELECT 1 FROM public.tag_asset x JOIN public.tag t ON t.id = x."tagId" WHERE x."assetId" = a.id AND t.value=%s AND t."userId" = a."ownerId")
+            FROM public.asset a LEFT JOIN public.asset_exif e ON e."assetId" = a.id WHERE a.id = ANY(%s) AND a."deletedAt" IS NULL AND a.visibility IN ('timeline','archive')""", (tag, ids))}
+
+    def talk(self, albums: list[UUID]) -> list[tuple]:
+        """(id, album, photo or None, who, comment or None for a like). Nothing if this login may not read it, see deploy/roles.sql."""
+        if not self.conn.execute("SELECT to_regclass('public.activity') IS NOT NULL AND has_table_privilege('public.activity', 'SELECT')").fetchone()[0]:
+            return []
+        return self.conn.execute('SELECT id, "albumId", "assetId", "userId", CASE WHEN "isLiked" THEN NULL ELSE comment END FROM public.activity WHERE "albumId" = ANY(%s) ORDER BY "createdAt"', (albums,)).fetchall()
+
     def visible_to(self, user: UUID, ids: list[UUID], without=()) -> set[UUID]:
         """Which of these photos this person can already open in Immich: their own, a partner's, or in an album they are in. without: albums that
         do not count."""
+        memo = getattr(self.conn, "memo", None)
+        if memo is None or without:
+            return self._open_to(user, ids, without)
+        known = memo.setdefault(("open", user), {})
+        if new := [i for i in dict.fromkeys(ids) if i not in known]:
+            there = self._open_to(user, new)
+            memo.setdefault(("open", user), known).update((i, i in there) for i in new)
+        return {i for i in ids if known[i]}
+
+    def _open_to(self, user: UUID, ids: list[UUID], without=()) -> set[UUID]:
         lent = {p for r in self._lent() if user in r[2] for p in r[4]}
         return {r[0] for r in self.conn.execute("""
             SELECT a.id FROM public.asset a WHERE a.id = ANY(%(ids)s) AND a."deletedAt" IS NULL AND (

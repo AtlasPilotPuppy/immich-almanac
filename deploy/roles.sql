@@ -13,4 +13,4 @@ GRANT SELECT (id, name, "deletedAt", "isAdmin", "clusterGroupId") ON public."use
 GRANT SELECT (id, "userId", type, "albumId", "createdAt", "expiresAt", "allowUpload") ON public.shared_link TO almanac_ro;
 GRANT SELECT ON public.geodata_places, public.asset, public.asset_exif, public.asset_file, public.asset_face, public.face_search, public.smart_search, public.asset_ocr, public.person,
   public.stack, public.album, public.album_asset, public.album_user, public.memory, public.memory_asset, public.partner, public.version_history,
-  public.tag, public.tag_asset, public.tag_closure TO almanac_ro;
+  public.tag, public.tag_asset, public.tag_closure, public.activity TO almanac_ro;

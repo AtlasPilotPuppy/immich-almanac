@@ -10,8 +10,9 @@ import httpx
 import pytest
 
 from almanac import instance
-from almanac.web import People, access, place, server
+from almanac.web import People, access
 from almanac.web.access import Access, NoAccess
+from almanac.web.app import place, server
 from test_pipeline import world  # noqa: F401
 
 
@@ -59,9 +60,10 @@ def ask(world, door, tmp_path):  # noqa: F811
     for name, text in (("web/index.html", "the console"), ("web/runs.html", "runs"), ("web/signin.html", "sign in here"), ("web/_next/static/a.js", "1"), ("private.js", "not yours")):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(text)
-    page = server(People(world.pipe, door), port=0, token="secret", web=tmp_path / "web")
-    threading.Thread(target=page.serve_forever, daemon=True).start()
-    host = f"127.0.0.1:{page.server_address[1]}"
+    page, listens = server(People(world.pipe, door), port=0, token="secret", web=tmp_path / "web")
+    runs = threading.Thread(target=page.run, kwargs={"sockets": [listens]}, daemon=True)
+    runs.start()
+    host = f"127.0.0.1:{listens.getsockname()[1]}"
 
     def ask(path, body=None, cookie=None, origin=f"http://{host}"):
         c = http.client.HTTPConnection(host, timeout=30)
@@ -71,8 +73,8 @@ def ask(world, door, tmp_path):  # noqa: F811
         return r.status, r.read(), r.getheader("Set-Cookie")
     ask.host = host
     yield ask
-    page.shutdown()
-    page.server_close()
+    page.should_exit = True
+    runs.join(10)
 
 
 def test_only_who_was_let_in_can_sign_in(world, door, immich):  # noqa: F811

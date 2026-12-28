@@ -104,6 +104,9 @@ class Settings:
     near: int = 2                      # big moments at home or near it: 0 none, 1 only the clearest, 2 the usual ones, 3 many
     open_words: bool = False           # whoever sees a trip also reads what the models and the others said about its photos
     write_back: bool = False           # scores of album photos go into Immich as tags and stars
+    write_words: bool = False          # and captions, where a photo has no description
+    link_albums: bool = False          # the text of an album in Immich says where to find it here
+    take_changes: bool = False         # what others than the owner change in Immich counts at once too; else it is a suggestion, see almanac.heard
     gets: str = "members"              # who gets the album of a trip: "there" (everybody with an account who was there), "ask" (the page asks) or "members" (whose trip it is)
     map_url: str = ""                  # an online map service in the OpenMapTiles layout, asked by this server only: "https://tiles.openfreemap.org". Empty: none
     mail_to: str = "guests"            # who hears of an album by mail when it is shared: "guests", or "all" for those with an account in it too

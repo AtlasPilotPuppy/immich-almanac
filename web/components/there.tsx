@@ -24,7 +24,7 @@ type Face = { person: string; owner: string; name: string; photos: number; user?
 export function There({ trip, me, show, setShow }: { trip: Trip; me: Me; show: string | null; setShow: (person: string | null) => void }) {
   const { data: d, error, mutate } = useSWR<Company, Error>(["there", trip.id], () => post<Company>("company", { trip: trip.id }), { revalidateOnFocus: false });
   const { data: who, mutate: mutateWho } = useSWR<Who, Error>(["readers", trip.id, trip.status], () => post<Who>("readers", { trip: trip.id }), { revalidateOnFocus: false, refreshInterval: (w) => (w?.guests.some((g) => !g.made || (g.mail && !g.sent)) ? 4000 : 0) });
-  const [open, setOpen] = useState<string | null>(null), [naming, setNaming] = useState<Row | null>(null), [bare, setBare] = useState<Loose | null>(null), [all, setAll] = useState(false), { data: whole, mutate: again } = useCompany();
+  const [open, setOpen] = useState<string | null>(null), [naming, setNaming] = useState<Row | null>(null), [bare, setBare] = useState<Loose | null>(null), [all, setAll] = useState(false), [gone, setGone] = useState<string[]>([]), { data: whole, mutate: again } = useCompany();
   const [busy, setBusy] = useState(""), [adding, setAdding] = useState<Face | "new" | null>(null), [picked, setTo] = useState<Contact[] | null>(null), [sending, setSending] = useState(false);
   if (error) return null;
   if (!d || !who) return <Card><CardContent className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />Looking who is in these photos</CardContent></Card>;
@@ -33,10 +33,10 @@ export function There({ trip, me, show, setShow }: { trip: Trip; me: Me; show: s
   const held = new Set(rows.flatMap((r) => [r.person, ...r.also.map((a) => a.person)])), names = new Set(rows.map((r) => r.name.toLowerCase()));
   // Some are only on photos of the others that this person cannot open: they were there all the same.
   const known: Face[] = [...rows.map((r) => ({ ...r, contact: r.contact ?? who.seen.find((s) => s.person === r.person)?.contact, row: r })), ...who.seen.filter((s) => !held.has(s.person) && !names.has(s.name.toLowerCase()))];
-  const contacts = who.contacts, strange = d.unnamed.length + d.loose.length, faces = all ? d.unnamed : d.unnamed.slice(0, FEW), loose = all ? d.loose : d.loose.slice(0, Math.max(0, FEW - d.unnamed.length)), rest = who.people.filter((p) => !known.some((r) => r.user === p.id)), made = who.status === "approved" || who.status === "published";
+  const unnamed = d.unnamed.filter((r) => !gone.includes(r.person)), contacts = who.contacts, strange = unnamed.length + d.loose.length, faces = all ? unnamed : unnamed.slice(0, FEW), loose = all ? d.loose : d.loose.slice(0, Math.max(0, FEW - unnamed.length)), rest = who.people.filter((p) => !known.some((r) => r.user === p.id)), made = who.status === "approved" || who.status === "published";
   const has = new Set(who.guests.map((g) => g.contact)), guest = (r: Face) => contacts.find((c) => c.id === r.contact), link = (r: Face) => who.guests.find((g) => g.contact && g.contact === r.contact);
 
-  const changed = () => { void mutate(); void mutateWho(); void again(); }, put = (c: Company) => { void again(c, false); void mutate(); void mutateWho(); }, set = (w: Who) => void mutateWho(w, false);
+  const changed = () => { void mutate(); void mutateWho(); void again(); }, put = (c: Company | null) => { void (c ? again(c, false) : again()); void mutate(); void mutateWho(); }, set = (w: Who) => void mutateWho(w, false);
   const toggle = async (p: Who["people"][number]) => { setBusy(p.id); const r = await tell<Who>("readers", { trip: trip.id, user: p.id, yes: !p.gets }); if (r) set(r); setBusy(""); };
   const end = async (id: string) => { setBusy(id); const r = await tell<Who>("guests", { trip: trip.id, end: id }); if (r) { set(r); toast.success("The link has ended."); } setBusy(""); };
   const later = async (what: "tell" | "mine") => { setBusy(what); const r = await tell<Who>("readers", { trip: trip.id, late: what }); if (r) set(r); setBusy(""); };
@@ -90,6 +90,6 @@ export function There({ trip, me, show, setShow }: { trip: Trip; me: Me; show: s
       <Dialog open={!!bare} onOpenChange={(o) => !o && setBare(null)}>{bare && <Nobody key={bare.face} x={bare} trip={trip.id} close={() => setBare(null)} />}</Dialog>
       {sending && <Send who={who} to={to} me={me} trip={trip.id} close={() => setSending(false)} put={(w) => { set(w); setTo(null); }} />}
       <Dialog open={!!x} onOpenChange={(o) => !o && setOpen(null)}>{x && <Person key={x.person} x={x} contacts={contacts} done={changed} close={() => setOpen(null)} all={everybody} put={put} />}</Dialog>
-      <Dialog open={!!naming} onOpenChange={(o) => !o && setNaming(null)}>{naming && <Unknown key={naming.person} x={naming} all={everybody} contacts={contacts} put={(c) => { put(c); setNaming(null); }} close={() => setNaming(null)} />}</Dialog>
+      <Dialog open={!!naming} onOpenChange={(o) => !o && setNaming(null)}>{naming && <Unknown key={naming.person} x={naming} all={everybody} contacts={contacts} put={put} sent={(p, there) => setGone((g) => there ? g.filter((q) => q !== p) : [...g, p])} close={() => setNaming(null)} />}</Dialog>
     </Card>);
 }

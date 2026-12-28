@@ -6,32 +6,28 @@ decisions to the almanac schema, and almanac.worker acts on them.
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import json
-import os
 import re
-import secrets
 import subprocess
 import threading
 import time
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
-from http.cookies import CookieError, SimpleCookie
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import quote, unquote, urlsplit
+
 from uuid import UUID
 
-import psycopg
 
-from almanac import captions, choose, compose, costs, credits, graph, guests, instance, known, late, left, lend, linked, live, people, person, profile, readers, tagged, tags, taxonomy, vault, where, work, worth
+from almanac import captions, choose, compose, costs, credits, graph, guests, heard, instance, known, late, left, lend, linked, live, people, person, profile, readers, tagged, tags, taxonomy, vault, where, work, worth
 from almanac.jobs import Queue
 from almanac.ledger import Ledger
+from almanac.lines import Lines
 from almanac.pipeline import Pipeline
 from almanac.publish import scores
 from almanac.quality import DIMENSIONS, FEELING, KINDS, QUESTIONS, SCALE, ask, score
 from almanac.sheets import cut_out
 from almanac.source.paths import map_path
-from almanac.web.access import DAYS, Access, NoAccess
+from almanac.web.access import Access
 from almanac.web.admin import Admin
 from almanac.web.tiles import Tiles
 
@@ -266,18 +262,26 @@ class Site:
             raise ValueError("unknown mark")
         return self.captions()
 
-    def progress(self) -> dict:
+    def _keep_up(self) -> None:
+        """What has to be looked at again every now and then while somebody is here."""
         self.pipe.recheck(self.user)
         if time.monotonic() - self._recalled > 60:
             self.pipe.recall(self.user, self.may_send())
             self._recalled = time.monotonic()
-        s, queue = self.pipe.settings, Queue(self.pipe.conn)
-        problem = self.pipe.conn.execute("SELECT last_error FROM almanac.job WHERE state IN ('queued','dead') AND last_error IS NOT NULL "
-                                         "ORDER BY id DESC LIMIT 1").fetchone()
         if time.monotonic() - self._chose > 60:  # new scores change what is in the album, a few at a time
             self._chose = time.monotonic()
             if self.building is None or self.building.poll() is not None:
                 score.use(self.pipe, self.user)
+
+    def progress(self) -> dict:
+        if self.lock.acquire(blocking=False):  # else somebody is changing something: the page asks again in a moment
+            try:
+                self._keep_up()
+            finally:
+                self.lock.release()
+        s, queue = self.pipe.settings, Queue(self.pipe.conn)
+        problem = self.pipe.conn.execute("SELECT last_error FROM almanac.job WHERE state IN ('queued','dead') AND last_error IS NOT NULL "
+                                         "ORDER BY id DESC LIMIT 1").fetchone()
         run = self.building.poll() if self.building else 0
         return {"build": "running" if run is None else "failed" if run else "", "score": queue.counts("score"), "detect": queue.counts("detect"), "publish": queue.counts("publish"), "caption": queue.counts("caption"), "budget": s.budget_usd,
                 "spent": round(Ledger(self.pipe.conn).spent(), 4), "problem": problem[0] if problem else None}
@@ -286,7 +290,7 @@ class Site:
         s, p = self.pipe.settings, profile.load(self.pipe.conn, self.user)
         own = self.pipe.own([self.user])[0]
         route = self.pipe.route(self.user)
-        return {"version": VERSION, "ties": p.ties, "user": str(self.user), "names": self.names, "groups": [
+        return {"version": VERSION, "immich_at": self.address(), "suggested": heard.waiting(self.pipe.conn, self.user), "ties": p.ties, "user": str(self.user), "names": self.names, "groups": [
                     {"source": g.source, "members": [str(m) for m in g.members]} for g in self.groups],
                 "profile": {k: getattr(p, k) for k in ("hobbies", "own", "household", "apart", "relations", "periods", "route", "places", "names", "signs", "judge_names", "graph", "score", "closeness", "share_trips", "join_faces", "done", "consent")}, "admin": self.pipe.db.is_admin(self.user), "adding": sorted(map(str, lend.adding(self.pipe.conn, self.pipe.settings))), "scoring": {"to": score.to(s), "what": ask.WHAT, "usd": score.usd(s) if score.judges(s) else 0, "on": score.standing(s, p), "least": score.least(replace(s, least=None)) if score.judges(s) else 0}, "everyone": instance.shown(s), "graph": graph.summary(self.pipe.conn, self.user),
                 "alerts": profile.alerts(p, s, self.pipe.cloud_allowed(self.user)), "consent_default": s.consent_mode.value,
@@ -560,7 +564,7 @@ class Site:
             choose.pick(self.pipe, self.user, owner, asset, body.get("chosen", ""), **{k: body[k] for k in ("score", "feeling", "kind", "reasons") if k in body})
             if "weight" in body:
                 choose.matters(self.pipe, self.user, asset, body["weight"], lambda m: self._tag_set(m) is not None)
-            scores.queue(self.pipe.conn, self.pipe.settings.write_back, [owner])
+            scores.queue(self.pipe.conn, self.pipe.settings, [owner])
             return {"ok": True}
         if path == "swap":
             photo, instead = UUID(str(body["photo"])), UUID(str(body["instead"]))
@@ -568,7 +572,7 @@ class Site:
             if not whose or not owner or not self._tagged(str(body["trip"]))[1]:
                 raise ValueError("not a photo of yours")
             left.swap(self.pipe, self.user, str(body["trip"]), photo, instead, owner, whose)
-            scores.queue(self.pipe.conn, self.pipe.settings.write_back, [*{owner, whose}])
+            scores.queue(self.pipe.conn, self.pipe.settings, [*{owner, whose}])
             return {"ok": True}
         if path == "why":
             see, change, _ = self._tagged(str(body["trip"]))
@@ -586,6 +590,11 @@ class Site:
             else:
                 guests.keep(self.pipe, self.user, body)
             return {"contacts": guests.contacts(self.pipe)}
+        if path == "heard":
+            may = lambda trip, owner: owner == self.user or self._tagged(trip)[1]
+            if "id" in body:
+                heard.answer(self.pipe, self.user, int(body["id"]), str(body.get("do")), may)
+            return heard.shown(self.pipe, self.user, may)
         if path == "company":
             if body.get("back") is True:
                 people.write_back(self.pipe, self.user, self.pipe.db.is_admin(self.user))
@@ -708,7 +717,7 @@ class Site:
             self.pipe.settings = instance.over(self.pipe.settings, self.pipe.conn)
             if (now["same_people"], now["join_faces"]) != (self.pipe.settings.same_people, self.pipe.settings.join_faces):
                 people.refresh(self.pipe)
-            scores.queue(self.pipe.conn, self.pipe.settings.write_back)
+            scores.queue(self.pipe.conn, self.pipe.settings)
             return self.state()
         if path == "costs":
             return costs.table(self.pipe)
@@ -805,19 +814,31 @@ class Site:
         raise KeyError(path)
 
 
+def only_asks(path: str, body: dict) -> bool:
+    """Whether this changes nothing. When in doubt it does."""
+    has = lambda *keys: any(body.get(k) for k in keys)
+    if path in ("tags", "picks", "why", "costs", "words", "person", "photos", "spots"):
+        return True
+    return {"heard": not has("id"), "who": body.keys() <= {"photo", "trip"}, "company": not has("face", "faces", "pairs", "back"), "faces": not body.get("person") or has("photos"), "readers": not has("user", "late"),
+            "guests": not has("end", "contacts", "tell"), "lend": not has("back", "owner"), "held": True, "albums": not has("album"), "day": "name" not in body,
+            "writing": body.get("do", "state") == "state"}.get(path, False)
+
+
 class People:
     """The pages of everybody who may come in: the same for all, each with the eyes of one person."""
 
     def __init__(self, pipe: Pipeline, access: Access, build: list[str] | None = None, office: Pipeline | None = None, recent=None):
-        """office: for the pages about the whole server, on a connection of its own."""
+        """office: for the pages about the whole server, with settings and libraries of its own."""
         self.pipe, self.access, self.build, self.office, self.recent = pipe, access, build, office or pipe, recent
         self.tiles = Tiles(pipe.settings.map_url, pipe.settings.data_dir / "map")
-        self.lock, self.office_lock, self._made = threading.RLock(), threading.RLock(), {}
+        self.lock, self.office_lock, self._making, self._made = threading.RLock(), threading.RLock(), threading.Lock(), {}
+        self._before: dict[tuple, tuple] = {}  # answers given before: (when nothing had changed since, when, the answer)
+        self._said = 0  # how often somebody changed something here
         if office is None:
             self.office_lock = self.lock
 
     def site(self, user: UUID) -> Site:
-        with self.lock:
+        with self._making:
             if user not in self._made:
                 site = Site(self.pipe, user, self.build and [*self.build, "--user", str(user)], self.lock)
                 site.address = self.access.address
@@ -827,7 +848,7 @@ class People:
             return self._made[user]
 
     def admin(self, user: UUID) -> Admin:
-        with self.office_lock:
+        with self._making:
             return self._made.setdefault(("office", user), Admin(self.office, user, self.recent, self.access, self.office_lock, self.carry))
 
     def carry(self, user: UUID, path: str, body: dict) -> None:
@@ -837,193 +858,69 @@ class People:
         with self.lock:
             self.site(user).post(path, body)
 
+    @contextmanager
+    def _turn(self, lock, reading: bool):
+        """Who only looks goes side by side with everybody else. Changes are made one after the other. The lock always comes before the
+        connections: whoever has one of those never waits for it."""
+        if not isinstance(self.pipe.conn, Lines):  # a single connection
+            with lock:
+                yield
+            return
+        with nullcontext() if reading else lock, self.pipe.conn.turn(reading), self.pipe.db.conn.turn(reading):
+            yield
 
+    shown, said = property(lambda self: SHOWN + OFFICE), property(lambda self: SAID + RUNS)  # what may be asked for at all
+
+    def get(self, user: UUID, name: str):
+        """What a page shows."""
+        with self._turn(self.lock, True):
+            make = lambda: getattr(self.site(user) if name in SHOWN else self.admin(user), name)()
+            return self._again((user, name), make) if name in SLOW else make()
+
+    def post(self, user: UUID, path: str, body: dict):
+        asks = path == "price" or only_asks(path, body)
+        with self._turn(self.office_lock if path in RUNS else self.lock, asks):
+            make = lambda: (self.admin(user) if path in RUNS else self.site(user)).post(path, body)
+            if asks:
+                return self._again((user, path, json.dumps(body, sort_keys=True)), make) if path in SLOW else make()
+            try:
+                return make()
+            finally:
+                self._said += 1
+
+    def _again(self, key: tuple, make):
+        """The same answer as before, if nothing has changed in either database since, and it is a minute old at most."""
+        if not isinstance(self.pipe.conn, Lines):
+            return make()
+        now, stamp = time.monotonic(), (self._said, self.pipe.db.changed(), self.pipe.conn.execute(
+            "SELECT sum(n_tup_ins + n_tup_upd + n_tup_del) FROM pg_stat_all_tables WHERE schemaname='almanac' AND relname <> ALL(%s)", (["alive", "job", "model_call", "session"],)).fetchone())
+        was = self._before.get(key)
+        if was and was[0] == stamp and now - was[1] < 60:
+            return was[2]
+        answer = make()
+        with self._making:
+            self._before = {k: v for k, v in list(self._before.items())[-99:] if k != key and now - v[1] < 60} | {key: (stamp, now, answer)}
+        return answer
+
+    def warm(self) -> None:
+        """What takes longest is read before anybody asks for it: for everybody who was here in the last days."""
+        for user, in self.access.conn.execute("SELECT user_id FROM almanac.session WHERE seen_at > now() - interval '3 days' GROUP BY 1 ORDER BY max(seen_at) DESC").fetchall():
+            try:
+                if self.access.may(user):
+                    self.get(user, "trips")
+            except Exception as e:  # noqa: BLE001  then it is read when somebody asks
+                print(f"getting ready: {type(e).__name__}", flush=True)
+        with self._turn(self.lock, True):
+            people.averages(self.pipe)
+
+    def picture(self, user: UUID, name: str) -> bytes | None:
+        with self._turn(self.lock, True):
+            return self.site(user).picture(name)
+
+
+SLOW = ("trips", "journeys", "captions", "picks", "company", "readers", "person")  # answers worth keeping for a while
+OFFICE = ("home", "people", "counted", "reach", "usage", "queue", "money")  # of the whole server
+RUNS = ("run", "price", "spending", "start", "access", "again", "credits")
 SHOWN = ("journeys", "state", "progress", "trips", "sets", "captions", "quality", "stacks")
-SAID = ("who", "swap", "views", "company", "person", "readers", "guests", "contact", "testmail", "spots", "photos", "profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "writing", "live", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "why", "lend", "faces", "words", "albums", "adding", "day", "score",
+SAID = ("heard", "who", "swap", "views", "company", "person", "readers", "guests", "contact", "testmail", "spots", "photos", "profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "writing", "live", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "why", "lend", "faces", "words", "albums", "adding", "day", "score",
         "everyone", "costs", "keys", "size", "immich")
-COOKIE, MARK = "almanac", "almanac_away"
-WEB = Path(os.environ.get("ALMANAC_WEB") or Path(__file__).parents[3] / "web" / "out")  # the built pages: cd web && npm ci && npm run build
-TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".txt": "text/plain; charset=utf-8", ".svg": "image/svg+xml",
-         ".woff2": "font/woff2", ".ico": "image/x-icon", ".png": "image/png", ".mjs": "text/javascript; charset=utf-8", ".json": "application/json"}
-# Nothing is loaded from elsewhere, and nothing can be sent elsewhere. The built pages start with scripts of their own inside.
-RULES = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
-
-
-def place(peer: str, told: list[str], proxy: str | None) -> str:
-    """The address somebody comes from. If it is our proxy that asks, then what the proxy added at the very end; what stands before could be made up."""
-    def read(text: str):
-        text = text.strip()
-        if text.startswith("["):  # [address]:port
-            text = text[1:].partition("]")[0]
-        elif text.count(":") == 1:
-            text = text.partition(":")[0]
-        ip = ipaddress.ip_address(text.partition("%")[0])
-        return getattr(ip, "ipv4_mapped", None) or ip
-    try:
-        ip = read(peer)
-        if proxy and told and (net := ipaddress.ip_network(proxy, strict=False)).version == ip.version and ip in net:
-            ip = read(",".join(told).rsplit(",", 1)[-1])
-        return str(ipaddress.ip_network((ip, 64), strict=False)) if ip.version == 6 else str(ip)  # one household has a whole /64
-    except ValueError:
-        return "unknown"
-
-
-def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str | None = None, web: Path | None = None, proxy: str | None = None) -> ThreadingHTTPServer:
-    """token: a secret address that signs the first person in. Only for a page that listens on this machine alone.
-
-    /api/... answers in JSON, everything else are the built pages."""
-    access, root = people.access, (web or WEB).resolve()
-
-    class Handler(BaseHTTPRequestHandler):
-        def reply(self, code, kind="text/plain; charset=utf-8", data=b"", keep=False, **more):
-            self.send_response(code)
-            for k, v in (("Content-Type", kind), ("Content-Length", str(len(data))), ("Cache-Control", "public, max-age=31536000, immutable" if keep else "no-store"),
-                         ("Referrer-Policy", "no-referrer"), ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY"), *((k.replace("_", "-"), v) for k, v in more.items())):
-                self.send_header(k, v)
-            self.end_headers()
-            if self.command != "HEAD":
-                self.wfile.write(data)
-
-        def cookie(self, name: str = COOKIE) -> str | None:
-            try:
-                got = SimpleCookie(self.headers.get("Cookie") or "").get(name)
-            except CookieError:
-                return None
-            return got.value if got else None
-
-        def place(self) -> str:
-            return place(self.client_address[0], self.headers.get_all("X-Forwarded-For") or [], proxy)
-
-        def safe(self) -> str:
-            return "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" or (self.headers.get("Origin") or "").startswith("https:") else ""
-
-        def session(self, fresh: str) -> str:
-            return f"{COOKIE}={fresh}; Path=/; HttpOnly; SameSite=Strict; Max-Age={DAYS * 86400}{self.safe()}"
-
-        def onward(self, to: str, *cookies: str):
-            """By a page, not a redirect: a strict cookie does not go along on a redirect that began at another site."""
-            data = f'<!doctype html><meta http-equiv="refresh" content="0;url={to}"><title>Almanac</title>'.encode()
-            self.send_response(200)
-            for k, v in (("Content-Type", TYPES[".html"]), ("Content-Length", str(len(data))), ("Cache-Control", "no-store"), ("Referrer-Policy", "no-referrer"), *(("Set-Cookie", c) for c in cookies)):
-                self.send_header(k, v)
-            self.end_headers()
-            self.wfile.write(data)
-
-        def built(self, path: str):
-            """A file of the built pages. They hold no data of anybody, so scripts and pictures of the page need no login."""
-            path = path.rstrip("/")
-            for name in (path, f"{path}.html", f"{path}/index.html") if path else ("index.html",):
-                file = (root / name).resolve()
-                if file.is_relative_to(root) and file.is_file() and file.suffix in TYPES:
-                    more = {"Content_Security_Policy": RULES} if file.suffix == ".html" else {}
-                    return self.reply(200, TYPES[file.suffix], file.read_bytes(), keep=path.startswith("_next/static/"), **more)
-            self.reply(404, data=b"Not here. If the pages were never built: cd web, npm ci, npm run build.")
-
-        def ours(self) -> bool:
-            """Did our own page send this? Another site, also one on the same machine, cannot use somebody's login."""
-            return urlsplit(self.headers.get("Origin") or "").netloc.casefold() == (self.headers.get("Host") or "").casefold() != ""
-
-        def answer(self, make, lock):
-            try:
-                with lock:
-                    self.reply(200, "application/json", json.dumps(make()).encode())
-            except NoAccess as e:
-                self.reply(403, data=str(e).encode())
-            except (ValueError, KeyError, TypeError, AttributeError) as e:
-                self.reply(400, data=str(e).encode())
-            except psycopg.Error as e:  # which one says our log, without what was asked for
-                print(f"database: {type(e).__name__} {e.sqlstate or ''} at {self.path.split('?')[0].rsplit('/', 1)[-1][:40]}", flush=True)
-                self.reply(503, data=b"The database did not answer. Please try again.")
-
-        def do_GET(self):
-            path, _, query = self.path.removeprefix("/").partition("?")
-            first, _, rest = path.partition("/")
-            try:
-                if token and "/" in path and secrets.compare_digest(first.encode(), token.encode()):
-                    return self.onward("/", self.session(access.open(access.first)))
-                if path == "signin/back":
-                    try:
-                        fresh = access.back(self.cookie(MARK), query)
-                    except NoAccess as e:
-                        return self.onward("/signin?why=" + quote(str(e)))
-                    return self.onward("/", self.session(fresh), f"{MARK}=; Path=/signin; Max-Age=0")
-                if path == "api/ways":
-                    # a link from another site comes without the strict cookie, so the sign-in page asks from here whether one is signed in already
-                    return self.reply(200, "application/json", json.dumps({**access.ways(), "signed_in": access.who(self.cookie()) is not None}).encode())
-                user = access.who(self.cookie())
-            except NoAccess as e:
-                return self.reply(403, data=str(e).encode())
-            except psycopg.Error:
-                return self.reply(503, data=b"The database did not answer. Please try again.")
-            if first != "api":
-                if user is None and "." not in path:
-                    path = "signin"
-                return self.built(path)
-            if user is None:
-                return self.reply(401, data=b"Please sign in.")
-            if rest.startswith("map/"):  # needs nobody's data, so nobody waits for it
-                got = people.tiles.get(unquote(rest[4:]))
-                return self.reply(200, got[0], got[1]) if got else self.reply(404)
-            if rest in SHOWN:
-                self.answer(lambda: getattr(people.site(user), rest)(), people.lock)
-            elif rest in ("home", "people", "counted", "reach", "usage", "queue", "money"):
-                self.answer(lambda: getattr(people.admin(user), rest)(), people.office_lock)
-            elif rest.endswith(".jpg"):
-                with people.lock:
-                    data = people.site(user).picture(rest)
-                self.reply(200, "image/webp" if data[8:12] == b"WEBP" else "image/jpeg", data) if data else self.reply(404)
-            else:
-                self.reply(404)
-
-        def do_HEAD(self):
-            """The pages ask this way whether a next page is there, before somebody goes to it. Only for the pages themselves: it opens no session."""
-            path = self.path.partition("?")[0].strip("/")
-            self.reply(404) if path == "signin/back" or path.partition("/")[0] == "api" else self.built(path)
-
-        def do_POST(self):
-            size = self.headers.get("Content-Length") or ""
-            if not size.isdecimal() or not 0 < int(size) < 400_000 or not self.ours():
-                self.close_connection = True
-                return self.reply(403 if size.isdecimal() else 400, data=b"This did not come from the page itself.")
-            body = self.rfile.read(int(size))
-            first, _, path = self.path.removeprefix("/").partition("/")
-            if first != "api":
-                return self.reply(404)
-            try:
-                if path == "signin":
-                    said = json.loads(body)
-                    return self.reply(200, "application/json", b"{}", Set_Cookie=self.session(access.sign_in(str(said["email"]), str(said["password"]), self.place())))
-                if path == "signin/away":
-                    url, mark = access.leave(self.headers["Origin"] + "/signin/back", self.place())
-                    return self.reply(200, "application/json", json.dumps({"url": url}).encode(), Set_Cookie=f"{MARK}={mark}; Path=/signin; HttpOnly; SameSite=Lax; Max-Age=600{self.safe()}")
-                user = access.who(self.cookie())
-                if user is None:
-                    return self.reply(401, data=b"Please sign in.")
-                if path == "signout":
-                    access.sign_out(self.cookie())
-                    return self.reply(200, "application/json", b"{}", Set_Cookie=f"{COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0")
-            except NoAccess as e:
-                return self.reply(403, data=str(e).encode())
-            except (ValueError, KeyError, TypeError):
-                return self.reply(400, data=b"This could not be read.")
-            except psycopg.Error:
-                return self.reply(503, data=b"The database did not answer. Please try again.")
-            if path in ("run", "price", "spending", "start", "access", "again", "credits"):
-                self.answer(lambda: people.admin(user).post(path, json.loads(body)), people.office_lock)
-            elif path in SAID:
-                self.answer(lambda: people.site(user).post(path, json.loads(body)), people.lock)
-            else:
-                self.reply(404)
-
-        def log_message(self, *args):
-            pass
-
-    return ThreadingHTTPServer((host, port), Handler)
-
-
-def serve(people: People, host: str = "127.0.0.1", port: int = 8766, ready=print, proxy: str | None = None) -> None:
-    here = host in ("127.0.0.1", "::1", "localhost")
-    token = (os.environ.get("ALMANAC_PAGE_SECRET") or secrets.token_urlsafe(16)) if here else None
-    page = server(people, host, port, token, proxy=proxy)
-    ready(f"http://{host}:{port}/{token + '/' if token else ''}", flush=True)
-    page.serve_forever()

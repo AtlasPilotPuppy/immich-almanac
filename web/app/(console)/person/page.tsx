@@ -61,7 +61,7 @@ function About({ p, me, again }: { p: Told; me: Me; again: () => void }) {
       {p.trips.length > 0 && <Card><CardHeader><CardTitle>{p.you ? "Your trips" : "Trips together"}</CardTitle></CardHeader><CardContent><TripList p={p} /></CardContent></Card>}
       {!p.count && !p.trips.length && <Nothing>No photo of this person that you can open.</Nothing>}
       {big && <Viewer src={`/api/spotted/${big}.jpg`} alt={`Photo of ${p.name || "this person"}`} go={best > -1 ? (n) => setBig(p.best[(best + n + p.best.length) % p.best.length].id) : undefined} at={best > -1 ? `${best + 1} of ${p.best.length}` : undefined} close={() => setBig(null)} />}
-      <Dialog open={edit} onOpenChange={setEdit}>{edit && <Edit x={row} contacts={p.contacts} done={() => { again(); void mutate(); }} close={() => setEdit(false)} all={whole ? [...whole.people, ...whole.accounts] : []} put={(c) => { void mutate(c, false); again(); }} />}</Dialog>
+      <Dialog open={edit} onOpenChange={setEdit}>{edit && <Edit x={row} contacts={p.contacts} done={() => { again(); void mutate(); }} close={() => setEdit(false)} all={whole ? [...whole.people, ...whole.accounts] : []} put={(c) => { if (c) void mutate(c, false); again(); }} />}</Dialog>
     </div>);
 }
 

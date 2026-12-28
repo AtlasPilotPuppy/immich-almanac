@@ -1,9 +1,10 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Loader2, Maximize2, Minimize2, ScanFace } from "lucide-react";
+import { ChevronLeft, ChevronRight, ExternalLink, Loader2, Maximize2, Minimize2, ScanFace } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Photo } from "@/components/bits";
+import { useImmich } from "@/components/immich";
 import { cn } from "@/lib/utils";
 
 /** A pop-up that fills the whole screen of a phone. */
@@ -26,6 +27,7 @@ export function Viewer({ src, alt, go, at, close, side, boxes, ahead = [] }: { s
     addEventListener("keydown", key); return () => removeEventListener("keydown", key);
   }, [go, full]);
   const end = (e: React.PointerEvent) => { const s = from.current; from.current = null; setPull(0); if (!s || s.id !== e.pointerId || !go) return; const dx = e.clientX - s.x; if (Math.abs(dx) > 50 && Math.abs(dx) > 1.5 * Math.abs(e.clientY - s.y)) go(dx < 0 ? 1 : -1); };
+  const there = useImmich().photo(src);
   const arrow = "absolute top-1/2 size-11 -translate-y-1/2 opacity-80";
   return (
     <Dialog open onOpenChange={(o) => !o && close()}><DialogContent onEscapeKeyDown={(e) => { if (full) { e.preventDefault(); fill(false); } }} className={cn("gap-4 overflow-y-auto p-3", PHONE, "max-sm:p-0 max-sm:pb-6 max-sm:[&>[data-slot=dialog-close]]:bg-black/50 max-sm:[&>[data-slot=dialog-close]]:text-white", full && "[&>[data-slot=dialog-close]]:bg-black/50 [&>[data-slot=dialog-close]]:text-white",
@@ -39,7 +41,7 @@ export function Viewer({ src, alt, go, at, close, side, boxes, ahead = [] }: { s
         {loaded !== src && <Loader2 className="absolute size-6 animate-spin text-muted-foreground" aria-label="Loading" />}
         {go && <><Button variant="secondary" size="icon" aria-label="Back" className={cn(arrow, "left-2")} onClick={() => go(-1)}><ChevronLeft /></Button><Button variant="secondary" size="icon" aria-label="Next" className={cn(arrow, "right-2")} onClick={() => go(1)}><ChevronRight /></Button></>}
         <div className="absolute bottom-2 left-2 flex items-center gap-1.5">{at && <span className="rounded-md bg-black/65 px-2 py-1 text-xs text-white tabular-nums">{at}</span>}</div>
-        <div className="absolute right-2 bottom-2 flex gap-1.5">{!!boxes?.length && <Button variant="secondary" size="icon" className="size-10 opacity-80 aria-pressed:bg-primary aria-pressed:text-primary-foreground" aria-pressed={faces} aria-label="Show the faces" title="Show the faces" onClick={() => setFaces(!faces)}><ScanFace /></Button>}
+        <div className="absolute right-2 bottom-2 flex gap-1.5">{there && <Button asChild variant="secondary" size="icon" className="size-10 opacity-80"><a href={there} target="_blank" rel="noreferrer" aria-label="Open in Immich" title="Open in Immich"><ExternalLink /></a></Button>}{!!boxes?.length && <Button variant="secondary" size="icon" className="size-10 opacity-80 aria-pressed:bg-primary aria-pressed:text-primary-foreground" aria-pressed={faces} aria-label="Show the faces" title="Show the faces" onClick={() => setFaces(!faces)}><ScanFace /></Button>}
           <Button variant="secondary" size="icon" className="size-10 opacity-80" aria-label={full ? "Leave full screen" : "Full screen"} title={full ? "Leave full screen (F)" : "Full screen (F)"} onClick={() => fill(!full)}>{full ? <Minimize2 /> : <Maximize2 />}</Button></div>
         <span hidden>{ahead.map((a) => <Photo key={a} eager src={a} alt="" />)}</span>
       </div>

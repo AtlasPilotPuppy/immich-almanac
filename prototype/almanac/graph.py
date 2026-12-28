@@ -26,7 +26,7 @@ def _facts(pipe, owner: UUID) -> dict[str, list]:
     for a, who, name in pipe.db.named_faces(owner, pipe.settings.date_floor):
         named[a].add((who, name.strip()))
     own, _, _ = pipe.own([owner])
-    told, out = taxonomy.names(own), {}
+    told, out, said = taxonomy.names(own), {}, detect.current_all(conn, shown)
     for m, at, context, labelled in conn.execute("SELECT m.id, m.starts_at, m.context, m.upload='allowed' AND EXISTS (SELECT 1 FROM almanac.answer a WHERE a.moment_id = m.id) "
                                                  "FROM almanac.moment m WHERE m.owner_id=%s", (owner,)).fetchall():
         if not shown[m]:
@@ -40,7 +40,7 @@ def _facts(pipe, owner: UUID) -> dict[str, list]:
         if country and places:
             links += [["festival", f, f, None, country, True, None] for f in places.festivals(country, at.date()) if not f.endswith((" before", " later"))]
         if labelled:
-            answers = detect.current(conn, m)
+            answers = said.get(m, {})
             for k in detect.labels(answers).get("activity", {}).get("yes", []):
                 if k != "other/other" and k in told:
                     links.append(["activity", k, told[k].split(":")[0], None, None, True, None])

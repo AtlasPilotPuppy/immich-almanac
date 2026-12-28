@@ -12,6 +12,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from uuid import UUID
 
+import numpy as np
 import psycopg
 from psycopg.types.json import Jsonb
 
@@ -74,14 +75,11 @@ def waiting(pipe, user: UUID, trips: list[str] | None = None, owners=None) -> li
 def _one_of_each(pipe, found: list[tuple]) -> set[UUID]:
     """Of photos of one occasion that look the same, the one the server likes best, unless one of them went before; and only what is worth
     a look. found: [(photo, owner, occasion, value on this server)]."""
-    vecs = {}
-    for o in {r[1] for r in found}:
-        p = pipe.library(o)
-        if p.vecs is not None:
-            vecs |= dict(zip(map(UUID, p.rows["id"]), p.vecs))
     ours, shown = {r[0] for r in found}, defaultdict(list)
     # One that was stopped stands for the others too: they are not sent in its place.
-    for a, m in pipe.conn.execute("SELECT s.asset_id, a.moment_id FROM almanac.photo_score s JOIN almanac.moment_asset a USING (asset_id) WHERE a.moment_id = ANY(%s)", (list({r[2] for r in found}),)):
+    went = pipe.conn.execute("SELECT s.asset_id, a.moment_id FROM almanac.photo_score s JOIN almanac.moment_asset a USING (asset_id) WHERE a.moment_id = ANY(%s)", (list({r[2] for r in found}),)).fetchall() if found else []
+    vecs = {UUID(a): np.array(v, np.float32) for a, v in pipe.db.vectors_of([*ours, *(a for a, _ in went)]).items()} if found else {}
+    for a, m in went:
         if a not in ours:
             shown[m].append(vecs.get(a))
     out = set()

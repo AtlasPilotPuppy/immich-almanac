@@ -30,6 +30,7 @@ def reasons(pipe, user: UUID, ids: list[UUID]) -> dict[UUID, list[str]]:
             on[a][who] = name.strip()
         for name, day in pipe.db.birthdays({user}):
             born[name.strip()].add((day.month, day.day))
+    answers = detect.current_all(conn, {r[1] for r in rows if r[2] == user})
     kin, closest = _kin(pipe, me, {w: n for v in on.values() for w, n in v.items()})
     for a, moment, owner, at, context in rows:
         if any(d["likely"] for d in context.get("days", [])):
@@ -49,7 +50,7 @@ def reasons(pipe, user: UUID, ids: list[UUID]) -> dict[UUID, list[str]]:
         if any((at.month, at.day) in born[n] for n in people.values()):
             out[a].add("birthday")
         if moment not in celebrated:
-            seen = detect.labels(detect.current(conn, moment)).get("activity", {}).get("yes", [])
+            seen = detect.labels(answers.get(moment, {})).get("activity", {}).get("yes", [])
             celebrated[moment] = any(k.startswith(CELEBRATIONS) for k in seen)
         if celebrated[moment]:
             out[a].add("celebration")

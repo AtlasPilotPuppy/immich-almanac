@@ -34,8 +34,9 @@ def readable(paths) -> list[bool]:
             return bool(path) and os.stat(path).st_size > 0
         except OSError:
             return False
+    paths, some = list(paths), 500  # at a time: handing each path to a thread takes longer than looking
     with ThreadPoolExecutor(16) as pool:
-        return list(pool.map(there, paths))
+        return [x for part in pool.map(lambda i: [there(p) for p in paths[i:i + some]], range(0, len(paths), some)) for x in part]
 
 
 def sheet(paths, columns, tile, numbered=False) -> bytes:

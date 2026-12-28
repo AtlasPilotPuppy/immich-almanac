@@ -3,6 +3,7 @@ full name there. Here the average face of each recognised person is compared, on
 captions and the question who was on a trip. Nothing changes in Immich by that; names somebody gives on the page are written there with their own key."""
 from __future__ import annotations
 
+import time
 from collections import Counter, defaultdict
 from pathlib import Path
 from uuid import UUID
@@ -24,6 +25,7 @@ ASK = 0.5     # and worth asking without being asked. Two people named different
 FACES = 5     # fewer say too little
 AGAIN = 0.8   # as much alike somebody must be to get back the name they had, and clearly more than the next one
 CLEAR = 0.1
+RECENT = 600  # seconds the page may work with the same average faces
 # How a family calls somebody. It is a name only for those who use it.
 CALLED = {"mom", "mum", "momma", "mama", "mommy", "mother", "dad", "daddy", "papa", "father", "grandma", "grandpa", "granny", "nana", "nani", "dada", "dadi", "oma", "opa", "aunt", "auntie", "aunty", "uncle",
           "bua", "masi", "mausi", "chacha", "chachi", "mama", "mami", "baby", "me", "wife", "husband", "bro", "sis", "brother", "sister", "cousin"}
@@ -202,18 +204,30 @@ def write_back(pipe, user: UUID, all_: bool) -> int:
     return len(todo)
 
 
+def averages(pipe) -> list[tuple]:
+    """How everybody looks on average. On the page a few minutes old at most, as somebody there joins one face after the other; the names are those of now."""
+    at, rows = getattr(pipe, "looks", (0.0, None))
+    if rows is None or not pipe.look_again or time.monotonic() - at > RECENT:
+        rows = pipe.db.average_faces(FACES)
+        pipe.looks = time.monotonic(), rows
+        return rows
+    names = pipe.db.persons([r[1] for r in rows])
+    return [(o, p, names[o, p], k, v) for o, p, _, k, v in rows if (o, p) in names]
+
+
 def refresh(pipe) -> int:
-    """Work out again who is who. Free; a few seconds for a large server."""
-    keep(pipe)
+    """Work out again who is who. Free; a few seconds for a large server, and less on the page, which leaves the copy to the runner."""
+    if not pipe.look_again:
+        keep(pipe)
     if free := [o for o, in pipe.conn.execute("SELECT DISTINCT unnest(waiting) FROM almanac.same_face").fetchall() if joins_freely(pipe, o)]:  # who need not be asked any more
         pipe.conn.execute("UPDATE almanac.same_face SET waiting = ARRAY(SELECT unnest(waiting) EXCEPT SELECT unnest(%(f)s::uuid[])) WHERE waiting && %(f)s::uuid[]", {"f": free})
     given, users = own_names(pipe, all_=True), pipe.db.user_names()
     linked = [((ao, a), (bo, b)) for ao, a, bo, b in pipe.conn.execute("SELECT a_owner, a, b_owner, b FROM almanac.same_face WHERE waiting = '{}'")]
-    rows = [(o, p, given.get((o, p), n), k, v) for o, p, n, k, v in pipe.db.average_faces(FACES)]
+    rows = [(o, p, given.get((o, p), n), k, v) for o, p, n, k, v in averages(pipe)]
     alone, since = tagged.looks(pipe)
     linked += since
     there, said = {(r[0], r[1]) for r in rows}, {*given, *(x for two in linked for x in two)}  # what somebody said counts for a face in few photos too
-    rows += [(o, p, given.get((o, p), n), k, v) for o, p, n, k, v, _ in pipe.db.named_looks([p for _, p in said]) if (o, p) in said - there]
+    rows += [(o, p, given.get((o, p), n), k, v) for o, p, n, k, v, _ in pipe.db.named_looks([p for _, p in said - there], others=False) if (o, p) in said - there]
     rows += alone
     seen = Counter(_first(n) for n in users.values())
     accounts = {_first(n): (u, n.strip()) for u, n in users.items() if n.strip() and seen[_first(n)] == 1}

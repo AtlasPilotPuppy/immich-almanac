@@ -50,7 +50,7 @@ def measured(pipe, ids: list) -> dict[str, dict]:
             new = {a: s for a, s in pool.map(_measure, [(i, paths[i], boxes[i]) for i in todo if paths[i]]) if s}
         with pipe.conn.cursor() as cur:
             cur.executemany("INSERT INTO almanac.quality VALUES (%s,%s,%s) ON CONFLICT (asset_id) DO UPDATE SET measured=excluded.measured, said=excluded.said",
-                            [(a, quality.VERSION, Jsonb(s)) for a, s in new.items()])
+                            [(a, quality.VERSION, Jsonb(s)) for a, s in sorted(new.items())])
         known |= new
     return known
 

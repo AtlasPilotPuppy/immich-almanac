@@ -42,7 +42,7 @@ def shown(pipe, trip: str, user: UUID) -> list[dict]:
             continue
         by_itself = a not in words and set(members) <= set(who) and bool(about(day, {UUID(x) for x in pipe.db.album_members_of(a)}))
         n, of = count[a]
-        out.append({"album": str(a), "name": " ".join(name.split())[:80], "photos": n, "of": of, "linked": words.get(a, by_itself), "itself": by_itself})
+        out.append({"album": str(a), "name": " ".join(name.split())[:80], "photos": n, "of": of, "linked": words.get(a, by_itself), "itself": by_itself, "open": user in who})
     return sorted(out, key=lambda x: (not x["linked"], -x["photos"], x["name"]))
 
 

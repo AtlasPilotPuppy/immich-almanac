@@ -113,6 +113,7 @@ The new pages are in `web/`: Next.js, exported as plain files, with shadcn/ui, R
 | Overview, Runs, Costs, People | the work: what is going on, what it costs, who may come in |
 | Requests | what waits for a manager's yes, and what was answered; everybody else sees their own |
 | Rate photos | a slider for the quality, one for what a photo expresses, one for each detail |
+| From Immich | what people changed in Immich about albums made here: suggestions to take or ignore, and what counted by itself, to undo |
 | Trips | proposals for albums, big moments near home under a tab of their own: name, text, photos, prints, number of key pictures |
 | Captions | what was written, and who writes |
 | Quick look | contact sheets before they are sent |
@@ -161,6 +162,26 @@ The new pages are in `web/`: Next.js, exported as plain files, with shadcn/ui, R
   the other photos and the frames of the very same shot. Any of them can be compared side by side with the chosen one and taken instead, or both. "Stays out"
   can be filtered by reason, and "Whole moment" shows all photos of an occasion with the chosen ones marked. A score with ~ is not the photo's own: it is a
   guess, or taken from a photo that looks the same.
+- **Open in Immich**: every photo in large has a button to the same photo in Immich, and a trip one to its album, on its page and on its card; the albums people made themselves have one too. Only for whoever can open the
+  album in Immich, and only while it is there. They need Immich's public address, which
+  the page takes from Immich's settings (or `access.address`). The other way round, `link_albums` ends the text of an album with the address of its page here.
+- **Immich gets the words too** (`publish/scores.py`): with `write_words`, captions go into empty descriptions, so that Immich's search finds them. A photo
+  gets its own caption; what is written about an occasion goes to its best photo only. With `write_back`, what was done becomes a tag as well
+  (`Almanac/Activity/Paragliding`), from the lists everybody has and never from a tag somebody made up. Switched off, all of it is taken away again.
+- **And what people do in Immich counts here** (`almanac.heard`). Looked at every minute, only for albums made here:
+
+  | In Immich | Here |
+  |---|---|
+  | a photo is taken out of the album, or put in | it stays out, or in |
+  | the name or text of the album is changed | the trip has it too |
+  | the owner gives stars | they are the photo's score (5 stars: 9) |
+  | the owner makes it a favourite | it goes into the album |
+  | the owner writes a description | these words stand before all others |
+  | the owner adds or removes `Almanac/Print` | it is a print, or none |
+  | somebody likes a photo in the album, or comments | told, and a like can make it a print |
+
+  What owners do with their own counts at once. Immich does not say who changed an album that several people may change, so there it is a suggestion, unless an admin lets
+  it count (`take_changes`). The first look only remembers how things are, and what Almanac wrote itself is no news. Undo changes it here, never in Immich.
 - **Costs**: spending by day and step, by person (managers), one's own credits, by model, how the photos scored, and what a whole library would cost.
 - **Rate photos**: a slider for the quality, one for what it expresses, and one for each detail. A small mark shows what the server said, so that one
   corrects only where one disagrees. Keys 0 to 9, T for ten, N for next.

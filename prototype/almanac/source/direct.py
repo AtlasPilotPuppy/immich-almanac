@@ -25,8 +25,8 @@ class Direct:
         return str(self.owner)
 
     def asset(self, asset: str) -> dict | None:
-        row = self.conn.execute('SELECT e.rating FROM public.asset a LEFT JOIN public.asset_exif e ON e."assetId" = a.id WHERE a.id=%s AND a."ownerId"=%s AND a."deletedAt" IS NULL', (asset, self.owner)).fetchone()
-        return row and {"ownerId": str(self.owner), "exifInfo": {"rating": row[0]}}
+        row = self.conn.execute('SELECT e.rating, e.description FROM public.asset a LEFT JOIN public.asset_exif e ON e."assetId" = a.id WHERE a.id=%s AND a."ownerId"=%s AND a."deletedAt" IS NULL', (asset, self.owner)).fetchone()
+        return row and {"ownerId": str(self.owner), "exifInfo": {"rating": row[0], "description": row[1]}}
 
     def name_person(self, person: str, name: str) -> None:
         self.conn.execute('UPDATE public.person SET name=%s WHERE "personGroupId"=%s AND "ownerId"=%s', (name, person, self.owner))
@@ -36,6 +36,17 @@ class Direct:
         self.conn.execute("""UPDATE public.asset_exif e SET rating=%(n)s, "lockedProperties" = NULLIF(CASE WHEN %(n)s::int IS NULL THEN array_remove(e."lockedProperties", 'rating')
               ELSE ARRAY(SELECT DISTINCT unnest(e."lockedProperties" || ARRAY['rating']::varchar[])) END, '{}')
             FROM public.asset a WHERE a.id = e."assetId" AND a."ownerId"=%(u)s AND a.id = ANY(%(ids)s::uuid[])""", {"n": stars, "u": self.owner, "ids": ids})
+
+    def describe(self, asset: str, text: str) -> None:
+        try:
+            self._describe(asset, text)
+        except psycopg.errors.InsufficientPrivilege:
+            raise RuntimeError("the login for writing into Immich may not write descriptions yet: run deploy/roles-write.sql again") from None
+
+    def _describe(self, asset: str, text: str) -> None:
+        self.conn.execute("""UPDATE public.asset_exif e SET description=%(t)s, "lockedProperties" = NULLIF(CASE WHEN %(t)s = '' THEN array_remove(e."lockedProperties", 'description')
+              ELSE ARRAY(SELECT DISTINCT unnest(e."lockedProperties" || ARRAY['description']::varchar[])) END, '{}')
+            FROM public.asset a WHERE a.id = e."assetId" AND a."ownerId"=%(u)s AND a.id=%(a)s""", {"t": text, "u": self.owner, "a": asset})
 
     def tags(self, names: list[str]) -> dict[str, str]:
         out = {}

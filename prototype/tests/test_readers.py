@@ -245,9 +245,10 @@ def test_the_server_takes_everything_the_pages_ask_for():
     from pathlib import Path
 
     from almanac import web
+    from almanac.web import app
     handled = set(re.findall(r'"([a-z]+)"', " ".join(re.findall(r"if path (?:==|in) [^:]+", inspect.getsource(web.Site.post)))))
     assert handled <= set(web.SAID), "handled, but refused before it gets there"
     pages = Path(web.__file__).parents[3] / "web"
     asked = {w for d in ("app", "components", "lib") for f in (pages / d).rglob("*.ts*") for w in re.findall(r'\b(?:tell|post)(?:<[^(]*>)?\("([a-z]+)"', f.read_text())}
-    server = inspect.getsource(web) + inspect.getsource(web.Admin)
+    server = inspect.getsource(web) + inspect.getsource(web.Admin) + inspect.getsource(app)
     assert asked and not {w for w in asked if w not in web.SAID and f'"{w}"' not in server.replace(inspect.getsource(web.Site), "")}

@@ -10,19 +10,19 @@ import { Crowd } from "@/components/crowd";
 import { Whole } from "@/components/reach";
 import { PlanOne, RunCard } from "@/components/run";
 import { openRun, useApi, useHome, type Person, type Reach, type Usage } from "@/lib/api";
-import { tops, useSheets, useTrips, waiting } from "@/lib/site";
+import { tops, useMe, useSheets, useTrips, waiting } from "@/lib/site";
 import { count, list, nice, num, short, usd } from "@/lib/format";
 
 const Tile = ({ name, value, more }: { name: string; value?: string; more?: string }) => (
   <Card size="sm"><CardHeader><CardDescription>{name}</CardDescription><div className="text-2xl font-semibold">{value ?? <Skeleton className="h-8 w-24" />}</div>{more && <p className="text-xs text-muted-foreground">{more}</p>}</CardHeader></Card>);
 
 export default function Overview() {
-  const { data: home } = useHome(), { data: crowd } = useApi<Person[]>("people"), { data: usage } = useApi<Usage>("usage"), { data: reach } = useApi<Reach>("reach"), { data: trip } = useTrips(), { data: sets } = useSheets();
+  const { data: home } = useHome(), { data: crowd } = useApi<Person[]>("people"), { data: usage } = useApi<Usage>("usage"), { data: reach } = useApi<Reach>("reach"), { data: trip } = useTrips(), { data: sets } = useSheets(), { data: me } = useMe();
   if (!home) return <div className="grid gap-4"><Skeleton className="h-40" /><Skeleton className="h-64" /></div>;
   const run = openRun(home), sum = (k: "images" | "kept" | "trips" | "scored") => crowd?.reduce((a, c) => a + c[k], 0), miss = home.needed.filter((p) => !home.services.worker.providers?.includes(p));
   const copied = crowd?.reduce((a, c) => a + c.copied, 0) ?? 0, undated = crowd?.reduce((a, c) => a + c.undated, 0) ?? 0;
   const trips = tops(trip ?? []).filter((t) => t.status === "proposed" && !t.album).length, sheets = waiting(sets).length;
-  const todo = [{ n: home.money.manager ? home.money.requests : 0, say: `${count(home.money.requests, "request")} for credits`, to: "/requests" }, { n: trips, say: `${count(trips, "trip")} to decide on`, to: "/trips" }, { n: sheets, say: `${count(sheets, "contact sheet")} nobody has looked at`, to: "/look" }].filter((t) => t.n);
+  const todo = [{ n: home.money.manager ? home.money.requests : 0, say: `${count(home.money.requests, "request")} for credits`, to: "/requests" }, { n: trips, say: `${count(trips, "trip")} to decide on`, to: "/trips" }, { n: sheets, say: `${count(sheets, "contact sheet")} nobody has looked at`, to: "/look" }, { n: me?.suggested ?? 0, say: `${count(me?.suggested ?? 0, "suggestion")} from Immich`, to: "/changes" }].filter((t) => t.n);
   const process = [{ name: "Runner", ok: home.services.runner.ok, say: home.services.runner.ok ? "Sorts libraries and plans what a run sends." : "Until it is started, a run does not move: almanac watch" },
     { name: "Worker", ok: home.services.worker.ok && !miss.length, say: !home.services.worker.ok ? "Until it is started, nothing is sent: almanac work" : miss.length ? `It has no key for ${list(miss.map(nice))}.` : `Sends to ${list((home.services.worker.providers ?? []).map(nice))}. Only this process holds the keys.` }];
   return (

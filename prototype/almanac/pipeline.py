@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import re
+import threading
+import time
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from datetime import date, datetime, timedelta, timezone
@@ -72,8 +74,26 @@ class Pipeline:
         self.sheets.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.tagger = Tagger(settings.ml_url, settings.data_dir / "text-vectors")
         self._index, self._region, self._libraries = index, None, {}
-        self.work: int | None = None  # the run that jobs laid out from here belong to
-        self.payer: UUID | None = None  # else whose credits they use: who is on the page now
+        self._mine, self._gates, self._stamps, self.look_again = threading.local(), defaultdict(threading.RLock), {}, None
+
+    # Of whoever is asking now: several people use the page at once.
+    @property
+    def work(self) -> int | None:
+        """The run that jobs laid out from here belong to."""
+        return getattr(self._mine, "work", None)
+
+    @work.setter
+    def work(self, run: int | None) -> None:
+        self._mine.work = run
+
+    @property
+    def payer(self) -> UUID | None:
+        """Else whose credits they use: who is on the page now."""
+        return getattr(self._mine, "payer", None)
+
+    @payer.setter
+    def payer(self, user: UUID | None) -> None:
+        self._mine.payer = user
 
     @property
     def region(self):
@@ -134,27 +154,54 @@ class Pipeline:
     # --- photos and moments ---------------------------------------------------------------------------------
 
     def library(self, owner: UUID, vectors: bool = True) -> Photos:
-        if owner not in self._libraries or vectors and self._libraries[owner].vecs is None:
-            since = self.settings.date_floor
-            self._libraries[owner] = Photos.of(self.db.library(owner, since), self.db.vectors(owner, since) if vectors else ())
-            theirs = self._libraries[owner]
-            theirs.guests = np.isin(np.array(theirs.rows["id"], object), list(late.guests(self.conn, owner)))
-            if theirs.guests.any():  # somebody else's photos say nothing about where this person was
-                theirs.own_place = theirs.own_place.copy()
-                theirs.own_place[theirs.guests] = np.nan
-            origin.sort_out(theirs)
-            if theirs.guests.any():  # but a guest put them into this very album, so they are of the trip however their file is named
-                theirs.guest[theirs.guests & np.isin(theirs.guest, (origin.UNPLACED, origin.ELSEWHERE))] = None
-            self._libraries[owner].marks = self._marks(owner)
-            self._libraries[owner].left_out = {str(a): why for a, why in self.conn.execute(
-                "SELECT asset_id, left_out FROM almanac.moment_asset JOIN almanac.moment m ON m.id = moment_id "
-                "WHERE m.owner_id=%s AND left_out IS NOT NULL", (owner,))}
-            self._libraries[owner].held = self.held_shots(owner)
-            self._libraries[owner].behind = {str(a): str(b) for a, b in self.conn.execute(
-                "SELECT asset_id, behind FROM almanac.moment_asset JOIN almanac.moment m ON m.id = moment_id WHERE m.owner_id=%s AND behind IS NOT NULL", (owner,))}
-            self._libraries[owner].prints = {str(a) for a, in self.conn.execute(
-                "SELECT asset_id FROM almanac.moment_asset JOIN almanac.moment m ON m.id = moment_id WHERE m.owner_id=%s AND print", (owner,))}
-        return self._libraries[owner]
+        p = self._libraries.get(owner)
+        if p is None or vectors and p.vecs is None:
+            with self._gates[owner]:  # two who need it at once wait for the same one
+                p = self._libraries.get(owner)
+                if p is None or vectors and p.vecs is None:
+                    self._stamps[owner] = time.monotonic(), self._stamp(owner)
+                    p = self._libraries[owner] = self._load(owner, vectors)
+        elif self.look_again and time.monotonic() - self._stamps[owner][0] > self.look_again:
+            self._renew(owner)
+        return p
+
+    def _stamp(self, owner: UUID) -> tuple:
+        """Changes when this library does, or was sorted again."""
+        return self.db.stamp(owner), self.conn.execute("SELECT at FROM almanac.watched WHERE user_id=%s", (owner,)).fetchone()
+
+    def _renew(self, owner: UUID) -> None:
+        """Read a library again if it has changed. Nobody waits for it: until it is there, the page works with the one it has."""
+        if not self._gates[owner].acquire(blocking=False):
+            return
+        try:
+            old, self._stamps[owner] = self._stamps[owner][1], (time.monotonic(), self._stamp(owner))
+        finally:
+            self._gates[owner].release()
+        if old != self._stamps[owner][1]:
+            def read():
+                with self.conn.turn(), self.db.conn.turn(), self._gates[owner]:
+                    if (p := self._libraries.get(owner)) is not None:
+                        self._libraries[owner] = self._load(owner, p.vecs is not None)
+            threading.Thread(target=read, daemon=True).start()
+
+    def _load(self, owner: UUID, vectors: bool) -> Photos:
+        since = self.settings.date_floor
+        p = Photos.of(self.db.library(owner, since), self.db.vectors(owner, since) if vectors else ())
+        p.guests = np.isin(np.array(p.rows["id"], object), list(late.guests(self.conn, owner)))
+        if p.guests.any():  # somebody else's photos say nothing about where this person was
+            p.own_place = p.own_place.copy()
+            p.own_place[p.guests] = np.nan
+        origin.sort_out(p)
+        if p.guests.any():  # but a guest put them into this very album, so they are of the trip however their file is named
+            p.guest[p.guests & np.isin(p.guest, (origin.UNPLACED, origin.ELSEWHERE))] = None
+        p.marks = self._marks(owner)
+        rows = self.conn.execute("SELECT asset_id, left_out, behind, print FROM almanac.moment_asset JOIN almanac.moment m ON m.id = moment_id "
+                                 "WHERE m.owner_id=%s AND (left_out IS NOT NULL OR behind IS NOT NULL OR print)", (owner,)).fetchall()
+        p.left_out = {str(a): why for a, why, _, _ in rows if why is not None}
+        p.behind = {str(a): str(b) for a, _, b, _ in rows if b is not None}
+        p.prints = {str(a) for a, *_, old in rows if old}
+        p.held = self.held_shots(owner, p)
+        return p
 
     def _marks(self, owner: UUID) -> dict[str, dict]:
         """What people said of this person's photos, as it counts wherever they are used: the kind, the light, which frame stands for a picture.
@@ -174,12 +221,12 @@ class Pipeline:
         if p := self._libraries.get(owner):
             p.marks, p._shots, p._finished = self._marks(owner), None, None
 
-    def held_shots(self, owner: UUID) -> set[str]:
+    def held_shots(self, owner: UUID, p: Photos | None = None) -> set[str]:
         """Both versions of every shot saved as RAW and JPEG of which one is held back. Read afresh: a person may just have said so."""
         private = {str(a): why for a, why in self.conn.execute("SELECT asset_id, left_out FROM almanac.moment_asset JOIN almanac.moment m ON m.id = moment_id "
                                                                "WHERE m.owner_id=%s AND left_out IN ('maybe private','kept private','screenshot','document')", (owner,))}
         fine = {str(a) for a, in self.conn.execute("SELECT asset_id FROM almanac.reviewed_asset WHERE owner_id=%s AND fine", (owner,))}
-        return raw.held(self.library(owner, vectors=False).shots(), private, fine)
+        return raw.held((self.library(owner, vectors=False) if p is None else p).shots(), private, fine)
 
     def _lost(self, p) -> set[str]:
         """Photos without a picture that can be opened. They are in no album and on no sheet until Immich has made one again."""
@@ -335,18 +382,25 @@ class Pipeline:
             # Answers follow their photos: a moment gets a new id when its first photo changes.
             answered = self.conn.execute("SELECT moment_id, source, answer, created_at, photos, tiles, work_id FROM almanac.answer WHERE moment_id = ANY(%s)", (gone,)).fetchall()
             now_in = {a: m for m, photos in counted.items() for a in photos}
+            # Most of a library is as it was, and only what is not is written: else each look would replace every row.
+            was = {(m, a): (n, why, look, None if at is None else round(at, 5), printed, top) for m, a, n, why, look, at, printed, top in self.conn.execute(
+                "SELECT a.moment_id, a.asset_id::text, a.position, a.left_out, a.why, a.score, a.print, a.behind::text FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE m.owner_id=%s", (owner,))}
+            differ = [row for row in assets if was.get(row[:2]) != (*row[2:5], None if row[5] is None else round(float(np.float32(row[5])), 5), bool(row[6]), row[7])]
+            old_rows = [*(was.keys() - {row[:2] for row in assets}), *(row[:2] for row in differ if row[:2] in was)]
+            there = {m: (end, context) for m, end, context in self.conn.execute("SELECT id, ends_at, context FROM almanac.moment WHERE owner_id=%s", (owner,))}
+            sets_ = [r for r in rows if there.get(r[0]) != (r[3], json.loads(json.dumps(r[4].obj)))]
             self.conn.execute("DELETE FROM almanac.moment WHERE id = ANY(%s)", (gone,))
             with self.conn.cursor() as cur:
                 cur.executemany("INSERT INTO almanac.moment (id, owner_id, starts_at, ends_at, context) VALUES (%s,%s,%s,%s,%s) "
-                                "ON CONFLICT (id) DO UPDATE SET ends_at=excluded.ends_at, context=excluded.context", rows)
+                                "ON CONFLICT (id) DO UPDATE SET ends_at=excluded.ends_at, context=excluded.context", sets_)
                 for old, source, answer, at, photos, tiles, run in answered:
                     new, n = Counter(now_in[a] for a in before.get(old, ()) if a in now_in).most_common(1)[0] if before.get(old, set()) & now_in.keys() else (None, 0)
                     if n * 2 > len(before.get(old, ())):
                         cur.execute("INSERT INTO almanac.answer (moment_id, source, answer, created_at, photos, tiles, work_id) VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
                                     (new, source, Jsonb(answer), at, photos, tiles, run))
-                cur.execute("DELETE FROM almanac.moment_asset USING almanac.moment m WHERE m.id = moment_id AND m.owner_id=%s", (owner,))
+                cur.execute("DELETE FROM almanac.moment_asset WHERE (moment_id, asset_id) IN (SELECT * FROM unnest(%s::text[], %s::uuid[]))", ([m for m, _ in old_rows], [a for _, a in old_rows]))
                 with cur.copy("COPY almanac.moment_asset (moment_id, asset_id, position, left_out, why, score, print, behind) FROM STDIN") as copy:
-                    for row in assets:
+                    for row in differ:
                         copy.write_row(row)
             # Other photos than before: the old sheet and the go-ahead for it no longer count.
             changed = [m for m, ids in before.items() if m in counted.keys() | {r[0] for r in rows} and counted[m] != ids]
@@ -661,7 +715,8 @@ class Pipeline:
             report("  moments:", self.build_moments(o))
         for o in group.contributors if not group.pool and not alone else ():
             self.stack(o)  # only for people who asked for it
-        n = self.build_trips(group)
+        with self.db.once():
+            n = self.build_trips(group)
         report("  trips:", n)
         for o in group.contributors if not group.pool and not alone else ():
             if said := graph.update(self, o):  # only for people who asked for it
@@ -978,7 +1033,7 @@ class Pipeline:
         good, prints, chosen = self.conn.execute("SELECT count(*) FILTER (WHERE chosen IS NOT NULL OR value IS NULL), count(*) FILTER (WHERE chosen='print'), count(*) FILTER (WHERE short AND (chosen IS NOT NULL OR value IS NULL)) FROM almanac.trip_asset WHERE trip_id=%s", (tid,)).fetchone()
         k = compose.special(self.conn, tid) if parent is None and source != "album" and not guest else None
         n, auto, top = compose.keys(k, self.settings) if k else (0, 0, False)
-        return {"keys": {"n": n, "auto": auto, "wish": k["wish"], "top": top, **{x: k[x] for x in ("days", "big", "feasts", "standout")}} if k else None, "chosen": chosen, "size": {"good": good, "auto": min(good, choose.size((last - first).days + 1, kind in ("chapter", "day"))), "wish": self.conn.execute("SELECT size FROM almanac.trip WHERE id=%s", (tid,)).fetchone()[0]}, "prints": prints, "owner": self._whose(tid, status, members, viewer), "behind": status == "published" and albums.behind(self.conn, tid), "wait": self._wait(tid) if status in ("approved", "published") else None, "written": wrote is not None, "flags": wrote["flags"] if wrote and title is None else [], "id": tid, "kind": kind, "parent": parent, "maybe": saved["maybe"], "titled": saved.get("titled", []), "first": str(first), "last": str(last), "members": [str(m) for m in members], "source": source, "status": status, "dates": dates, "weight": saved.get("weight"),
+        return {"keys": {"n": n, "auto": auto, "wish": k["wish"], "top": top, **{x: k[x] for x in ("days", "big", "feasts", "standout")}} if k else None, "chosen": chosen, "size": {"good": good, "auto": min(good, choose.size((last - first).days + 1, kind in ("chapter", "day"))), "wish": self.conn.execute("SELECT size FROM almanac.trip WHERE id=%s", (tid,)).fetchone()[0]}, "prints": prints, "immich": self._made(tid, viewer) if status == "published" else None, "owner": self._whose(tid, status, members, viewer), "behind": status == "published" and albums.behind(self.conn, tid), "wait": self._wait(tid) if status in ("approved", "published") else None, "written": wrote is not None, "flags": wrote["flags"] if wrote and title is None else [], "id": tid, "kind": kind, "parent": parent, "maybe": saved["maybe"], "titled": saved.get("titled", []), "first": str(first), "last": str(last), "members": [str(m) for m in members], "source": source, "status": status, "dates": dates, "weight": saved.get("weight"),
                 "title": title or f"{wrote['title'] if wrote else describe.near({**saved['near'], 'birthday': None} if guest else saved['near'], saved['people'], f, taxonomy.names({})) if saved.get('near') else describe.title(f)}, {dates}", "typed": title is not None,
                 "description": text if text is not None else wrote["description"] if wrote else (describe.description(f, own) + (ASK if source == "album" else "")).strip(),
                 # Whose photos came in through a shared album: their own keys add them, so they are asked into the album too.
@@ -1062,6 +1117,11 @@ class Pipeline:
         """Why an album is not in Immich yet, or "" while it is simply being made."""
         row = self.conn.execute("SELECT COALESCE(last_error,'') FROM almanac.job WHERE kind='publish' AND state <> 'done' AND payload->>'trip'=%s ORDER BY id DESC LIMIT 1", (tid,)).fetchone()
         return row and row[0]
+
+    def _made(self, tid: str, viewer: UUID | None) -> str | None:
+        """Its album in Immich, if it is still there and this person can open it."""
+        row = self.conn.execute("SELECT target->>'album_id' FROM almanac.change WHERE op='create_album' AND status='applied' AND target->>'trip'=%s ORDER BY id DESC LIMIT 1", (tid,)).fetchone()
+        return row[0] if row and row[0] and (viewer is None or self.db.opens(viewer, row[0])) else None
 
     def _whose(self, tid: str, status: str, members, viewer) -> str | None:
         """Whose the album is, or would be if this person asked for it."""

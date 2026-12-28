@@ -114,10 +114,15 @@ def main(argv=None) -> None:
                 print(g.source, "+".join(names[m] for m in g.members), pipe.build(g, a.sets, report=print), flush=True)
             print("no longer in a trip, not to be sent:", pipe.withdraw_unlisted(user), flush=True)
         else:
-            from almanac.web import People, serve
+            from almanac.lines import Lines
+            from almanac.web import People
             from almanac.web.access import Access
-            other = Pipeline(settings, ImmichDB(env_secret("IMMICH_DSN")), psycopg.connect(dsn, autocommit=True))
-            door = Access(ImmichDB(env_secret("IMMICH_DSN")), psycopg.connect(dsn, autocommit=True), user, settings.immich_url)
+            from almanac.web.app import serve
+            lines, sights = Lines(dsn), ImmichDB(env_secret("IMMICH_DSN"), many=True)
+            pipe = Pipeline(settings, sights, lines)
+            pipe.look_again = 60
+            other = Pipeline(settings, sights, lines)
+            door = Access(ImmichDB(env_secret("IMMICH_DSN"), many=True), Lines(dsn, 3), user, settings.immich_url)  # nobody waits at the door for a long question of somebody else
             serve(People(pipe, door, [sys.executable, "-m", "almanac", "--config", a.config, "build"], other, settings.date_floor), a.host, a.port, proxy=a.behind_proxy)
 
 
