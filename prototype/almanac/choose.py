@@ -243,9 +243,15 @@ def words(conn, members, source: str, ids: list[UUID]) -> dict[str, dict]:
 CHOSEN = {"best": "print", "album": "album"}
 
 
+def _first(keep: dict, photo: str) -> dict:
+    """The choice for a photo when nobody knows more than what a person said of it, if anybody did."""
+    into = CHOSEN.get(keep.get(photo))
+    return {"chosen": into, "value": 0, "why": [f"{into}:yours"] if into else []} if photo in keep else {"chosen": None, "value": None, "why": None}
+
+
 def said_first(conn, trip: str, members, source: str, ids: list[UUID]) -> None:
     """For a trip laid out anew: what a person said holds at once, also if nothing else can be found out about the photo."""
-    rows = [(CHOSEN.get(w["keep"]), [f"{CHOSEN[w['keep']]}:yours"] if w["keep"] in CHOSEN else [], trip, UUID(a)) for a, w in words(conn, members, source, ids).items() if "keep" in w]
+    rows = [(w["chosen"], w["why"], trip, UUID(a)) for a, w in ((a, _first({a: w["keep"]}, a)) for a, w in words(conn, members, source, ids).items() if "keep" in w)]
     with conn.cursor() as cur:
         cur.executemany("UPDATE almanac.trip_asset SET chosen=%s, value=0, why=%s WHERE trip_id=%s AND asset_id=%s", rows)
 
@@ -559,9 +565,17 @@ def resize(pipe, trip: str, n: int | None) -> None:
     run(pipe, [trip], decided=True, fresh=True)
 
 
-def run(pipe, trips: list[str], decided: bool = False, fresh: bool = False) -> int:
+def _put(cur, trip: str, rows: list[dict]) -> None:
+    """The choice beside each photo, in one question, and written only where it is another one than before."""
+    cur.execute("UPDATE almanac.trip_asset a SET chosen=n.chosen, short=n.short, value=n.value, facts=n.facts, why=n.why "
+                "FROM jsonb_to_recordset(%s) AS n(id uuid, chosen text, short boolean, value real, facts jsonb, why text[]) WHERE a.trip_id=%s AND a.asset_id = n.id "
+                "AND (a.chosen, a.short, a.value, a.facts, a.why) IS DISTINCT FROM (n.chosen, n.short, n.value, n.facts, n.why)", (Jsonb(rows), trip))
+
+
+def run(pipe, trips: list[str], decided: bool = False, fresh: bool = False, covers: dict | None = None) -> int:
     """Choose for these proposals. Trips a person decided on stay as they are, unless a person asks for it (decided). An album that grows while its
-    trip goes on only gets more, so that nothing people saw there goes away again, until its last choice (fresh)."""
+    trip goes on only gets more, so that nothing people saw there goes away again, until its last choice (fresh).
+    covers: {trip: the photos that show it when none stands out}."""
     conn, open_ = pipe.conn, ["proposed", "approved", "published"] if decided else ["proposed"]
     rows = conn.execute("SELECT t.id, t.members, t.source, array_agg(a.asset_id::text ORDER BY a.position), t.last_day - t.first_day + 1, t.kind IN ('chapter','day'), t.size FROM almanac.trip t JOIN almanac.trip_asset a ON a.trip_id = t.id "
                         "WHERE t.id = ANY(%s) AND t.status = ANY(%s) GROUP BY t.id", (list(trips), open_)).fetchall()
@@ -602,15 +616,19 @@ def run(pipe, trips: list[str], decided: bool = False, fresh: bool = False) -> i
                 most, blind = wish or size(days, part), [a for a in ids if a not in known]  # what nobody can judge fills up what is left
                 now = short(photos, into, [*(a for a in there[tid] if a in into), *top, *(a for a in ids if a in key)], most)
                 fill = set(segment.even(blind, max(0, most - len(now))))
-                cur.executemany("UPDATE almanac.trip_asset SET short=%s WHERE trip_id=%s AND asset_id=%s", [(a in fill or a in there[tid], tid, UUID(a)) for a in blind])
+                if decided:
+                    cur.execute("UPDATE almanac.trip_asset a SET short=n.short FROM unnest(%s::uuid[], %s::boolean[]) n(id, short) WHERE a.trip_id=%s AND a.asset_id = n.id AND a.short <> n.short",
+                                (blind, [a in fill or a in there[tid] for a in blind], tid))
+                elif blind:  # nothing is left of what was known of them once, only what a person said
+                    keep = {a: w["keep"] for a, w in words(conn, members, source, [UUID(a) for a in blind]).items() if "keep" in w}
+                    _put(cur, tid, [{"id": a, "short": a in fill or a in there[tid], **_first(keep, a)} for a in blind])
                 near = nearly(photos, into, top)
-                cur.executemany("UPDATE almanac.trip_asset SET chosen=%s, short=%s, value=%s, facts=%s, why=%s WHERE trip_id=%s AND asset_id=%s", [
-                    ("print" if p.id in top else "album" if p.id in into else None, p.id in now, p.value, Jsonb(shown(p, p.id in near)),
-                     [*([f"print:{top[p.id]}"] if p.id in top else []), *([f"album:{into[p.id]}"] if p.id in into else []), *p.why], tid, UUID(p.id)) for p in photos])
+                _put(cur, tid, [{"id": p.id, "chosen": "print" if p.id in top else "album" if p.id in into else None, "short": p.id in now, "value": None if p.value is None else float(p.value), "facts": shown(p, p.id in near),
+                                 "why": [*([f"print:{top[p.id]}"] if p.id in top else []), *([f"album:{into[p.id]}"] if p.id in into else []), *p.why]} for p in photos])
                 # It is shown by what it is remembered for, then by some of the rest.
                 front = sorted((a for a in top if a not in copies), key=lambda a: (-known[a].weight, -telling(known[a])))
                 rest = [a for a in ids if a in now and a not in top and a not in copies]
-                if front:
-                    cur.execute("UPDATE almanac.trip SET cover=%s::uuid[] WHERE id=%s", ([*front, *segment.even(rest, max(0, COVER - len(front)))][:COVER], tid))
+                if cover := [*front, *segment.even(rest, max(0, COVER - len(front)))][:COVER] if front else (covers or {}).get(tid):
+                    cur.execute("UPDATE almanac.trip SET cover=%(c)s::uuid[] WHERE id=%(t)s AND cover IS DISTINCT FROM %(c)s::uuid[]", {"c": cover, "t": tid})
                 n += len(into)
     return n

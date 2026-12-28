@@ -45,7 +45,8 @@ def merge(owns: list[dict]) -> dict:
 
 def names(own: dict | None = None) -> dict[str, str]:
     """{"group/activity": text}"""
-    return {f"{g}/{k}": d for g, v in activities(own).items() for k, d in v["activities"].items()}
+    ours, added = _defaults("activities"), {g: v for g, v in (own or {}).items() if not g.startswith("@")}  # nothing is copied: a page asks for this a few hundred times
+    return {f"{g}/{k}": d for g in {**ours, **added} for k, d in {**ours.get(g, {}).get("activities", {}), **added.get(g, {}).get("activities", {})}.items()}
 
 
 def vocabulary(own: dict | None = None) -> dict[str, set[str]]:

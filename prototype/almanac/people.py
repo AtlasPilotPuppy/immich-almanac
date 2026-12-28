@@ -250,8 +250,12 @@ def refresh(pipe) -> int:
             for o, p, *_ in them:
                 out[o, p] = (who or min(r[1] for r in them), name)
     with pipe.conn.transaction(), pipe.conn.cursor() as cur:
-        cur.execute("DELETE FROM almanac.face_name")
-        cur.executemany("INSERT INTO almanac.face_name (owner_id, person, who, name) VALUES (%s,%s,%s,%s)", [(o, p, w, n) for (o, p), (w, n) in out.items()])
+        # Only what differs is written: every change here has the pages read everything again.
+        cur.execute("SELECT owner_id, person, who, name FROM almanac.face_name FOR UPDATE")
+        was = {(o, p): (w, n) for o, p, w, n in cur}
+        cur.executemany("DELETE FROM almanac.face_name WHERE owner_id=%s AND person=%s", [k for k in was if k not in out])
+        cur.executemany("INSERT INTO almanac.face_name (owner_id, person, who, name) VALUES (%s,%s,%s,%s) ON CONFLICT (owner_id, person) DO UPDATE SET who=excluded.who, name=excluded.name",
+                        [(*k, *v) for k, v in out.items() if was.get(k) != v])
     return len(out)
 
 

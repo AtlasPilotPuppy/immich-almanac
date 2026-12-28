@@ -185,6 +185,53 @@ def test_approval_drops_photos_that_are_no_longer_shared(world):
     assert left and not left & set(world.theirs)
 
 
+def test_sorting_writes_only_what_changed(world):
+    """Rows that stay as they are keep their version (xmin): each write would make every page be worked out again."""
+    from almanac import people
+    world.pipe.build(world.group(), 0)
+    people.refresh(world.pipe)
+    tables = ("trip", "trip_asset", "trip_moment", "moment", "moment_asset", "face_name")
+    rows = lambda: {t: {str(r) for r in world.conn.execute(f"SELECT xmin::text, x.* FROM almanac.{t} x")} for t in tables}
+    before = rows()
+    assert before["trip_asset"] and before["trip"]
+    world.pipe.build_trips(world.group())
+    people.refresh(world.pipe)
+    assert rows() == before
+    photo, trip = world.conn.execute("SELECT asset_id, trip_id FROM almanac.trip_asset WHERE value IS NOT NULL OR short LIMIT 1").fetchone()
+    world.conn.execute("UPDATE almanac.trip_asset SET short = NOT short WHERE asset_id=%s AND trip_id=%s", (photo, trip))
+    world.pipe.build_trips(world.group())
+    assert len(rows()["trip_asset"] - before["trip_asset"]) == 1, "what is wrong is put right, and nothing else is touched"
+
+
+def test_a_page_of_trips_asks_no_more_for_many_than_for_a_few(world):
+    world.pipe.build(world.group(), 0)
+    group, asked = world.group(), []
+    first = world.conn.execute("SELECT id FROM almanac.trip WHERE members=%s AND source=%s LIMIT 1", (sorted(group.members), group.source)).fetchone()[0]
+
+    class Counts:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def execute(self, *a, **k):
+            asked.append(a[0])
+            return self.conn.execute(*a, **k)
+
+        def __getattr__(self, name):
+            return getattr(self.conn, name)
+
+    def count():
+        asked.clear()
+        real, world.pipe.conn = world.pipe.conn, Counts(world.pipe.conn)
+        try:
+            return len(world.pipe.trips(group.members, group.source, world.a)), len(asked)
+        finally:
+            world.pipe.conn = real
+    few, questions = count()
+    for n in range(12):
+        world.conn.execute("INSERT INTO almanac.trip (id, members, source, first_day, last_day, facts, kind) SELECT id || %s, members, source, first_day, last_day, facts, kind FROM almanac.trip WHERE id=%s", (f"-{n}", first))
+    assert count() == (few + 12, questions)
+
+
 def test_photos_in_a_shared_album_join_the_trip_only_when_everyone_is_in_the_album(world):
     guest = world.photo(world.stranger, 31, FAR, "Faraway", "Beyond", minutes=90)
     album = uuid.uuid4()
@@ -693,7 +740,7 @@ def test_who_lives_here_is_asked_and_the_answer_is_used_at_once(world):
     assert q["name"] == "Bo" and q["ids"] == [str(world.b)] and q["partner"]
     world.conn.execute("UPDATE almanac.trip SET facts = jsonb_set(facts, '{people}', '[\"Bo\", \"Dee\"]')")
     assert site.trips()[0]["people"] == ["Bo", "Dee"]
-    pipe.db.names_of = lambda ids: {"bo"} if str(world.b) in ids else set()
+    pipe.db.names_of = lambda ids: {i: {"bo"} if i == str(world.b) else set() for i in ids}
     state = site.post("profile", {"household": q["ids"], "apart": [str(world.c)]})
     assert state["profile"]["household"] == q["ids"] and state["profile"]["apart"] == [str(world.c)]
     assert state["profile"]["household"] and site.trips()[0]["people"] == ["Dee"]

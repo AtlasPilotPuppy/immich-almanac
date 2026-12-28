@@ -79,7 +79,7 @@ def test_a_name_given_in_one_library_counts_in_the_other(two):
     named = lambda o: {n for *_, n in world.pipe.db.named_faces(o, world.pipe.settings.date_floor)}
     assert named(world.b) == {"Leo"}
     people.refresh(world.pipe)
-    assert named(world.b) == {"Leo", "Aunt Mia"} and "aunt mia" in world.pipe.db.names_of({str(theirs)})
+    assert named(world.b) == {"Leo", "Aunt Mia"} and "aunt mia" in world.pipe.db.names_of({str(theirs)})[str(theirs)]
     site = Site(world.pipe, world.b)
     shown = site.post("faces", {})
     assert [x["person"] for x in shown["unnamed"]] == [str(theirs)] and shown["unnamed"][0]["others"] == [{"user": str(world.a), "person": str(mine), "name": "Aunt Mia"}]

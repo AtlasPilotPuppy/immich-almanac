@@ -94,7 +94,7 @@ class Site:
 
     def trips(self) -> list[dict]:
         known = self.pipe.knows(self.user)
-        found = [t for g in self.groups for t in self.pipe.trips(g.members, g.source, self.user, known) if self._open(g, t["id"])]
+        found = [t for g in self.groups for t in self.pipe.trips(g.members, g.source, self.user, known, opened=True)]
         wider = self.pipe.repeats(found)  # shown inside the larger one: what everybody there can already see
         found = [t for t in found if t["parent"] not in wider]
         covers = {t: c or [] for t, c in self.pipe.conn.execute("SELECT id, cover FROM almanac.trip WHERE id = ANY(%s)", ([t["id"] for t in found],))}
@@ -135,7 +135,7 @@ class Site:
         rows, own = self._written(), got.pop("own")
         with_ = person.photos(self.pipe, self._where(), *self._around(), [key])
         there = {r[0]: [a for a in r[5] if a in with_] for r in rows if r[3] != "album"}
-        said = [c for c in self.captions()["captions"] if there.get(c["id"])]
+        said = [c for c in self._texts([r for r in rows if there.get(r[0])])]
         said.sort(key=lambda c: (-c["weight"], c["kind"] != "photo"))
         out, days = [], set()
         for c in said:  # of one occasion once
@@ -182,12 +182,21 @@ class Site:
 
     def captions(self) -> dict:
         """What was written, in every voice, with what the check would like a person to look at; and why anything was not written."""
-        me, rows, texts = profile.load(self.pipe.conn, self.user), self._written(), {}
+        me, rows, picked = profile.load(self.pipe.conn, self.user), self._written(), {}
+        known, chosen = profile.voices(me), me.voice or self.pipe.settings.voice
+        out = self._texts(rows, picked)
+        stopped = dict(self.pipe.conn.execute("SELECT stopped, count(*) FROM almanac.caption c JOIN almanac.trip t ON t.id = c.trip_id WHERE stopped IS NOT NULL AND " + self.pipe.THEIRS + " GROUP BY 1", (self.user, list(self.pipe.pool_members(self.user)))).fetchall())
+        return {"captions": out, "aside": sum(self.user in r[10] for r in self._written(old=True)), "stopped": stopped, "voice": chosen, "picked": {known.get(v, {"name": v})["name"]: n for v, n in picked.items()},
+                "voices": {k: {**v, "own": k in me.voices} for k, v in known.items()}, "trips": self._to_write([r for r in rows if self.user in r[10]], known[chosen]["prompt"] if chosen in known else "", chosen)}
+
+    def _texts(self, rows, picked: dict | None = None) -> list[dict]:
+        """These captions with every text written for them. picked: counts how often a voice was the better one."""
+        me, texts, picked = profile.load(self.pipe.conn, self.user), {}, {} if picked is None else picked
         known, chosen = profile.voices(me), me.voice or self.pipe.settings.voice
         for cid, voice, answer, bad, verdict, better in self.pipe.conn.execute(
                 "SELECT caption_id, voice, answer, problems, verdict, better FROM almanac.caption_text WHERE caption_id = ANY(%s) ORDER BY caption_id, voice <> %s, variant", ([r[0] for r in rows], chosen)):
             texts.setdefault(cid, []).append((voice, answer, bad, verdict, better))
-        out, picked, ours = [], {}, {r[0] for r in rows if self.user in r[10]}
+        out, ours = [], {r[0] for r in rows if self.user in r[10]}
         # When it was, and how much it matters: of an occasion its own, of a picture that of the occasion it is from, of an album its best day.
         when = {i: (str(at) if at else None, float(w or 0)) for i, at, w in self.pipe.conn.execute(
             "SELECT c.id, COALESCE((SELECT min(m.starts_at) FROM almanac.moment m WHERE m.id = ANY(c.moments)), t.first_day), COALESCE(c.weight, (SELECT max(o.weight) FROM almanac.caption o "
@@ -200,17 +209,12 @@ class Site:
                 out.append({"mine": cid in ours, "id": cid, "trip": trip, "part": part, "kind": kind, "at": when.get(cid, (None, 0))[0], "weight": when.get(cid, (None, 0))[1], "picture": sha is not None, "texts": [
                     {"voice": known.get(v, {"name": v})["name"], "title": captions.named(a.get("title", ""), people), "text": captions.named(a.get("text") or a.get("caption") or "", people) or plain,
                      "flags": [captions.named(x, people) for x in bad], "verdict": verdict, "better": better} for v, a, bad, verdict, better in mine]})
-        stopped = dict(self.pipe.conn.execute("SELECT stopped, count(*) FROM almanac.caption c JOIN almanac.trip t ON t.id = c.trip_id WHERE stopped IS NOT NULL AND " + self.pipe.THEIRS + " GROUP BY 1", (self.user, list(self.pipe.pool_members(self.user)))).fetchall())
-        return {"captions": out, "aside": sum(self.user in r[10] for r in self._written(old=True)), "stopped": stopped, "voice": chosen, "picked": {known.get(v, {"name": v})["name"]: n for v, n in picked.items()},
-                "voices": {k: {**v, "own": k in me.voices} for k, v in known.items()}, "trips": self._to_write([r for r in rows if self.user in r[10]], known[chosen]["prompt"] if chosen in known else "", chosen)}
+        return out
 
     def _to_write(self, rows, prompt: str, voice: str) -> list[dict]:
         """Trips whose facts are laid out, with what is missing in this voice and about what it costs."""
-        composer, out = compose.Composer(self.pipe), []
-        for tid in dict.fromkeys(r[1] for r in rows):
-            left = composer.missing(tid, voice, prompt)
-            out.append({"id": tid, "missing": len(left), "usd": self._cost(left)})
-        return out
+        missing = compose.Composer(self.pipe).all_missing(list(dict.fromkeys(r[1] for r in rows)), voice, prompt)
+        return [{"id": tid, "missing": len(left), "usd": self._cost(left)} for tid, left in missing.items()]
 
     def _cost(self, left: list) -> float:
         paid = {(t, m): float(x) for t, m, x in self.pipe.conn.execute("SELECT tier, model, avg(cost_usd) FROM almanac.model_call WHERE status='ok' AND cost_usd > 0 GROUP BY 1, 2").fetchall()}

@@ -106,12 +106,16 @@ def _day_was(day, name: str, who, composer) -> str:
 
 
 def special(conn, trip: str) -> dict:
-    """What makes a trip special, counted: free, and known before anything is written about it."""
-    row = conn.execute("""SELECT t.last_day - t.first_day + 1, (SELECT count(*) FROM almanac.trip d WHERE d.parent = t.id AND d.kind = 'day'),
+    return specials(conn, [trip])[trip]
+
+
+def specials(conn, trips: list[str]) -> dict[str, dict]:
+    """{trip: what makes it special, counted}: free, and known before anything is written about it."""
+    rows = conn.execute("""SELECT t.id, t.last_day - t.first_day + 1, (SELECT count(*) FROM almanac.trip d WHERE d.parent = t.id AND d.kind = 'day'),
           count(DISTINCT x.moment_id) FILTER (WHERE a.chosen IS NOT NULL AND a.why && '{birthday,day,celebration}'), count(DISTINCT x.moment_id) FILTER (WHERE a.value >= 7.5),
           count(DISTINCT x.moment_id) FILTER (WHERE a.chosen IS NOT NULL AND a.why && '{family,friends,together}'), count(DISTINCT a.asset_id) FILTER (WHERE a.chosen IS NOT NULL OR a.value IS NULL), t.keys
-        FROM almanac.trip t LEFT JOIN almanac.trip_asset a ON a.trip_id = t.id LEFT JOIN almanac.moment_asset x ON x.asset_id = a.asset_id WHERE t.id=%s GROUP BY t.id""", (trip,)).fetchone()
-    return dict(zip(("days", "big", "feasts", "standout", "people", "chosen", "wish"), row))
+        FROM almanac.trip t LEFT JOIN almanac.trip_asset a ON a.trip_id = t.id LEFT JOIN almanac.moment_asset x ON x.asset_id = a.asset_id WHERE t.id = ANY(%s) GROUP BY t.id""", (list(trips),)).fetchall()
+    return {t: dict(zip(("days", "big", "feasts", "standout", "people", "chosen", "wish"), row)) for t, *row in rows}
 
 
 def rank(s: dict) -> float:
@@ -656,19 +660,28 @@ class Composer:
         return sent
 
     def missing(self, root: str, voice: str, prompt: str, sample: dict[str, int] | None = None, kinds=ALL) -> list[tuple[str, str, str]]:
-        """(kind, caption, model) still to be written in this voice, with these very words. The dear writers are for special trips only."""
-        out, big = [], keys(special(self.conn, root), self.settings)[2]
+        return self.all_missing([root], voice, prompt, sample, kinds)[root]
+
+    def all_missing(self, roots: list[str], voice: str, prompt: str, sample: dict[str, int] | None = None, kinds=ALL) -> dict[str, list[tuple[str, str, str]]]:
+        """{trip: [(kind, caption, model)]} still to be written in this voice, with these very words. The dear writers are for special trips only."""
+        special_, there = specials(self.conn, roots), defaultdict(list)
+        for root, kind, i in self.conn.execute("SELECT trip_id, kind, id FROM almanac.caption WHERE trip_id = ANY(%s) ORDER BY position, id", (list(roots),)):
+            there[root, kind].append(i)
+        have = {tuple(r) for r in self.conn.execute("SELECT t.caption_id, t.variant, t.prompt FROM almanac.caption_text t JOIN almanac.caption c ON c.id = t.caption_id "
+                                                    "WHERE c.trip_id = ANY(%s) AND right(t.variant, length(%s) + 1) = ':' || %s AND t.names <= c.names AND t.signs <= c.signs", (list(roots), voice, voice))}
+        return {root: self._missing(there, root, keys(special_[root], self.settings)[2], have, voice, prompt, sample, kinds) for root in roots}
+
+    def _missing(self, there, root, big: bool, have, voice, prompt, sample, kinds) -> list[tuple[str, str, str]]:
+        out = []
         for kind in kinds:
             if not self.settings.writers.get(kind):
                 continue
             model = self.settings.writers[kind if big else "occasion"][0] if self.settings.writers.get("occasion") else self.settings.writers[kind][0]
-            ids = [r[0] for r in self.conn.execute("SELECT id FROM almanac.caption WHERE trip_id=%s AND kind=%s ORDER BY position, id", (root, kind))]
+            ids = there[root, kind]
             if sample is not None:
                 ids = _even(ids, sample.get(kind, 0)) if sample.get(kind) else []
-            have = {r[0] for r in self.conn.execute("SELECT t.caption_id FROM almanac.caption_text t JOIN almanac.caption c ON c.id = t.caption_id "
-                                                    "WHERE c.id = ANY(%s) AND t.variant=%s AND t.prompt=%s AND t.names <= c.names AND t.signs <= c.signs",
-                                                    (ids, f"{model}:{voice}", captions.version(kind, prompt)))}
-            out += [(kind, i, model) for i in ids if i not in have]
+            wanted = f"{model}:{voice}", captions.version(kind, prompt)
+            out += [(kind, i, model) for i in ids if (i, *wanted) not in have]
         return out
 
 
@@ -695,17 +708,18 @@ def _even(items, n=TILES):
     return even(items, n) if n > 1 else list(items[:n])
 
 
-def shown(pipe, tid: str, members, profiles, known: set[str] | None = None) -> dict | None:
-    """{title, description, flags} written for this album, with names, and what the check would like a person to look at. Only while the go-ahead for its
-    sets holds and every member can still open every photo behind it. A text somebody picked comes first, then their chosen voice."""
+def shown(pipe, trips: list[str], members, profiles, known: set[str] | None = None) -> dict[str, dict]:
+    """{trip: {title, description, flags}} written for these albums, with names, and what the check would like a person to look at. Only while the go-ahead
+    for its sets holds and every member can still open every photo behind it. A text somebody picked comes first, then their chosen voice."""
     # known: the first names a reader may see, when they were not on the trip.
     voice = next((p.voice for p in profiles if p.voice), pipe.settings.voice)
-    for answer, bad, people, sheets, moments in pipe.conn.execute(
-            "SELECT t.answer, t.problems, c.people, c.sheets, c.moments FROM almanac.caption c JOIN almanac.caption_text t ON t.caption_id = c.id WHERE c.part_id=%s AND c.kind='album' "
-            "AND NOT 'empty' = ANY(t.problems) AND t.verdict IS DISTINCT FROM 'wrong' ORDER BY t.better DESC NULLS LAST, (t.voice = %s) DESC, t.created_at LIMIT 1", (tid, voice)).fetchall():
-        if not set(moments) <= set(sheets) or not captions.standing(pipe.conn, [sheets])[0] or any(set(sheets) - pipe.viewable(m, list(sheets)) for m in members):
-            return None
-        if known is not None and any(n.split()[0].casefold() not in known for n in people.values() if n.strip()):
-            return None
-        return {"title": captions.named(answer["title"], people), "description": captions.named(answer["text"], people), "flags": bad}
-    return None
+    rows = pipe.conn.execute(
+        "SELECT DISTINCT ON (c.part_id) c.part_id, t.answer, t.problems, c.people, c.sheets, c.moments FROM almanac.caption c JOIN almanac.caption_text t ON t.caption_id = c.id WHERE c.part_id = ANY(%s) AND c.kind='album' "
+        "AND NOT 'empty' = ANY(t.problems) AND t.verdict IS DISTINCT FROM 'wrong' ORDER BY c.part_id, t.better DESC NULLS LAST, (t.voice = %s) DESC, t.created_at", (list(trips), voice)).fetchall()
+    every = sorted({m for r in rows for m in r[4]})
+    can = set(every)
+    for m in set(members) if every else ():
+        can &= pipe.viewable(m, every)
+    return {tid: {"title": captions.named(answer["title"], people), "description": captions.named(answer["text"], people), "flags": bad}
+            for (tid, answer, bad, people, sheets, moments), stands in zip(rows, captions.standing(pipe.conn, [r[4] for r in rows]))
+            if stands and set(moments) <= set(sheets) <= can and (known is None or all(n.split()[0].casefold() in known for n in people.values() if n.strip()))}

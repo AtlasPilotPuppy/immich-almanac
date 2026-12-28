@@ -361,10 +361,13 @@ class ImmichDB:
             SELECT DISTINCT f."personGroupId"::text AS person, a."localDateTime"::date AS d FROM public.asset_face f JOIN public.asset a ON a.id = f."assetId" JOIN public.asset_exif e ON e."assetId" = a.id
             WHERE f."ownerId"=%s AND f."deletedAt" IS NULL AND f."isVisible" AND a."deletedAt" IS NULL AND a.visibility='timeline' AND e.make <> '') x GROUP BY 1""", (owner,)).fetchall())
 
-    def names_of(self, people: set[str]) -> set[str]:
-        """Names given to these persons, in lower case."""
-        return {n.casefold() for p, n in self.called().items() if str(p) in people} | {r[0].casefold() for r in self.conn.execute(
-            """SELECT name FROM public.person WHERE "personGroupId" = ANY(%s::uuid[]) AND name <> ''""", (sorted(people),))} if people else set()
+    def names_of(self, people: set[str]) -> dict[str, set[str]]:
+        """{person: the names given to them, in lower case}"""
+        out: dict[str, set[str]] = {p: set() for p in people}
+        for p, n in [*self.called().items(), *self.conn.execute('SELECT "personGroupId", name FROM public.person WHERE "personGroupId" = ANY(%s::uuid[]) AND name <> \'\'', (sorted(people),))] if people else ():
+            if str(p) in out:
+                out[str(p)].add(n.casefold())
+        return out
 
     def named_faces(self, owner: UUID, since: date, said: dict | None = None) -> list[tuple[str, str, str]]:
         return self._named_faces(owner, since, said) if said is not None else self._kept(("named", owner, since), lambda: self._named_faces(owner, since))
