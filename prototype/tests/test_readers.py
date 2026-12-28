@@ -7,6 +7,7 @@ import threading
 from dataclasses import replace
 from uuid import UUID, uuid4
 
+import httpx
 import pytest
 from psycopg.types.json import Jsonb
 
@@ -41,7 +42,7 @@ def immich(monkeypatch):
     monkeypatch.setattr(Immich, "delete_link", lambda self, i: [a["links"].remove(x) for a in self.everything.values() for x in list(a.get("links", [])) if x["id"] == i], raising=False)
 
     def create_link(self, album, about, upload):
-        self.links(album).append(x := {"id": str(uuid4()), "key": "k" * 40, "description": about, "upload": upload})
+        self.links(album).append(x := {"id": str(uuid4()), "key": "k" * 40, "description": about, "upload": upload, "allowUpload": upload})
         return x
     monkeypatch.setattr(Immich, "create_link", create_link, raising=False)
 
@@ -112,6 +113,7 @@ def test_a_guest_gets_a_link_of_their_own_and_one_mail(there, monkeypatch):  # n
     with pytest.raises(ValueError, match="may not add"):
         site.post("guests", {"trip": world.trip, "contacts": who, "upload": True, "letter": letter})
     pipe.settings = replace(pipe.settings, guest_upload=True)
+    site.post("guests", {"trip": world.trip, "adds": "straight"})
     with pytest.raises(ValueError, match="link"):
         site.post("guests", {"trip": world.trip, "contacts": who, "letter": {"subject": "a", "body": "b"}})
     row, = site.post("guests", {"trip": world.trip, "contacts": who, "upload": True, "letter": letter})["guests"]
@@ -129,6 +131,82 @@ def test_a_guest_gets_a_link_of_their_own_and_one_mail(there, monkeypatch):  # n
     assert not api.links(album)
     site.post("contact", {"forget": who[0]})
     assert "vera" not in str(conn.execute("SELECT c.*, g.email FROM almanac.guest_link g LEFT JOIN almanac.contact c ON true").fetchall()).lower().replace("vera q", "")
+
+
+def test_guests_add_to_an_album_of_their_own_and_that_can_be_changed_any_time(there, monkeypatch):  # noqa: F811
+    world, guest, near, _ = there
+    conn, pipe, site, sent = world.conn, world.pipe, Site(world.pipe, world.a), []
+    api, album = published(world, world.a, near)
+    old = []  # a key from before, without the right to change a link
+
+    def open_link(self, link, upload):
+        if old:
+            raise httpx.HTTPStatusError("no", request=httpx.Request("PATCH", "http://x"), response=httpx.Response(403))
+        next(x for a in self.everything.values() for x in a.get("links", []) if x["id"] == link).update(allowUpload=upload)
+    monkeypatch.setattr(Immich, "open_link", open_link, raising=False)
+    monkeypatch.setattr(guests, "ImmichAPI", lambda *_: api)
+    monkeypatch.setattr(guests.mail, "send", lambda *a: sent.append(a[1:]))
+    monkeypatch.setenv("ALMANAC_SMTP", json.dumps({"host": "h", "port": 1, "from": "a@example.org"}))
+    pipe.settings = replace(pipe.settings, guest_upload=True)
+    ask = lambda **b: site.post("guests", {"trip": world.trip, **b})
+    c = guests.keep(pipe, world.a, {"name": "Vera Q", "email": "v@example.org"})
+    letter = ask()["letter"]
+    assert ask()["adds"] == "look" and guests.ADD in letter["body"] and guests.ADD not in letter["plain"]
+    for upload, text in ((True, "plain"), (False, "body")):
+        with pytest.raises(ValueError, match="add"):
+            ask(contacts=[c], upload=upload, letter={**letter, "body": letter[text]})
+    row, = ask(contacts=[c], upload=True, letter=letter)["guests"]
+
+    def work():
+        (payload,), = conn.execute("SELECT payload FROM almanac.job WHERE kind='mail' AND key=%s", (row["id"],)).fetchall()
+        guests.do(conn, pipe.settings, lambda u: "key", payload)
+        return payload
+    before = set(api.everything)
+    first = work()
+    work()
+    inbox, = set(api.everything) - before
+    can = lambda a: [x["allowUpload"] for x in api.links(a)]
+    assert can(album) == [False] and can(inbox) == [True] and len(sent) == 1 and guests.ADD not in sent[0][2] and sent[0][2].count("/share/") == 2
+    assert str(world.a) not in first["with"]
+    now, = ask()["guests"]
+    assert now["add"] and now["waits"] == 0
+    # Off for this one guest, on again, and straight into the album for all: always the links that are out already.
+    assert ask(link=row["id"], upload=False)["guests"][0]["add"] is None and (work(), can(inbox)) [1] == [False]
+    ask(link=row["id"], upload=True), work()
+    assert can(inbox) == [True] and can(album) == [False]
+    ask(adds="straight"), work()
+    assert can(inbox) == [False] and can(album) == [True]
+    ask(adds="no"), work()
+    assert can(inbox) == [False] == can(album) and len(sent) == 1
+    ask(adds="look"), work()
+    old.append(1)
+    ask(adds="no"), work()
+    assert can(inbox) == [], "a link that may not be changed goes"
+    ask(adds="straight")
+    with pytest.raises(NotReady, match="sharedLink.update"):
+        work()
+    old.clear()
+    for bad in ({"adds": "all"}, {"link": str(uuid4()), "upload": True}):
+        with pytest.raises(ValueError):
+            ask(**bad)
+    with pytest.raises(ValueError):
+        Site(pipe, world.stranger).post("guests", {"trip": world.trip, "adds": "straight"})
+    ask(adds="look"), work()
+    came = [world.photo(world.a, 31, (1.0, 1.0), "Else", "Where", minutes=n) for n in range(2)]
+    for a, waits in zip(came, (False, True)):
+        conn.execute("INSERT INTO almanac.late_photo (asset_id, trip_id, owner_id, how, at, guest, waits) VALUES (%s,%s,%s,'link',now(),%s,%s)", (a, world.trip, world.a, row["id"], waits))
+    api.mine |= set(map(str, came))
+    api.add_assets(inbox, list(map(str, came)))
+    guests.tidy(conn, api, world.trip)
+    assert api.album_assets(inbox) == set(map(str, came)), "it is not in the album yet"
+    api.add_assets(album, [str(came[0])])
+    guests.tidy(conn, api, world.trip)
+    assert api.album_assets(inbox) == {str(came[1])} and ask()["guests"][0]["came"] == 2 and ask()["guests"][0]["waits"] == 1
+    api.remove_assets(inbox, [str(came[1])])
+    ask(end=row["id"]), work()
+    assert inbox not in api.everything, "nothing was in it"
+    pipe.settings = replace(pipe.settings, guest_upload=False)
+    assert ask()["adds"] == "no" and guests.ADD not in ask()["letter"]["body"]
 
 
 def test_a_mail_that_fails_is_tried_again_and_a_link_is_made_once(there, monkeypatch):  # noqa: F811

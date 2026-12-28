@@ -45,7 +45,7 @@ class Now:
         said = {o: x for o, *x in c.execute(
             """SELECT u.o, concat_ws(',', r.x, l.x), n.x FROM unnest(%s::uuid[]) u(o)
                LEFT JOIN (SELECT owner_id, md5(string_agg(asset_id::text || fine, ',' ORDER BY asset_id)) x FROM almanac.reviewed_asset GROUP BY 1) r ON r.owner_id = u.o
-               LEFT JOIN (SELECT owner_id, md5(string_agg(concat(asset_id, how, told), ',' ORDER BY asset_id)) x FROM almanac.late_photo GROUP BY 1) l ON l.owner_id = u.o
+               LEFT JOIN (SELECT owner_id, md5(string_agg(concat(asset_id, how, told, waits), ',' ORDER BY asset_id)) x FROM almanac.late_photo GROUP BY 1) l ON l.owner_id = u.o
                LEFT JOIN (SELECT owner_id, md5(string_agg(concat(person, name), ',' ORDER BY person)) x FROM almanac.face_name GROUP BY 1) n ON n.owner_id = u.o""", (pipe.db.owners(),))}
         for o, (photos, people_) in pipe.db.states(pipe.settings.date_floor).items():
             mine, called = said.get(o, ("", ""))

@@ -131,11 +131,18 @@ The new pages are in `web/`: Next.js, exported as plain files, with shadcn/ui, R
 - **Each line of a price opens** and says what one gets, what is sent, and why that model does it. "What does a run do?" tells the order of the steps.
 - **Where to begin is a setting** ("Start with photos from"), not a rule: a first day, or everything. Without it, all photos count. Moved to an earlier
   day, older photos are sorted next, for free; moved to a later one, what was sorted stays. `date_floor` in the settings file is only a floor below it.
-- **What is held back is shown where it is missed.** The page of a trip says how many photos of its days the privacy check keeps out, also when its album was made long ago, and one
-  tap lets them in. The check itself is not looser: on one library every photo that a person had kept private scored lower than most of the harmless ones, so no other limit would have been safe.
+- **What is held back is shown where it is missed.** The album of a trip has a tab "Private" next to "Stays out", with the reason on each photo. They are blurred until tapped. "Add to album" says that it
+  is not private and takes it in, in one step; "Not private" leaves the choice to the score. What somebody else kept private is shown to nobody but them. The check itself is not looser: on one library every
+  photo that a person had kept private scored lower than most of the harmless ones, so no other limit would have been safe. What was cleared may go to the models with a later run, and the tab says so.
+- **What is still to come has a sign.** New in Immich and not sorted yet: a clock and no picture, because nobody checked it. Waiting for labels, a score or a caption: a tag, an hourglass, a pen. A pause where a
+  person, money or a key is needed, with the reason in words. The tab "Waiting" is there only while something waits.
+- **Guests may add photos**: for each album not at all, after a look (the default), or at once, and for each guest alone. It can be changed at any time, also for links that are out: the address stays. What they
+  send after a look waits in an album of their own in Immich and under "From guests", with name and score. Anybody on the trip can take them in, one by one or all good ones at once.
 - **Photos that look the same lie in a pile**, under the best one or the first. An answer counts for the whole pile, and opening it allows one for each. Every order can be turned round.
 - **Look for new photos** on a trip sorts only the libraries of that trip, at once and for free.
 - **The overview counts every photo once**: sent, still to send with its price, done without a model, held back, not sorted yet. The number of images alone suggests a cost that never comes.
+  The bar, the tiles and the chart over time read one count. It is made anew within a minute when something was sorted, scored or decided, else every ten minutes, and the page says how old it is.
+- **Images over time has two readings**: how far Almanac is with them, and whose they are. By year or month, as numbers or shares, for everybody or one person, and as one small chart for each library.
 - **A trip shows its photos one by one**, not a drawing of them, so that one held back later takes only itself away.
 - **Texts are put aside** when the contact sheets they were written from are drawn again with other photos. The next run writes them again, and its
   price says so.

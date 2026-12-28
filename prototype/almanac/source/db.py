@@ -5,7 +5,7 @@ import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from uuid import UUID
 
 import numpy as np
@@ -188,6 +188,11 @@ class ImmichDB:
         return self.conn.execute(_LIBRARY + """
             WHERE a."ownerId"=%s AND a.visibility='timeline' AND a.type='IMAGE' AND a."deletedAt" IS NULL
               AND a."localDateTime" >= %s ORDER BY a."localDateTime", a.id""", (owner, since)).fetchall()
+
+    def on_days(self, owners: list[UUID], first: date, last: date) -> list[UUID]:
+        """The timeline photos these people took on these days, as Immich has them this minute."""
+        return [a for a, in self.conn.execute("""SELECT a.id FROM public.asset a WHERE a."ownerId" = ANY(%s) AND a.visibility='timeline' AND a.type='IMAGE' AND a."deletedAt" IS NULL
+            AND a."localDateTime" >= %s AND a."localDateTime" < %s ORDER BY a."localDateTime", a.id""", (owners, first, last + timedelta(days=1)))]
 
     def arrived(self, owner: UUID, since: date) -> list[tuple]:
         """What came into this library within a day, and what was taken on the same days: (photo, file, when, liked, stacked, whether it is
@@ -444,17 +449,14 @@ class ImmichDB:
             out.setdefault(owner, {})[year] = n
         return out
 
-    def year_facts(self) -> list[tuple]:
-        """(owner, year, photos with a place, photos with a camera)"""
-        return self.conn.execute("""SELECT a."ownerId", extract(year FROM a."localDateTime")::int, count(e.latitude), count(e.make) FROM public.asset a LEFT JOIN public.asset_exif e ON e."assetId" = a.id
+    def month_facts(self) -> list[tuple]:
+        """(owner, month as 2024-03, photos, those with a place, with a camera)"""
+        return self.conn.execute("""SELECT a."ownerId", to_char(a."localDateTime" AT TIME ZONE 'UTC', 'YYYY-MM'), count(*), count(e.latitude), count(e.make) FROM public.asset a LEFT JOIN public.asset_exif e ON e."assetId" = a.id
             WHERE a.type='IMAGE' AND a."deletedAt" IS NULL GROUP BY 1, 2""").fetchall()
 
-    def years_of(self, ids: list) -> list[tuple]:
-        return self.conn.execute("SELECT \"ownerId\", extract(year FROM \"localDateTime\")::int, count(*) FROM public.asset WHERE type='IMAGE' AND \"deletedAt\" IS NULL AND id = ANY(%s::uuid[]) GROUP BY 1, 2", (ids,)).fetchall()
-
-    def file_dates(self, ids: list) -> list[tuple[UUID, int, str, int | None]]:
-        """(owner, year Immich has, file name, year in the folder) of these photos."""
-        return self.conn.execute("""SELECT "ownerId", extract(year FROM "localDateTime")::int, "originalFileName", substring("originalPath" FROM 'Photos from ((?:19|20)[0-9]{2})/')::int
+    def file_months(self, ids: list) -> list[tuple[UUID, str, str, int | None, UUID]]:
+        """(owner, month Immich has, file name, year in the folder, photo) of these photos."""
+        return self.conn.execute("""SELECT "ownerId", to_char("localDateTime" AT TIME ZONE 'UTC', 'YYYY-MM'), "originalFileName", substring("originalPath" FROM 'Photos from ((?:19|20)[0-9]{2})/')::int, id
             FROM public.asset WHERE type='IMAGE' AND "deletedAt" IS NULL AND id = ANY(%s::uuid[])""", (ids,)).fetchall()
 
     def states(self, since: date) -> dict[UUID, tuple[str, str]]:

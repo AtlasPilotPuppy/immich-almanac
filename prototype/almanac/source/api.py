@@ -46,9 +46,9 @@ class ImmichAPI:
     def my_albums(self) -> list[dict]:
         return self._call("GET", "/albums", params={"isOwned": "true"})
 
-    def create_album(self, name: str, description: str, share_with: list[str]) -> str:
+    def create_album(self, name: str, description: str, share_with: list[str], role: str = "editor") -> str:
         return self._call("POST", "/albums", json={"albumName": name, "description": description, "albumUsers": [
-            {"userId": u, "role": "editor"} for u in share_with]})["id"]
+            {"userId": u, "role": role} for u in share_with]})["id"]
 
     def add_users(self, album: str, users: list[str]) -> None:
         self._call("PUT", f"/albums/{album}/users", json={"albumUsers": [{"userId": u, "role": "editor"} for u in users]})
@@ -66,6 +66,10 @@ class ImmichAPI:
     def create_link(self, album: str, about: str, upload: bool) -> dict:
         """Opens this album for whoever has the address, until it is deleted. about: only its owner sees that."""
         return self._call("POST", "/shared-links", json={"type": "ALBUM", "albumId": album, "description": about, "allowUpload": upload, "allowDownload": True, "showMetadata": True})
+
+    def open_link(self, link: str, upload: bool) -> None:
+        """Whether photos can be added through it. Its address and everything else stay."""
+        self._call("PATCH", f"/shared-links/{link}", json={"allowUpload": upload})
 
     def delete_link(self, link: str) -> None:
         self._call("DELETE", f"/shared-links/{link}")

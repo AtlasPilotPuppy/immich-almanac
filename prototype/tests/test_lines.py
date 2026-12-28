@@ -131,7 +131,7 @@ def test_many_who_ask_the_same_at_once_wait_for_one_answer(world, pages, monkeyp
 
 def test_what_changes_something_waits_its_turn():
     for path in SAID:
-        assert not only_asks(path, {"id": 1, "face": 1, "faces": 1, "user": 1, "end": 1, "owner": 1, "album": 1, "name": "x", "person": 1, "do": "go"}) or path in ("tags", "picks", "why", "costs", "words", "person", "photos", "spots", "held")
+        assert not only_asks(path, {"id": 1, "face": 1, "faces": 1, "user": 1, "end": 1, "owner": 1, "album": 1, "name": "x", "person": 1, "do": "go"}) or path in ("tags", "picks", "queued", "why", "costs", "words", "person", "photos", "spots", "held")
     assert only_asks("company", {"maybe": True}) and not only_asks("company", {"faces": [1], "with": 1}) and not only_asks("who", {"photo": 1, "name": "x"})
     assert only_asks("writing", {"trip": 1}) and not only_asks("writing", {"trip": 1, "do": "price"}) and not only_asks("profile", {})
 

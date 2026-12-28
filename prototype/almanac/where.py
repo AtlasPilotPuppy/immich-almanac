@@ -9,6 +9,7 @@ from uuid import UUID
 
 import numpy as np
 
+from almanac.moments import origin
 from almanac.moments.timeline import km
 
 FINE, KEPT = 2, 600     # decimals of a point on the map, about a kilometre; seconds until photos are counted again
@@ -96,15 +97,42 @@ def photos(pipe, user: UUID, lib: Library, body: dict, only: set | None = None) 
             "photos": [{"id": str(lib.id[i]), "owner": str(lib.owners[lib.who[i]]), "day": date.fromordinal(day(i)).isoformat()} for i in some if lib.id[i] in still]}
 
 
-def counted(pipe) -> dict:
-    """{person: {what: {year: photos}}} of the whole server, for the overview: numbers only."""
-    c, out = pipe.conn, defaultdict(lambda: {k: {} for k in WAYS})
-    for owner, year, placed, camera in pipe.db.year_facts():
-        out[str(owner)]["placed"][year], out[str(owner)]["camera"][year] = placed, camera
-    for k, q in ASKED.items():
-        for owner, year, n in pipe.db.years_of([a for a, in c.execute(q)]):
-            out[str(owner)][k][year] = n
-    return out
+COUNTED = 60  # seconds until the overview counts again
+FATE = ("sent", "to_send", "repeat", "weak", "ordinary", "no_memory", "misdated", "private", "later")  # what became of a photo: always one of these
+FATES = """SELECT m.owner_id, to_char(m.starts_at, 'YYYY-MM'), CASE WHEN p.asset_id IS NOT NULL THEN 'sent' WHEN a.left_out IN ('maybe private','kept private') THEN 'private'
+      WHEN a.left_out = %(lost)s THEN 'misdated' WHEN a.left_out IS NOT NULL THEN 'no_memory' WHEN a.asset_id = ANY(%(due)s) THEN 'to_send' WHEN a.behind IS NOT NULL THEN 'repeat' WHEN x.asset_id IS NOT NULL THEN 'weak' ELSE 'ordinary' END,
+      count(*), count(*) FILTER (WHERE a.left_out IS NULL AND a.behind IS NULL), count(x.asset_id), count(a.left_out)
+    FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id LEFT JOIN almanac.photo_score p ON p.asset_id = a.asset_id AND p.draft IS NOT NULL
+      LEFT JOIN (SELECT DISTINCT x.asset_id FROM almanac.trip_asset x JOIN almanac.trip t ON t.id = x.trip_id WHERE t.status <> 'refused') x ON x.asset_id = a.asset_id GROUP BY 1, 2, 3"""
+
+
+def counted(pipe, due: list[UUID]) -> dict[str, dict[str, dict[str, int]]]:
+    """{person: {what: {month: photos}}} of the whole server, for the overview: numbers only. Every photo has one fate, and "all" is their sum. due: those a
+    run would send. A photo that has the day its file was copied as its date counts in the year its name tells ("2011", without a month), or under ""."""
+    out: dict = defaultdict(lambda: defaultdict(Counter))
+    for owner, month, fate, n, kept, trips, left in pipe.conn.execute(FATES, {"lost": origin.MISDATED, "due": due}):
+        x = out[str(owner)]
+        for k, v in ((fate, n), ("kept", kept), ("trips", trips), ("out", left)):
+            x[k][month] += v
+        x["scored"][month] += n if fate == "sent" else 0
+        x["done"][month] += n
+    for owner, month, n, placed, camera in pipe.db.month_facts():
+        x = out[str(owner)]
+        x["all"][month], x["placed"][month], x["camera"][month] = n, placed, camera
+    for x in out.values():
+        over = 0  # an occasion counts in the month it began, so a few of its photos may be of the next one
+        for month in sorted({*x["all"], *x["done"]}):
+            left = x["all"][month] - x["done"][month] - over
+            x["later"][month], over = max(0, left), max(0, -left)
+        del x["done"]
+    began = dict(pipe.conn.execute("SELECT a.asset_id, to_char(m.starts_at, 'YYYY-MM') FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.left_out=%s AND NOT EXISTS "
+                             "(SELECT 1 FROM almanac.photo_score p WHERE p.asset_id = a.asset_id AND p.draft IS NOT NULL)", (origin.MISDATED,)).fetchall())
+    for owner, had, file, folder, asset in pipe.db.file_months(list(began)):
+        x, real = out[str(owner)], str(origin.real_year(file, folder) or "")
+        for k in ("all", "misdated"):
+            x[k][had if k == "all" else began[asset]] -= 1
+            x[k][real] += 1
+    return {o: {k: {m: n for m, n in v.items() if n > 0} for k, v in x.items()} for o, x in out.items()}
 
 
 def _short(name: str) -> str:

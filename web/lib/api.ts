@@ -26,7 +26,7 @@ export type Home = {
   look_first: boolean; names: boolean; scoring: boolean; cloud: boolean; to: string[]; needed: string[];
 };
 export type Person = {
-  id: string; name: string; years: Record<string, number>; taken: Record<string, number>; copied: number; undated: number; images: number; kept: number; trips: number; scored: number; labelled: number;
+  id: string; name: string; years: Record<string, number>; copied: number; undated: number; images: number; kept: number; trips: number; scored: number; labelled: number;
   sorted: string | null; since: string | null; cloud: boolean; said: boolean; partners: string[];
 };
 export type Usage = {
@@ -36,7 +36,9 @@ export type Usage = {
 
 /** Every photo of the server once. usd: for what is still to send; older: a guess for the years not sorted yet. */
 export type Fate = "sent" | "to_send" | "repeat" | "no_memory" | "misdated" | "private" | "ordinary" | "weak" | "older" | "rest";
-export type Reach = { images: number; sorted: number; since: string; n: Partial<Record<Fate, number>>; usd: number; older: { send: number; usd: number } };
+/** {person: {what: {month: photos}}}. "2011" without a month: only the year is known. "": not even that. */
+export type Counted = { at: string; since: string; n: Record<string, Record<string, Record<string, number>>> };
+export type Reach = { images: number; sorted: number; at: string; since: string; n: Partial<Record<Fate, number>>; usd: number; older: { send: number; usd: number } };
 
 export type Purse = { left: number; short: boolean; need: number };
 export type Asked = {
@@ -85,6 +87,8 @@ export const useWaiting = () => useSyncExternalStore((f) => { heard.add(f); retu
 
 export const useApi = <T,>(path: string | null, options?: SWRConfiguration<T>) => useSWR<T, ApiError>(path, get, { revalidateOnFocus: false, ...options });
 export const useHome = () => useApi<Home>("home", { refreshInterval: (h) => (h?.runs.some((r) => r.state === "sending" || r.state === "sorting") ? 3000 : 15000), revalidateOnFocus: true });
+/** What the overview counts anew: every minute while somebody looks at it. */
+export const EACH_MINUTE = { refreshInterval: 60000, revalidateOnFocus: true };
 export const OPEN = ["sorting", "ready", "asked", "line", "sending", "look", "paused"];
 /** Open runs this person can change: their own first, then what is being sent. */
 export const openRuns = (h?: Home) => (h?.runs ?? []).filter((r) => r.may && OPEN.includes(r.state)).sort((a, b) => +(b.by === h!.user) - +(a.by === h!.user) || +(b.state === "sending") - +(a.state === "sending") || b.id - a.id);

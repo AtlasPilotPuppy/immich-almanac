@@ -6,7 +6,7 @@ import pytest
 from psycopg.types.json import Jsonb
 
 import test_pipeline
-from almanac import choose, instance, live, watch, work
+from almanac import choose, instance, live, watch, where, work
 from almanac.moments import trips
 from almanac.publish import albums
 from almanac.quality import ask
@@ -267,16 +267,34 @@ def test_who_may_let_an_album_grow(world):  # noqa: F811
     assert not world.pipe.trip(t["id"])["live"], "a trip that is over has nothing to wait for"
 
 
+def test_nothing_is_counted_again_while_nothing_changed(world, admin, monkeypatch):  # noqa: F811
+    n, real = [], where.counted
+    monkeypatch.setattr(where, "counted", lambda *a: n.append(1) or real(*a))
+    monkeypatch.setattr(where, "COUNTED", -1)
+    assert admin.counted() == admin.counted() and len(n) == 1
+    world.pipe.build_moments(world.a)
+    world.conn.execute("INSERT INTO almanac.watched (user_id, state, since) VALUES (%s,'x','2022-01-01') ON CONFLICT (user_id) DO UPDATE SET at=clock_timestamp()", (world.a,))
+    admin.counted()
+    assert len(n) == 2
+    monkeypatch.setattr(where, "KEPT", -1)
+    admin.counted()
+    assert len(n) == 3, "new photos in Immich leave no trace here"
+
+
 def test_every_photo_is_counted_once(world, admin):  # noqa: F811
     automatic(world, admin)
     r = admin.reach()
     assert sum(r["n"].values()) == r["images"] and r["n"].get("to_send") and not r["n"].get("sent") and r["usd"] > 0
     work.by_itself(world.pipe, watch.people(world.pipe))
     turn(world, All())
-    admin._reach = None
+    admin._facts = None
     now = admin.reach()
     assert sum(now["n"].values()) == now["images"] == r["images"] and now["n"]["sent"] == r["n"]["to_send"] and not now["n"].get("to_send") and now["usd"] < r["usd"]
     assert now is admin.reach(), "counted again only now and then"
+    by = admin.counted()["n"]
+    for x in by.values():
+        assert sum(x["all"].values()) == sum(n for k in where.FATE for n in x.get(k, {}).values()), "one fate for each photo"
+    assert sum(sum(x.get("sent", {}).values()) for x in by.values()) == now["n"]["sent"]
 
 
 # --- the free look ----------------------------------------------------------------------------------------------
@@ -356,6 +374,55 @@ def test_what_is_held_back_is_shown_where_it_is_missed(world, monkeypatch):  # n
     assert not ids(other, trip=t["id"]) and other.picture(f"held/{private[1]}") is None
     assert not other.post("review", {"fine": [str(private[1])], "keep": []})["done"]
     assert site.post("review", {"fine": [str(private[1])], "keep": []})["done"] and not ids(site, trip=t["id"])
+
+
+def hold(world, tid, n, why="In the bath"):  # noqa: F811
+    """As if the check had held back the last n photos of this trip that are the first person's; and what was chosen of them is forgotten."""
+    c = world.conn
+    some = [a for a, in c.execute("SELECT x.asset_id FROM almanac.trip_asset x JOIN almanac.moment_asset a USING (asset_id) JOIN almanac.moment m ON m.id = a.moment_id WHERE x.trip_id=%s AND m.owner_id=%s ORDER BY x.position DESC LIMIT %s", (tid, world.a, n))]
+    c.execute("INSERT INTO almanac.held_asset SELECT unnest(%s::uuid[]), %s, %s", (some, world.a, why))
+    c.execute("DELETE FROM almanac.trip_asset WHERE asset_id = ANY(%s)", (some,))
+    world.pipe._libraries.clear()
+    world.pipe.build(world.group(), 0)
+    return some
+
+
+@pytest.mark.parametrize("state", ["proposed", "published"])
+def test_a_photo_that_was_held_back_goes_into_the_album_in_one_step(world, state):  # noqa: F811
+    t = build(world)
+    c, site = world.conn, Site(world.pipe, world.a)
+    if state == "published":
+        made(world, t["id"], world.a)
+    into, fine, keep = hold(world, t["id"], 3)
+    page = lambda s=site, **b: s.post("held", {"trip": t["id"], **b})
+    assert page()["piles"] == {"In the bath": 3} and {x["why"] for x in page(pile="In the bath")["photos"]} == {"In the bath"} and not page(pile="Underwear")["photos"]
+    assert len(page(skip=2)["photos"]) == 1
+    said = {"trip": t["id"], "into": [str(into)], "fine": [str(fine)], "keep": [str(keep)]}
+    with pytest.raises(ValueError):
+        Site(world.pipe, world.stranger).post("review", said)
+    with pytest.raises(ValueError):
+        site.post("review", {**said, "trip": "nothing"})
+    assert page()["piles"] == {"In the bath": 3}, "a no leaves everything as it was"
+    assert site.post("review", said) == {"done": 3, "into": 1}
+    assert page()["piles"] == {"Kept private": 1} and page(Site(world.pipe, world.b))["piles"] == {}
+    for _ in range(2):  # and it stays so with every sort
+        world.pipe._libraries.clear()
+        world.pipe.build(world.group(), 0)
+        now = dict(c.execute("SELECT asset_id, chosen IS NOT NULL AND short FROM almanac.trip_asset WHERE trip_id=%s", (t["id"],)).fetchall())
+        assert now[into] and fine in now and keep not in now
+    assert str(into) in albums.wanted(c, t["id"])[2] and str(keep) not in albums.wanted(c, t["id"])[2]
+    assert (str(fine) in albums.wanted(c, t["id"])[2]) == (state == "proposed"), "in an album that is made it waits beside it"
+
+
+def test_what_somebody_else_keeps_private_cannot_be_let_into_an_album(world):  # noqa: F811
+    world.consent(world.a, world.b)
+    t = build(world)
+    c, (one, two) = world.conn, hold(world, t["id"], 2)
+    assert Site(world.pipe, world.a).post("review", {"fine": [], "keep": [str(one)]})["done"]
+    # Of two at once, the one that may be let in is, and the other stays where it is.
+    assert Site(world.pipe, world.b).post("review", {"trip": t["id"], "into": [str(one), str(two)]})["into"] == 1
+    assert c.execute("SELECT left_out FROM almanac.moment_asset WHERE asset_id=%s", (one,)).fetchone() == ("kept private",)
+    assert [a for a, in c.execute("SELECT asset_id FROM almanac.photo_mark")] == [two]
 
 
 def test_photos_that_look_the_same_are_judged_as_one(world, monkeypatch):  # noqa: F811

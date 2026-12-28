@@ -88,6 +88,12 @@ def stopped(conn, settings: Settings, moments, sheets, photos, level, names, sig
     return None
 
 
+def given_up(conn, captions_: list[str]) -> bool:
+    """Whether one of these texts does not come in this run: its writing was stopped, and nobody asks for it any more. What waits for it would wait for ever."""
+    return conn.execute("SELECT EXISTS (SELECT 1 FROM almanac.caption c WHERE c.id = ANY(%s) AND c.stopped IS NOT NULL AND NOT EXISTS (SELECT 1 FROM almanac.job j WHERE j.kind='caption' "
+                        "AND j.state IN ('queued','running') AND j.payload->>'caption' = c.id))", (captions_,)).fetchone()[0]
+
+
 def do_weigh(conn: psycopg.Connection, settings: Settings, providers, queue: Queue, job: Job) -> None:
     """How much each occasion of a trip will matter, all judged together from facts and finished captions. No picture is sent."""
     if not settings.judge:
@@ -101,6 +107,8 @@ def do_weigh(conn: psycopg.Connection, settings: Settings, providers, queue: Que
         if stopped(conn, settings, moments, sheets, photos, level, names, signs, members[0], {model.provider}):
             continue
         if answer is None:
+            if given_up(conn, [cid]):
+                continue
             raise NotReady("the occasions are written first")
         asked.append((cid, owners, card, captions.words(answer)))
     if asked:
@@ -143,6 +151,8 @@ def do_caption(conn: psycopg.Connection, settings: Settings, providers, queue: Q
             "ORDER BY c.id, t.variant = 'immich' DESC, (t.voice=%s) DESC, t.better DESC NULLS LAST, t.created_at", (builds_on, p["sample"], p["voice"], names, signs, not p.get("check"), p["voice"])).fetchall()  # none that was told more than this one may be
         done, sources = {i: (a, bad, c) for i, a, bad, c, _ in found}, [(i, variant, a) for i, a, _, _, variant in found]
         if len(done) < len(builds_on) and not p["sample"]:
+            if given_up(conn, [i for i in builds_on if i not in done]):
+                return stop("occasions")  # the next run writes those first, and then this
             raise NotReady("the occasions are written first")
         card = {**card, "written": [(f"{c['measured'][0]}: " if kind == "album" else "") + (captions.plain(c) if "empty" in bad else captions.words(a))
                                     for a, bad, c in (done[i] for i in builds_on if i in done)],
@@ -225,7 +235,8 @@ def do_publish(conn: psycopg.Connection, settings: Settings, payload: dict) -> N
         # This process cannot read who shares with whom. The page can, and does while it is open.
         raise NotReady("who may see these photos is checked once more first, which happens while this page is open")
     elif payload.get("update"):
-        albums.update(conn, ImmichAPI(settings.immich_url, key), payload["trip"], guest)
+        albums.update(conn, api := ImmichAPI(settings.immich_url, key), payload["trip"], guest)
+        guests.tidy(conn, api, payload["trip"])
     else:
         albums.make(conn, ImmichAPI(settings.immich_url, key), payload["trip"], guest)
     scores.queue(conn, settings)

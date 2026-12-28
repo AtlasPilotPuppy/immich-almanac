@@ -30,7 +30,7 @@ class Immich:
     def delete_album(self, album): del self.everything[album]
     def remove_assets(self, album, ids): self.everything[album]["ids"] = [i for i in self.everything[album]["ids"] if i not in ids]
 
-    def create_album(self, title, text, others):
+    def create_album(self, title, text, others, role="editor"):
         self.everything[i := str(uuid4())] = {"title": title, "ids": [], "users": [self.user, *others]}
         return i
 

@@ -12,7 +12,7 @@ from almanac import choose, tags, worth
 
 def lost(rows: list[dict], vecs: dict[str, np.ndarray]) -> dict[str, dict]:
     """{photo that stays out: {"why", "to"}}. rows: {"id", "moment", "in", "said", "kind", "quality", "by", "value"}, vecs: how those of one moment look.
-    why: "you" (a person said so), "line" (not good enough for the album), "paper" (a sign or a paper), "better" (one of the same view is in), or
+    why: "guest" (somebody without an account sent it, and nobody took it in yet), "you" (a person said so), "line" (not good enough for the album), "paper" (a sign or a paper), "better" (one of the same view is in), or
     "again": nothing speaks against it any more since somebody changed a score or a choice. to: the one of the same view that is in, if there is one."""
     of, out = defaultdict(list), {}
     for r in rows:
@@ -26,7 +26,7 @@ def lost(rows: list[dict], vecs: dict[str, np.ndarray]) -> dict[str, dict]:
             like = np.stack([vecs[a] for a in there]) @ vecs[r["id"]]
             to = there[int(like.argmax())] if like.max() >= choose.RULES["alike"] else None
         need = choose.RULES["album_server"] if r["by"] == "server" else worth.RULES["album"]
-        why = "you" if r["said"] else "line" if round(r["value"] or 0, 4) < need else "paper" if r["kind"] == "record" and (r["quality"] or 0) < worth.RULES["album"] else "better" if to else "again"
+        why = "guest" if r.get("waits") else "you" if r["said"] else "line" if round(r["value"] or 0, 4) < need else "paper" if r["kind"] == "record" and (r["quality"] or 0) < worth.RULES["album"] else "better" if to else "again"
         out[r["id"]] = {"why": why, "to": to}
     return out
 

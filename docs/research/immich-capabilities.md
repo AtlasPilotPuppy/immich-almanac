@@ -315,3 +315,8 @@ server's system configuration. Loading a different model also uses extra memory 
 4. How does the API sidecar write behave on a read-only external library?
 5. Do cluster groups give the same `personGroupId` across users as assumed?
 6. Do extra keys in `memory.data` survive the API and mobile sync, or are they stripped?
+
+## Shared links that are changed later (probed on 4.0.0, `deploy/testbed/probe_inbox.py`)
+- `PATCH /shared-links/{id}` with `allowUpload` works on a link that is out: the address, download and metadata stay. It needs `sharedLink.update`; without it 403.
+- An upload through a link without `allowUpload`, or whose album is gone, gives 401. A link can be made for an empty album.
+- Deleting an album leaves its photos in the owner's library. One link opens one album, so a guest who looks at one and adds to another needs two.

@@ -7,7 +7,7 @@ import threading
 import time
 from collections import Counter
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime, timezone
 from uuid import UUID
 
 from almanac import credits, instance, profile, waiting, where, work
@@ -137,56 +137,57 @@ class Admin:
         scored = rows("SELECT owner_id, count(*) FROM almanac.photo_score WHERE draft IS NOT NULL GROUP BY 1")
         labelled = rows("SELECT owner_id, count(DISTINCT m.id) FROM almanac.moment m JOIN almanac.answer a ON a.moment_id = m.id GROUP BY 1")
         sorted_ = rows("SELECT user_id, at, since FROM almanac.watched")
-        all_ = self.pipe.db.years()
-        # Whole phones were copied in one go, and Immich dates those photos by the copy. Counted in the year they are from, as far as a name tells.
-        taken, copied, unknown = {u: Counter(y) for u, y in all_.items()}, Counter(), Counter()
-        for u, had, file, folder in self.pipe.db.file_dates([a for a, in c.execute("SELECT asset_id FROM almanac.moment_asset WHERE left_out=%s", (origin.MISDATED,))]):
+        all_, copied, unknown = self.pipe.db.years(), Counter(), Counter()
+        # Whole phones were copied in one go, and Immich dates those photos by the copy.
+        for u, _, file, folder, _ in self.pipe.db.file_months([a for a, in c.execute("SELECT asset_id FROM almanac.moment_asset WHERE left_out=%s", (origin.MISDATED,))]):
             copied[u] += 1
-            taken[u][had] -= 1
-            if (year := origin.real_year(file, folder)):
-                taken[u][year] += 1
-            else:
-                unknown[u] += 1
+            unknown[u] += not origin.real_year(file, folder)
         for u, name in self.pipe.db.user_names().items():
             years = all_.get(u, {})
             me = profile.load(c, u)
-            out.append({"id": str(u), "name": name, "years": years, "taken": {y: n for y, n in sorted(taken.get(u, {}).items()) if n > 0}, "copied": copied[u], "undated": unknown[u], "images": sum(years.values()), "kept": kept.get(u, (0,))[0], "trips": trips.get(u, (0,))[0], "scored": scored.get(u, (0,))[0],
+            out.append({"id": str(u), "name": name, "years": years, "copied": copied[u], "undated": unknown[u], "images": sum(years.values()), "kept": kept.get(u, (0,))[0], "trips": trips.get(u, (0,))[0], "scored": scored.get(u, (0,))[0],
                         "labelled": labelled.get(u, (0,))[0], "sorted": sorted_[u][0].isoformat() if u in sorted_ else None, "since": sorted_[u][1].isoformat() if u in sorted_ and sorted_[u][1] else None,
                         "cloud": self.pipe.cloud_allowed(u), "said": me.consent is not None, "partners": [str(x) for x in self.pipe.pool_members(u) if x != u]})
         self._people, self._counted = sorted(out, key=lambda p: -p["images"]), time.monotonic()
         return self._people
 
-    def counted(self) -> dict:
-        """Photos of each person and year by what is known of them. Counted again every ten minutes at most."""
+    def _count(self) -> tuple:
+        """Every photo once, by person, month and what became of it. The overview reads all its numbers from this, so that they agree."""
         self._now()
-        if self._facts is None or time.monotonic() - self._facts[0] > where.KEPT:
-            self._facts = time.monotonic(), where.counted(self.pipe)
-        return self._facts[1]
+        old, now = self._facts, time.monotonic()
+        if old and now - old[0] < where.COUNTED:
+            return old
+        # What the numbers depend on. As long as that is the same, only new photos in Immich can change them, and those are looked for less often.
+        mark = self.pipe.conn.execute("SELECT (SELECT max(at) FROM almanac.watched), (SELECT count(*) FILTER (WHERE draft IS NOT NULL) FROM almanac.photo_score), (SELECT max(said_at) FROM almanac.photo_mark), "
+                                      "(SELECT count(*) FROM almanac.moment_asset WHERE left_out IN ('maybe private','kept private')), %s::date", (self.pipe.settings.date_floor,)).fetchone()
+        if old and mark == old[3] and now - old[4] < where.KEPT:
+            self._facts = (now, *old[1:])
+        else:
+            due = work.due(self.pipe, {"since": self.pipe.settings.date_floor, "until": None, "people": list(self.pipe.db.user_names())})
+            self._facts, self._reach = (now, datetime.now(timezone.utc), where.counted(self.pipe, due), mark, now), None
+        return self._facts
+
+    def counted(self) -> dict:
+        _, at, n, *_ = self._count()
+        return {"at": at.isoformat(), "since": self.pipe.settings.date_floor.isoformat(), "n": n}
 
     def reach(self) -> dict:
-        """What became of every photo of this server, each counted once, and what there is still to send and to pay. Most of them never go anywhere, so
-        the price of all is not the price of those that went times all."""
-        self._now()
-        if self._reach and time.monotonic() - self._reach[0] < where.KEPT:
-            return self._reach[1]
-        c, s, who = self.pipe.conn, self.pipe.settings, list(self.pipe.db.user_names())
-        n = Counter(dict(c.execute(
-            "SELECT CASE WHEN EXISTS (SELECT 1 FROM almanac.photo_score p WHERE p.asset_id = a.asset_id AND p.draft IS NOT NULL) THEN 'sent' WHEN a.left_out IN ('maybe private','kept private') THEN 'private' "
-            "WHEN a.left_out = %s THEN 'misdated' WHEN a.left_out IS NOT NULL THEN 'no_memory' WHEN a.behind IS NOT NULL THEN 'repeat' "
-            "WHEN EXISTS (SELECT 1 FROM almanac.trip_asset x JOIN almanac.trip t ON t.id = x.trip_id WHERE x.asset_id = a.asset_id AND t.status <> 'refused') THEN 'weak' ELSE 'ordinary' END, count(*) "
-            "FROM almanac.moment_asset a GROUP BY 1", (origin.MISDATED,)).fetchall()))
-        images, done, floor = sum(sum(y.values()) for y in self.pipe.db.years().values()), sum(n.values()), s.date_floor
-        run = {"since": floor, "until": None, "people": who, "steps": list(work.STEPS)}
-        left, first = work.price(self.pipe, run), date(1800, 1, 1)
-        old = work.price(self.pipe, {**run, "since": first, "until": floor})
-        score_ = lambda p: next((r["n"] for r in p["rows"] if r["key"] == "score"), 0)
-        n["to_send"] = min(n["weak"], score_(left))
-        n["weak"] -= n["to_send"]
-        n["older"] = min(images - done, old["images"])
-        n["rest"] = images - done - n["older"]
-        out = {"images": images, "sorted": done, "since": floor.isoformat(), "n": {k: v for k, v in n.items() if v}, "usd": left["usd"], "older": {"send": score_(old), "usd": old["usd"]}}
-        self._reach = time.monotonic(), out
-        return out
+        """What became of all photos of this server, and what there is still to send and to pay. Most of them never go anywhere, so the price of all is not
+        the price of those that went times all."""
+        _, at, by, *_ = self._count()
+        if self._reach:
+            return self._reach
+        s, n = self.pipe.settings, Counter()
+        for x in by.values():
+            for k in where.FATE:
+                for month, many in x.get(k, {}).items():
+                    n["older" if k == "later" and month < s.date_floor.isoformat()[:7] else "rest" if k == "later" else k] += many
+        images, floor = sum(n.values()), s.date_floor
+        run = {"since": floor, "until": None, "people": list(self.pipe.db.user_names()), "steps": list(work.STEPS)}
+        left, old = work.price(self.pipe, run), work.price(self.pipe, {**run, "since": date(1800, 1, 1), "until": floor})
+        self._reach = {"images": images, "sorted": images - n["older"] - n["rest"] - n["misdated"], "at": at.isoformat(), "since": floor.isoformat(), "n": {k: v for k, v in n.items() if v}, "usd": left["usd"],
+                       "older": {"send": next((r["n"] for r in old["rows"] if r["key"] == "score"), 0), "usd": old["usd"]}}
+        return self._reach
 
     def queue(self) -> dict:
         return waiting.shown(self.pipe, self.pipe.db.is_admin(self.user))

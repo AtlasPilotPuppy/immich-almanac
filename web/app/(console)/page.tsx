@@ -8,7 +8,7 @@ import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Whole } from "@/components/reach";
 import { PlanOne, RunCard } from "@/components/run";
-import { openRun, useApi, useHome, type Person, type Reach, type Usage } from "@/lib/api";
+import { EACH_MINUTE, openRun, useApi, useHome, type Person, type Reach, type Usage } from "@/lib/api";
 import { useMe, useWaits } from "@/lib/site";
 import { count, list, nice, num, short, usd } from "@/lib/format";
 
@@ -20,7 +20,7 @@ const Tile = ({ name, value, more }: { name: string; value?: string; more?: stri
   <Card size="sm"><CardHeader><CardDescription>{name}</CardDescription><div className="text-2xl font-semibold">{value ?? <Skeleton className="h-8 w-24" />}</div>{more && <p className="text-xs text-muted-foreground">{more}</p>}</CardHeader></Card>);
 
 export default function Overview() {
-  const { data: home } = useHome(), { data: crowd } = useApi<Person[]>("people"), { data: usage } = useApi<Usage>("usage"), { data: reach } = useApi<Reach>("reach"), { data: waits } = useWaits(), { data: me } = useMe();
+  const { data: home } = useHome(), { data: crowd } = useApi<Person[]>("people", EACH_MINUTE), { data: usage } = useApi<Usage>("usage", EACH_MINUTE), { data: reach } = useApi<Reach>("reach", EACH_MINUTE), { data: waits } = useWaits(), { data: me } = useMe();
   if (!home) return <div className="grid gap-4"><Skeleton className="h-40" /><Skeleton className="h-64" /></div>;
   const run = openRun(home), sum = (k: "images" | "kept" | "trips" | "scored") => crowd?.reduce((a, c) => a + c[k], 0), miss = home.needed.filter((p) => !home.services.worker.providers?.includes(p));
   const copied = crowd?.reduce((a, c) => a + c.copied, 0) ?? 0, undated = crowd?.reduce((a, c) => a + c.undated, 0) ?? 0;
@@ -44,7 +44,7 @@ export default function Overview() {
           <Card><CardHeader><CardTitle>Behind this page</CardTitle></CardHeader><CardContent className="grid gap-3">{process.map((x) => <div key={x.name} className="flex gap-3 text-sm">{x.ok ? <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-good" /> : <CircleX className="mt-0.5 size-4 shrink-0 text-destructive" />}<div><b className="font-medium">{x.name}</b> {x.ok ? "is running" : "needs attention"}<p className="text-muted-foreground">{x.say}</p></div></div>)}</CardContent></Card>
         </div>
       </div>
-      <Card><CardHeader><CardTitle>Images by year</CardTitle><CardDescription>Each person has a colour of their own. Switch people on and off, or count something else.</CardDescription></CardHeader>
+      <Card><CardHeader><CardTitle>Images over time</CardTitle><CardDescription>Whose they are, or how far Almanac is with them. By year or month, for everybody or one person.</CardDescription></CardHeader>
         <CardContent>{crowd ? <Crowd crowd={crowd} /> : <Skeleton className="h-52" />}
           {!!copied && <p className="mt-3 max-w-prose text-sm text-muted-foreground">{num(copied)} photos have the wrong date in Immich: the day their file was copied. Here {num(copied - undated)} of them count in the year their name or folder gives; for {num(undated)} nothing tells. None of them is in a trip until the date is right.</p>}</CardContent></Card>
     </div>

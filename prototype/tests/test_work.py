@@ -197,8 +197,9 @@ def test_photos_dated_by_their_copy_count_in_the_year_they_are_from(world, admin
     world.conn.execute('UPDATE public.asset SET "originalFileName"=\'IMG-20130605-WA0001.jpg\' WHERE id=%s', (named,))
     world.conn.execute("UPDATE almanac.moment_asset SET left_out=%s WHERE asset_id = ANY(%s)", (origin.MISDATED, [named, bare]))
     me = next(p for p in admin.people() if p["id"] == str(world.a))
-    assert me["taken"][2013] == 1 and me["copied"] == 2 and me["undated"] == 1
-    assert sum(me["taken"].values()) == me["images"] - 1 and 2013 not in me["years"]
+    n = admin.counted()["n"][str(world.a)]
+    assert n["all"]["2013"] == n["misdated"]["2013"] == 1 and n["all"][""] == n["misdated"][""] == 1 and me["copied"] == 2 and me["undated"] == 1
+    assert sum(n["all"].values()) == me["images"] and 2013 not in me["years"]
 
 
 def test_an_error_while_sorting_is_shown(world, admin, monkeypatch):  # noqa: F811

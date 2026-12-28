@@ -89,3 +89,60 @@ def test_guests_photos_join_the_trip_and_leave_its_labels_and_texts_alone(made):
     with pytest.raises(ValueError):
         Site(pipe, world.b).post("readers", {"trip": tid, "late": "mine"})
     assert site.post("readers", {"trip": tid, "late": "mine"})["late"] == [] and late.look(pipe) == 0 and not late.guests(conn, world.a)
+
+
+@pytest.fixture
+def sent(made):
+    """Six photos of a guest that wait in an album of their own, some minutes after a photo of the trip."""
+    world, tid, photos, add, album = made
+    conn, pipe, inbox = world.conn, world.pipe, uuid4()
+    conn.execute("UPDATE almanac.trip SET guests_add='look' WHERE id=%s", (tid,))
+    conn.execute('INSERT INTO public.album (id, "albumName") VALUES (%s,\'From V\')', (inbox,))
+    conn.execute('INSERT INTO public.album_user ("albumId","userId",role) VALUES (%s,%s,\'owner\')', (inbox, world.a))
+    link = conn.execute("UPDATE almanac.guest_link SET inbox_id=%s, name='Vera' RETURNING id", (inbox,)).fetchone()[0]
+    new = add(world.a, 6, 0.02)
+    conn.execute('UPDATE public.album_asset SET "albumId"=%s WHERE "assetId" = ANY(%s)', (inbox, new))
+
+    def sort():
+        late.look(pipe)
+        pipe._libraries.clear()
+        pipe.build(world.group(), 0)
+        return {str(x["id"]): x for x in Site(pipe, world.a).post("picks", {"trip": tid})["photos"] if x.get("guest")}
+    return world, tid, new, link, inbox, sort
+
+
+@pytest.mark.parametrize("state", ["proposed", "published"])
+def test_what_a_guest_sends_waits_until_somebody_takes_it_in(sent, state):
+    world, tid, new, link, inbox, sort = sent
+    conn, site = world.conn, Site(world.pipe, world.b)
+    conn.execute("UPDATE almanac.trip SET status=%s, title=NULL WHERE id=%s", (state, tid))
+    own = world.make.asset(world.a)  # the owner's own photo, put in there by hand
+    conn.execute('INSERT INTO public.album_asset ("albumId","assetId","createdAt") VALUES (%s,%s,now() + interval \'5 minutes\')', (inbox, own))
+    got = sort()
+    assert got and set(got) <= {str(a) for a in new} and conn.execute("SELECT count(*) FROM almanac.late_photo WHERE guest=%s AND waits", (link,)).fetchone()[0] == 6
+    assert all(x["guest"]["name"] == "Vera" and x["guest"]["waits"] and x["chosen"] in (None, "more") for x in got.values())
+    inside = lambda: set(albums.wanted(conn, tid)[2]) & {str(a) for a in new}
+    assert not inside() and all(x["lost"]["why"] == "guest" for x in got.values() if "lost" in x)
+    assert inbox in world.pipe.own_albums()
+    one = next(iter(got))
+    with pytest.raises(ValueError):
+        Site(world.pipe, world.stranger).post("takein", {"trip": tid, "photos": [one], "into": True})
+    with pytest.raises(ValueError):  # only what a guest sent
+        site.post("takein", {"trip": tid, "photos": [str(conn.execute("SELECT asset_id FROM almanac.trip_asset WHERE trip_id=%s AND asset_id <> ALL(%s) LIMIT 1", (tid, new)).fetchone()[0])], "into": True})
+    site.post("takein", {"trip": tid, "photos": [one], "into": True})
+    assert inside() == {one} and (state == "proposed" or albums.behind(conn, tid)), "the album in Immich does not have it yet"
+    if len(got) > 1:
+        other = list(got)[1]
+        site.post("takein", {"trip": tid, "photos": [other], "into": False})
+    for _ in range(2):
+        got = sort()
+        assert inside() == {one} and not got[one]["guest"]["waits"]
+    assert late.look(world.pipe) == 0
+
+
+def test_a_guests_photo_is_in_no_new_trip_by_itself(sent):
+    """Also not where nobody decided yet: it would go into an album of the owner's, and the owner never saw it."""
+    world, tid, new, link, inbox, sort = sent
+    world.conn.execute("UPDATE almanac.trip SET status='proposed', title=NULL WHERE id=%s", (tid,))
+    sort()
+    assert not world.conn.execute("SELECT 1 FROM almanac.trip_asset WHERE asset_id = ANY(%s) AND chosen IS NOT NULL", (new,)).fetchall()

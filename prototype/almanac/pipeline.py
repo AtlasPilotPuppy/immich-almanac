@@ -42,7 +42,7 @@ DRAWERS = 10    # mostly waiting for the disks
 EPOCH = date(1970, 1, 1)
 SHOTS = 50  # stacked in one go
 LOST = "no file"  # Immich knows the photo, but its picture is not on the disk
-OUT_FOR_GOOD, SEEN_ON, KEPT = "Screenshots and documents", "A photo of a screen or of film", "Kept private"
+OUT_FOR_GOOD, SEEN_ON, KEPT, FINE = "Screenshots and documents", "A photo of a screen or of film", "Kept private", "Probably fine"
 
 
 def day(n: int) -> date:
@@ -431,7 +431,8 @@ class Pipeline:
 
     def own_albums(self) -> set[UUID]:
         """Those Almanac made in Immich."""
-        return {x for x, in self.conn.execute("SELECT (target->>'album_id')::uuid FROM almanac.change WHERE target ? 'album_id' UNION SELECT album_id FROM almanac.lent WHERE album_id IS NOT NULL UNION SELECT id FROM almanac.lent")}
+        return {x for x, in self.conn.execute("SELECT (target->>'album_id')::uuid FROM almanac.change WHERE target ? 'album_id' UNION SELECT album_id FROM almanac.lent WHERE album_id IS NOT NULL UNION SELECT id FROM almanac.lent "
+                                               "UNION SELECT inbox_id FROM almanac.guest_link WHERE inbox_id IS NOT NULL")}
 
     def named_albums(self, members, also=frozenset()) -> list[tuple[UUID, str, set[str]]]:
         """(album, name, photos) of the albums that people made themselves and that all of these can see. also: those one of them linked."""
@@ -683,7 +684,7 @@ class Pipeline:
                         "ON CONFLICT (trip_id, asset_id) DO UPDATE SET position=excluded.position", rows(put, 4))
         if new:
             cur.execute("INSERT INTO almanac.trip_moment (trip_id, moment_id) SELECT * FROM unnest(%s::text[], %s::text[]) ON CONFLICT DO NOTHING", rows(new, 2))
-        for tid in open_now:
+        for tid in laid:  # also in an album that is made: a person's word on this very photo is not older than the album
             if here := [UUID(a) for a in laid[tid][0] if a not in had[tid]]:
                 choose.said_first(self.conn, tid, group.members, group.source, here)
         return open_now
@@ -957,21 +958,22 @@ class Pipeline:
                AND m.owner_id = ANY(%(owners)s) AND EXISTS (SELECT 1 FROM almanac.trip t WHERE m.owner_id = ANY(t.members)
                AND t.status <> 'refused' AND (%(trip)s::text IS NULL OR t.id = %(trip)s)
                AND m.starts_at::date BETWEEN t.first_day AND GREATEST(t.last_day, t.open_until))"""
-    _PILE = f"CASE WHEN a.left_out IN ('screenshot','document') THEN '{OUT_FOR_GOOD}' WHEN a.left_out = 'kept private' THEN '{KEPT}' WHEN a.score <= {HOLD} THEN 'Probably fine' ELSE a.why END"
+    _PILE = f"CASE WHEN a.left_out IN ('screenshot','document') THEN '{OUT_FOR_GOOD}' WHEN a.left_out = 'kept private' THEN '{KEPT}' WHEN a.score <= {HOLD} THEN '{FINE}' ELSE a.why END"
 
     def held(self, user: UUID, owners: set[UUID], pile: str | None = None, skip: int = 0, size: int = 120, order: str = "likely", trip: str | None = None) -> dict:
         """Photos the privacy filter holds back and this person can open in Immich: how many in each pile, and one page
         of a pile, likely mistakes first, or by "time"; "~" behind it turns the order round. trip: only those of its days that may be private or were
-        kept so. under: the first photo on this page that shows the same."""
+        kept so, each pile being one reason, and all of them without a pile. under: the first photo on this page that shows the same."""
         by = {"time": "m.starts_at, a.position", "time~": "m.starts_at DESC, a.position DESC", "likely~": "a.score DESC, m.starts_at, a.position"}.get(order, "a.score, m.starts_at, a.position")
         rows = self.conn.execute(f"SELECT a.asset_id, a.why, {self._PILE}, a.moment_id, a.left_out = 'kept private' {self._HELD} ORDER BY {by}",
                                  {"owners": sorted(owners), "trip": trip, "user": user}).fetchall()
+        likely = {r[0] for r in rows if r[2] == FINE}
         if trip:
-            rows, pile = [(i, why, "all", *more) for i, why, kind, *more in rows if kind != OUT_FOR_GOOD], "all"
+            rows = [(i, why, KEPT if kept else why, moment, kept) for i, why, kind, moment, kept in rows if kind != OUT_FOR_GOOD]
         seen = self.db.visible_to(user, [r[0] for r in rows])
         rows = [r for r in rows if r[0] in seen]
-        page = [r for r in rows if r[2] == pile][skip:skip + size]
-        return {"piles": dict(Counter(r[2] for r in rows).most_common()), "photos": self._one_view(page)}
+        page = [r for r in rows if r[2] == pile or trip and not pile][skip:skip + size]
+        return {"piles": dict(Counter(r[2] for r in rows).most_common()), "photos": [{**x, "fine": UUID(x["id"]) in likely} for x in self._one_view(page)]}
 
     def _one_view(self, page: list[tuple]) -> list[dict]:
         """Photos to judge, with those of one occasion that look the same under the first of them, as in similarity.frames."""

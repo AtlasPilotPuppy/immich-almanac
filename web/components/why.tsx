@@ -17,7 +17,7 @@ import type { Kinds } from "@/lib/worth";
 import { cn } from "@/lib/utils";
 
 export type For = "print" | "album" | "more" | null;
-export type Pic = { id: string; chosen: For; why: string[]; marks: string[]; value: number | null; kind?: string; quality?: number; feeling?: number; by?: "you" | "models" | "like" | "server"; lost?: { why: "better" | "line" | "paper" | "you" | "again"; to: string | null }; frames?: string[]; weight?: number; occasion?: string; doing: string | null; near?: boolean };
+export type Pic = { id: string; chosen: For; why: string[]; marks: string[]; value: number | null; kind?: string; quality?: number; feeling?: number; by?: "you" | "models" | "like" | "server"; lost?: { why: "better" | "line" | "paper" | "you" | "again" | "guest"; to: string | null }; guest?: { name: string; waits: boolean; good: boolean }; frames?: string[]; weight?: number; occasion?: string; doing: string | null; near?: boolean };
 type Detail = {
   kind: string | null; quality: number | null; feeling: number | null; by: Pic["by"] | null; craft: number | null; cm: [number, number] | null; value: number | null; weight: number | null; says: string | null; scores: Record<string, number>;
   models: { score?: number; feeling?: number }; expresses: string[]; felt: number; reasons: { key: string; says: string; points: number; on: boolean; you: boolean }[]; weighed: boolean; said: { score?: number; feeling?: number }; occasion: string | null;

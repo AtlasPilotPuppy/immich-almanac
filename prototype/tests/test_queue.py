@@ -9,9 +9,10 @@ from almanac import waiting, watch
 from almanac.jobs import NotReady, Queue
 from almanac.publish import scores
 from almanac.source import direct
+from almanac.web import Site
 from almanac.web.admin import Admin
 
-from test_pipeline import world  # noqa: F401
+from test_pipeline import FAR, world  # noqa: F401
 
 
 def test_what_waits_says_for_whom_and_can_be_tried_again(world):  # noqa: F811
@@ -31,6 +32,37 @@ def test_what_waits_says_for_whom_and_can_be_tried_again(world):  # noqa: F811
         waiting.again(world.pipe, "everything", "failed")
     c.execute('UPDATE public."user" SET "isAdmin"=true WHERE id=%s', (world.a,))
     assert see()["detect", "failed"]["error"].startswith("OSError")
+
+
+def test_each_photo_of_a_trip_says_what_it_waits_for(world):  # noqa: F811
+    c, pipe, q = world.conn, world.pipe, Queue(world.conn)
+    pipe.build(world.group(), 0)
+    t = next(t["id"] for t in pipe.trips(world.group().members, "partners") if t["kind"] == "trip")
+    see = lambda who=world.a: Site(pipe, who).post("queued", {"trip": t})
+    assert see() == {"new": 0, "every": pipe.settings.look_every, "photos": {}}
+    for day in (31, 31, 5):  # two on a day of the trip, one long before
+        world.photo(world.b, day, FAR, "Faraway", "Beyond", minutes=300 + day)
+    c.execute('UPDATE public.asset SET visibility=\'hidden\' WHERE id=%s', (world.photo(world.b, 31, FAR, "Faraway", "Beyond", minutes=500),))
+    assert see()["new"] == 2, "only counted: nobody checked them yet"
+    rows = c.execute("SELECT x.asset_id, a.moment_id FROM almanac.trip_asset x JOIN almanac.moment_asset a USING (asset_id) WHERE x.trip_id=%s ORDER BY x.position", (t,)).fetchall()
+    (one, moment), other = rows[0], next(r for r in rows if r[1] != rows[0][1])
+    q.enqueue("score", "s", {"photo": str(one)}), q.enqueue("detect", "d", {"moment": moment})
+    q.enqueue("score", "o", {"photo": str(uuid4())}), q.enqueue("score", "l", {"photo": str(other[0])})
+    c.execute("UPDATE almanac.job SET last_error='the budget is used up' WHERE key='l'")
+    got = see()["photos"]
+    assert got[str(one)] == [("label", None), ("score", None)] and got[str(other[0])] == [("score", "The budget is used up.")]
+    assert set(got) == {str(a) for a, m in rows if m == moment} | {str(other[0])}
+    # The words about an occasion belong to its best picture that is in the album.
+    c.execute("DELETE FROM almanac.job")
+    best = c.execute("SELECT x.asset_id FROM almanac.trip_asset x JOIN almanac.moment_asset a USING (asset_id) WHERE x.trip_id=%s AND a.moment_id=%s ORDER BY x.asset_id LIMIT 1", (t, other[1])).fetchone()[0]
+    c.execute("UPDATE almanac.trip_asset SET chosen='album', short=true, value=CASE WHEN asset_id=%s THEN 9 ELSE 1 END WHERE trip_id=%s", (best, t))
+    c.execute("INSERT INTO almanac.caption (id, trip_id, part_id, kind, position, moments, owners, photos, card, people, builds_on) VALUES ('0123456789abcdef',%s,%s,'occasion',1,%s,%s,'{}','{}','{}','{}')", (t, t, [other[1]], [world.a]))
+    q.enqueue("caption", "c", {"caption": "0123456789abcdef"})
+    assert see()["photos"] == {str(best): [("caption", None)]}
+    q.complete(q.claim("caption"))
+    assert see()["photos"] == {}
+    with pytest.raises(ValueError):
+        see(world.stranger)
 
 
 def test_only_what_waits_for_a_key_goes_straight_into_the_database(world, monkeypatch):  # noqa: F811

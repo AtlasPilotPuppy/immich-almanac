@@ -18,7 +18,7 @@ from pathlib import Path
 from uuid import UUID
 
 
-from almanac import captions, choose, compose, costs, credits, graph, guests, heard, instance, known, late, left, lend, linked, live, people, person, profile, readers, tagged, tags, taxonomy, vault, where, work, worth
+from almanac import captions, choose, compose, costs, credits, graph, guests, heard, instance, known, late, left, lend, linked, live, people, person, profile, readers, tagged, tags, taxonomy, vault, waiting, where, work, worth
 from almanac.jobs import Queue
 from almanac.ledger import Ledger
 from almanac.lines import Lines
@@ -591,6 +591,10 @@ class Site:
             if not self.pipe.conn.execute("SELECT 1 FROM almanac.guest_link WHERE id=%s AND trip_id=%s", (UUID(str(i)), trip)).fetchone():
                 raise ValueError("not a link of this trip")
             guests.end(self.pipe, UUID(str(i)))
+        elif "adds" in body:
+            guests.allow(self.pipe, trip, str(body["adds"]))
+        elif body.get("link"):
+            guests.allow(self.pipe, trip, link=UUID(str(body["link"])), upload=body.get("upload") is True)
         elif body.get("contacts") or body.get("tell"):
             guests.invite(self.pipe, self.user, trip, [UUID(str(x)) for x in body.get("contacts", [])[:50]], body.get("upload") is True, body.get("letter"), [UUID(str(x)) for x in body.get("tell", [])[:50]])
         return guests.shown(self.pipe, self.user, trip)
@@ -673,6 +677,10 @@ class Site:
             wait = self.pipe.conn.execute("SELECT count(*) FROM almanac.photo_score s JOIN almanac.trip_asset a USING (asset_id) WHERE a.trip_id=%s AND s.draft IS NULL AND s.stopped_by IS NULL AND %s IN (s.user_id, s.owner_id)", (str(body["trip"]), self.user)).fetchone()[0]
             paused = self.pipe.conn.execute("SELECT count(*) FROM almanac.photo_score s JOIN almanac.trip_asset a USING (asset_id) WHERE a.trip_id=%s AND s.draft IS NULL AND s.owner_id=%s AND s.stopped_by <> s.owner_id", (str(body["trip"]), self.user)).fetchone()[0]
             return {**said, "paused": paused, "change": change and open_, "unscored": len(score.waiting(self.pipe, self.user, [str(body["trip"])])) if change and open_ else 0, "scoring": wait}
+        if path == "queued":
+            if not self._tagged(str(body["trip"]))[0]:
+                raise ValueError("not a trip of yours")
+            return waiting.on_trip(self.pipe, self.user, str(body["trip"]))
         if path == "score":
             trip = str(body["trip"])
             if not self._tagged(trip)[1]:
@@ -693,6 +701,18 @@ class Site:
             if "weight" in body:
                 choose.matters(self.pipe, self.user, asset, body["weight"], lambda m: self._tag_set(m) is not None)
             scores.queue(self.pipe.conn, self.pipe.settings, [owner])
+            return {"ok": True}
+        if path == "takein":  # what a guest sent: into the album, or not
+            if not self._tagged(str(body["trip"]))[1]:
+                raise ValueError("not a trip of yours")
+            some, whose = [UUID(str(x)) for x in (body.get("photos") or ())[:500]], set()
+            with self.pipe.conn.transaction():
+                for asset in some:
+                    if not self.pipe.conn.execute("SELECT 1 FROM almanac.late_photo WHERE asset_id=%s AND guest IS NOT NULL", (asset,)).fetchone() or not (owner := self._tag_photo(asset) or self._of_others(asset)):
+                        raise ValueError("one of these photos cannot be opened any more: please load the page again")
+                    choose.pick(self.pipe, self.user, owner, asset, "album" if body.get("into") is True else None)
+                    whose.add(owner)
+            scores.queue(self.pipe.conn, self.pipe.settings, [*whose])
             return {"ok": True}
         if path == "swap":
             photo, instead = UUID(str(body["photo"])), UUID(str(body["instead"]))
@@ -874,14 +894,21 @@ class Site:
         if path == "held" and (tid := body.get("trip")):
             if not any(self.user in g.members and self._may(g, str(tid), "save") for g in self.groups):
                 raise ValueError("not a trip of yours")
-            return self.pipe.held(self.user, self.may_judge(), None, 0, order="time", trip=str(tid))
+            return self.pipe.held(self.user, self.may_judge(), body.get("pile"), max(0, int(body.get("skip") or 0)), order=str(body.get("order") or "time"), trip=str(tid))
         if path == "held":
             return self.pipe.held(self.user, self.may_judge(), body.get("pile"), max(0, int(body.get("skip") or 0)), order=str(body.get("order") or "likely"))
         if path == "review":
-            fine, keep = ([UUID(x) for x in body[k]] for k in ("fine", "keep"))
-            seen = self.pipe.db.visible_to(self.user, [*fine, *keep])
-            fine, keep = ([str(x) for x in v if x in seen] for v in (fine, keep))
-            return {"done": self.pipe.review(self.may_judge(), fine, keep, self.user)}
+            fine, keep, into = ([UUID(str(x)) for x in body.get(k) or ()] for k in ("fine", "keep", "into"))  # into: fine, and into the album of this trip
+            trip = str(body.get("trip") or "")
+            if into and not any(self.user in g.members and self._may(g, trip, "save") for g in self.groups):
+                raise ValueError("not a trip of yours")
+            seen = self.pipe.db.visible_to(self.user, [*fine, *keep, *into])
+            fine, keep, into = ([x for x in v if x in seen] for v in (fine, keep, into))
+            with self.pipe.conn.transaction():
+                done = self.pipe.review(self.may_judge(), [str(x) for x in (*fine, *into)], [str(x) for x in keep], self.user)
+                # Only what was let through by this very word: a photo of somebody whose photos this person has no say in is not theirs to choose.
+                mine = {a for a, in self.pipe.conn.execute("SELECT a.asset_id FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.asset_id = ANY(%s) AND m.owner_id = ANY(%s)", (into, sorted(self.may_judge())))}
+                return {"done": done, **({"into": choose.let_in(self.pipe, self.user, trip, [a for a in into if a in mine])} if into else {})}
         if path == "build":
             some = []
             if tid := body.get("trip"):
@@ -945,10 +972,10 @@ class Site:
 def only_asks(path: str, body: dict) -> bool:
     """Whether this changes nothing. When in doubt it does."""
     has = lambda *keys: any(body.get(k) for k in keys)
-    if path in ("tags", "picks", "why", "costs", "words", "person", "photos", "spots"):
+    if path in ("tags", "picks", "queued", "why", "costs", "words", "person", "photos", "spots"):
         return True
     return {"heard": not has("id"), "who": body.keys() <= {"photo", "trip"}, "company": not has("face", "faces", "pairs", "back"), "faces": not body.get("person") or has("photos"), "readers": not has("user", "late"),
-            "guests": not has("end", "contacts", "tell"), "lend": not has("back", "owner"), "held": True, "albums": not has("album"), "day": "name" not in body,
+            "guests": not has("end", "contacts", "tell", "adds", "link"), "lend": not has("back", "owner"), "held": True, "albums": not has("album"), "day": "name" not in body,
             "writing": body.get("do", "state") == "state"}.get(path, False)
 
 
@@ -1080,5 +1107,5 @@ PARTS = {"trips": "listed", "trip": "one", "captions": "written"}  # what is giv
 OFFICE = ("home", "people", "counted", "reach", "usage", "queue", "money")  # of the whole server
 RUNS = ("run", "price", "spending", "start", "access", "again", "credits")
 SHOWN = ("journeys", "state", "progress", "trips", "trip", "titles", "waits", "sets", "captions", "kinds", "quality", "stacks")
-SAID = ("heard", "who", "swap", "views", "company", "person", "readers", "guests", "contact", "testmail", "spots", "photos", "profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "writing", "live", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "why", "lend", "faces", "words", "albums", "adding", "day", "score",
+SAID = ("heard", "who", "swap", "views", "company", "person", "readers", "guests", "contact", "testmail", "spots", "photos", "profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "writing", "live", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "queued", "takein", "pick", "why", "lend", "faces", "words", "albums", "adding", "day", "score",
         "everyone", "costs", "keys", "size", "immich")

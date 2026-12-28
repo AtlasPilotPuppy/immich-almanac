@@ -15,7 +15,7 @@ ALBUMS = {"user.read", "album.create", "album.read", "album.update", "album.dele
 SCORES = {"tag.create", "tag.read", "tag.asset", "asset.update"}
 NAMES = {"person.update"}  # names given on the page
 FACES = {"person.create", "face.read", "face.update"}  # whom somebody named by hand becomes a person in Immich, see almanac.known
-LINKS = {"albumUser.delete", "sharedLink.create", "sharedLink.read", "sharedLink.delete"}  # links for guests, and taking somebody off an album again
+LINKS = {"albumUser.delete", "sharedLink.create", "sharedLink.read", "sharedLink.update", "sharedLink.delete"}  # links for guests, and taking somebody off an album again
 STACKS = {"stack.create", "stack.read", "stack.delete", "asset.update"}
 
 

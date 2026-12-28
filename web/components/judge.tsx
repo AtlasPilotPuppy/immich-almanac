@@ -6,8 +6,8 @@ import { Tile } from "@/components/bits";
 import { count } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-/** kept: somebody said it is private. under: another photo here that shows the same. */
-export type HeldPhoto = { id: string; why: string | null; kept: boolean; under: string | null };
+/** kept: somebody said it is private. fine: a second check found something ordinary. under: another photo here that shows the same. */
+export type HeldPhoto = { id: string; why: string | null; kept: boolean; fine: boolean; under: string | null };
 export type Held = { piles: Record<string, number>; photos: HeldPhoto[] };
 
 /** Photos to say yes or no to. Those that look the same lie under the first one: a tap counts for all of them, and the number spreads them out. */

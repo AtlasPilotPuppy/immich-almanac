@@ -15,12 +15,14 @@ import type { Me } from "@/lib/site";
 
 export type Contact = { id: string; name: string; email: string; person: string | null; by: string; send: "yes" | "ask" | "no" };
 export type Seen = { name: string; photos: number; owner: string; person: string; contact: string | null };
-type Letter = { subject: string; body: string; inside: string };
+type Letter = { subject: string; body: string; plain: string; inside: string };
+/** How guests may add photos to an album. */
+export type Adds = "no" | "look" | "straight";
 export type Who = {
-  gets: "there" | "ask" | "members"; status: string; upload: boolean; mail: boolean; mail_to: "guests" | "all"; told: Record<string, string | null>; no: string[]; letter: Letter; seen: Seen[]; contacts: Contact[];
+  gets: "there" | "ask" | "members"; status: string; upload: boolean; adds: Adds; mail: boolean; mail_to: "guests" | "all"; told: Record<string, string | null>; no: string[]; letter: Letter; seen: Seen[]; contacts: Contact[];
   people: { id: string; name: string; of: boolean; gets: boolean; photos: number; said: boolean | null }[];
   late: { by: string | null; n: number; told: boolean }[];
-  guests: { id: string; contact: string | null; name: string; email: string; upload: boolean; made: boolean; mail: boolean; sent: string | null; url: string | null; problem: string | null }[];
+  guests: { id: string; contact: string | null; name: string; email: string; upload: boolean; made: boolean; mail: boolean; sent: string | null; url: string | null; add: string | null; came: number; waits: number; problem: string | null }[];
 };
 
 /** Somebody by their face. The picture comes from a trip this person was on. */
@@ -54,7 +56,9 @@ export function Add({ contacts, start, done, add }: { contacts: Contact[]; start
 /** Everything that leaves is shown first: to whom, and in what words. */
 export function Send({ who, to, me, trip, close, put }: { who: Who; to: Contact[]; me: Me; trip: string; close: () => void; put: (w: Who) => void }) {
   const members = who.people.filter((p) => p.gets), [tell_, setTell] = useState<string[]>(who.mail_to === "all" && who.mail ? members.map((p) => p.id) : []);
-  const [upload, setUpload] = useState(who.upload), [letter, setLetter] = useState(who.letter), [busy, setBusy] = useState("");
+  const [upload, set] = useState(who.adds !== "no"), [letter, setLetter] = useState(who.letter), [busy, setBusy] = useState("");
+  // The text for guests follows the switch as long as nobody wrote in it.
+  const setUpload = (on: boolean) => { set(on); if (letter.body === (on ? who.letter.plain : who.letter.body)) setLetter({ ...letter, body: on ? who.letter.body : who.letter.plain }); }, two = upload && who.adds === "look";
   const go = async (how: "mail" | "link") => {
     setBusy(how);
     const r = await tell<Who>("guests", { trip, contacts: to.map((c) => c.id), upload, letter: how === "mail" ? letter : null, tell: how === "mail" ? tell_ : [] });
@@ -65,12 +69,12 @@ export function Send({ who, to, me, trip, close, put }: { who: Who; to: Contact[
     <Dialog open onOpenChange={(o) => !o && close()}><DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-xl"><DialogHeader><DialogTitle>{to.length ? `Share with ${list(to.map((c) => c.name))}` : "Tell everybody about the album"}</DialogTitle><DialogDescription>{to.length ? "Each guest gets a link of their own. Whoever has a link can see the whole album without signing in, until you end it." : "A mail to those who have the album in their Immich."}</DialogDescription></DialogHeader>
       {to.length > 0 && <ul className="grid gap-1 rounded-lg bg-muted/60 p-3 text-sm">{to.map((c) => <li key={c.id}><b className="font-medium">{c.name}</b> <span className="text-muted-foreground">{c.email}</span></li>)}</ul>}
       <div className="grid gap-2 text-sm"><p><b className="font-medium">A mail also to those who have the album in Immich</b> <span className="text-muted-foreground">at the address of their account</span></p><div className="flex flex-wrap gap-1.5">{members.map((p) => { const on = tell_.includes(p.id); return <Chip key={p.id} on={on} disabled={!who.mail} onClick={() => setTell(on ? tell_.filter((x) => x !== p.id) : [...tell_, p.id])}>{on ? <Check className="size-3.5" /> : <Plus className="size-3.5" />}{p.id === me.user ? "You" : p.name}</Chip>; })}</div></div>
-      {who.upload && to.length > 0 && <Label htmlFor="guest-upload" className="flex items-center gap-3 font-normal"><Switch id="guest-upload" checked={upload} onCheckedChange={setUpload} />They may add their own photos. These go into the library of whoever owns the album.</Label>}
+      {who.adds !== "no" && to.length > 0 && <Label htmlFor="guest-upload" className="flex items-center gap-3 font-normal"><Switch id="guest-upload" checked={upload} onCheckedChange={setUpload} /><span>They may add their own photos. {who.adds === "look" ? "These wait until somebody on the trip takes them into the album." : "These are in the album at once."} They belong to the library of whoever owns the album.</span></Label>}
       <div className="grid gap-1.5"><Label htmlFor="mail-subject">Subject</Label><Input id="mail-subject" value={letter.subject} onChange={(e) => setLetter({ ...letter, subject: e.target.value })} /></div>
-      {to.length > 0 && <div className="grid gap-1.5"><Label htmlFor="mail-body">Text for guests</Label><Textarea id="mail-body" rows={9} value={letter.body} onChange={(e) => setLetter({ ...letter, body: e.target.value })} /><p className="text-xs text-muted-foreground">{"{name}"} becomes each guest&apos;s first name and {"{link}"} their link.</p></div>}
+      {to.length > 0 && <div className="grid gap-1.5"><Label htmlFor="mail-body">Text for guests</Label><Textarea id="mail-body" rows={9} value={letter.body} onChange={(e) => setLetter({ ...letter, body: e.target.value })} /><p className="text-xs text-muted-foreground">{"{name}"} becomes each guest&apos;s first name and {"{link}"} their link.{two && <> {"{add}"} is where they add photos.</>}</p>{letter.body.includes("{add}") !== two && <p className="text-xs text-warn">{two ? "The text needs {add} where the link for adding photos goes." : "Please take {add} out of the text: these guests add no photos."}</p>}</div>}
       {tell_.length > 0 && <div className="grid gap-1.5"><Label htmlFor="mail-inside">Text for those with an account</Label><Textarea id="mail-inside" rows={5} value={letter.inside} onChange={(e) => setLetter({ ...letter, inside: e.target.value })} /><p className="text-xs text-muted-foreground">Here {"{link}"} opens the album in Immich, after signing in.</p></div>}
       <DialogFooter className="gap-2">{to.length > 0 && <Button variant="outline" disabled={!!busy} onClick={() => go("link")}>{busy === "link" && <Loader2 className="animate-spin" />}Only make the links</Button>}
-        <Button disabled={!!busy || !who.mail || !(to.length + tell_.length) || (to.length > 0 && !letter.body.includes("{link}")) || (tell_.length > 0 && !letter.inside.includes("{link}"))} onClick={() => go("mail")}>{busy === "mail" ? <Loader2 className="animate-spin" /> : <Mail />}Send {count(to.length + tell_.length, "mail")}</Button></DialogFooter>
+        <Button disabled={!!busy || !who.mail || !(to.length + tell_.length) || (to.length > 0 && (!letter.body.includes("{link}") || letter.body.includes("{add}") !== two)) || (tell_.length > 0 && !letter.inside.includes("{link}"))} onClick={() => go("mail")}>{busy === "mail" ? <Loader2 className="animate-spin" /> : <Mail />}Send {count(to.length + tell_.length, "mail")}</Button></DialogFooter>
       {!who.mail && <p className="text-xs text-muted-foreground">No mail account is set up, so copy the links and send them yourself.</p>}
     </DialogContent></Dialog>
   );

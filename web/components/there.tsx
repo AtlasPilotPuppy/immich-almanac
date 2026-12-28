@@ -1,15 +1,18 @@
 "use client";
 import { useState } from "react";
 import useSWR from "swr";
-import { Check, CircleAlert, Copy, Link2Off, Loader2, Mail, MailCheck, MailPlus, Plus, UserPlus, X } from "lucide-react";
+import { Check, CircleAlert, Copy, ImagePlus, Link2Off, Loader2, Mail, MailCheck, MailPlus, Plus, UserPlus, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Chip, Photo } from "@/components/bits";
 import { Person, Unknown, type Loose, useCompany, type Company, type Row } from "@/components/company";
 import { Nobody, Somebody } from "@/components/somebody";
-import { Add, FaceButton, Send, type Contact, type Who } from "@/components/readers";
+import { Add, FaceButton, Send, type Adds, type Contact, type Who } from "@/components/readers";
 import { post, tell } from "@/lib/api";
 import { count, list, num, when } from "@/lib/format";
 import type { Me, Trip } from "@/lib/site";
@@ -17,11 +20,12 @@ import { cn } from "@/lib/utils";
 
 const FEW = 14;
 const GETS = { there: "Everybody with an account who was there gets the album, also if it is in Immich already.", ask: "Click who was there and should get the album too.", members: "The people whose trip it is get the album. Click others to add them." };
+const ADDS: Record<Adds, [string, string]> = { no: ["No", "Guests only look."], look: ["After a look", "What they send waits under “From guests” until somebody on the trip takes it in."], straight: ["Straight in", "What they send is in the album at once."] };
 type Face = { person: string; owner: string; name: string; photos: number; user?: string; contact?: string | null; row?: Row };
 
 /** Everybody recognised on one trip, and in the same place who gets its album: people with an account by a click, all others as guests with a link of
  * their own. A face opens the page about them; one without a name can be named here, with an address. */
-export function There({ trip, me, show, setShow }: { trip: Trip; me: Me; show: string | null; setShow: (person: string | null) => void }) {
+export function There({ trip, me, show, setShow, sent }: { trip: Trip; me: Me; show: string | null; setShow: (person: string | null) => void; sent: () => void }) {
   const { data: d, error, mutate } = useSWR<Company, Error>(["there", trip.id], () => post<Company>("company", { trip: trip.id }), { revalidateOnFocus: false });
   const { data: who, mutate: mutateWho } = useSWR<Who, Error>(["readers", trip.id, trip.status], () => post<Who>("readers", { trip: trip.id }), { revalidateOnFocus: false, refreshInterval: (w) => (w?.guests.some((g) => !g.made || (g.mail && !g.sent)) ? 4000 : 0) });
   const [open, setOpen] = useState<string | null>(null), [naming, setNaming] = useState<Row | null>(null), [bare, setBare] = useState<Loose | null>(null), [all, setAll] = useState(false), [gone, setGone] = useState<string[]>([]), { data: whole, mutate: again } = useCompany();
@@ -39,6 +43,8 @@ export function There({ trip, me, show, setShow }: { trip: Trip; me: Me; show: s
   const changed = () => { void mutate(); void mutateWho(); void again(); }, put = (c: Company | null) => { void (c ? again(c, false) : again()); void mutate(); void mutateWho(); }, set = (w: Who) => void mutateWho(w, false);
   const toggle = async (p: Who["people"][number]) => { setBusy(p.id); const r = await tell<Who>("readers", { trip: trip.id, user: p.id, yes: !p.gets }); if (r) set(r); setBusy(""); };
   const end = async (id: string) => { setBusy(id); const r = await tell<Who>("guests", { trip: trip.id, end: id }); if (r) { set(r); toast.success("The link has ended."); } setBusy(""); };
+  const adds = async (body: { adds: Adds } | { link: string; upload: boolean }) => { setBusy("link" in body ? `add${body.link}` : "adds"); const r = await tell<Who>("guests", { trip: trip.id, ...body }); if (r) { set(r); toast.success("Saved. The links that are out keep their address."); } setBusy(""); };
+  const copy = async (url: string, what: string) => { await navigator.clipboard.writeText(url); toast.success(what); };
   const later = async (what: "tell" | "mine") => { setBusy(what); const r = await tell<Who>("readers", { trip: trip.id, late: what }); if (r) set(r); setBusy(""); };
   // Whom somebody chose for every trip is chosen here already. Nothing goes out before Send is pressed.
   const to = picked ?? contacts.filter((c) => c.send === "yes" && !has.has(c.id) && known.some((r) => r.contact === c.id));
@@ -72,9 +78,14 @@ export function There({ trip, me, show, setShow }: { trip: Trip; me: Me; show: s
             <Button size="sm" variant="outline" onClick={() => setAdding("new")}><UserPlus />A guest who is not in the photos</Button>
             {to.length === 0 && who.mail && made && <Button size="sm" variant="outline" onClick={() => setSending(true)}><Mail />Tell everybody in the album</Button>}
             {!made && to.length > 0 && <p className="w-full text-muted-foreground">Make the album first. Then the links can be made.</p>}</div>}
+        {who.upload && <section className="grid gap-2 border-t pt-4" aria-label="Photos of guests"><h3 className="font-medium">May guests add photos?</h3><ToggleGroup type="single" variant="outline" value={who.adds} disabled={!!busy} onValueChange={(v) => v && adds({ adds: v as Adds })} className="flex-wrap">{(Object.keys(ADDS) as Adds[]).map((k) => <ToggleGroupItem key={k} value={k}>{ADDS[k][0]}</ToggleGroupItem>)}</ToggleGroup><p className="text-muted-foreground">{ADDS[who.adds][1]} For this album, and at any time.{who.adds !== "no" && " Each guest can be switched off alone below."}</p></section>}
         {who.guests.length > 0 && <section className="grid gap-2 border-t pt-4" aria-label="Guests"><h3 className="font-medium">Guests of this album</h3>{who.guests.map((g) => <div key={g.id} className="flex flex-wrap items-center gap-2 rounded-lg border p-3"><div className="min-w-48 flex-1"><p className="font-medium">{g.name} <span className="font-normal text-muted-foreground">{g.email}</span></p>
-          <p className="flex items-center gap-1.5 text-muted-foreground">{g.sent ? <><MailCheck className="size-3.5" />Sent {when(g.sent)}</> : g.problem ? <><CircleAlert className="size-3.5 text-warn" />Waits: {g.problem}</> : !g.made ? <><Loader2 className="size-3.5 animate-spin" />The link is being made</> : g.mail ? <><Loader2 className="size-3.5 animate-spin" />The mail goes out</> : "The link is ready to pass on"}{g.upload && " · may add photos"}</p></div>
-          {g.url && <Button size="sm" variant="outline" onClick={async () => { await navigator.clipboard.writeText(g.url!); toast.success(`Copied the link for ${g.name}.`); }}><Copy />Copy link</Button>}
+          <p className="flex items-center gap-1.5 text-muted-foreground">{g.sent ? <><MailCheck className="size-3.5" />Sent {when(g.sent)}</> : g.problem ? <><CircleAlert className="size-3.5 text-warn" />Waits: {g.problem}</> : !g.made ? <><Loader2 className="size-3.5 animate-spin" />The link is being made</> : g.mail ? <><Loader2 className="size-3.5 animate-spin" />The mail goes out</> : "The link is ready to pass on"}</p>
+          {g.came > 0 && <button type="button" onClick={sent} className="text-left underline underline-offset-4">{count(g.came, "photo")} sent{g.waits ? `, ${num(g.waits)} to look at` : ""}</button>}
+          {g.sent && g.problem && <p className="flex items-center gap-1.5 text-warn"><CircleAlert className="size-3.5" />Waits: {g.problem}</p>}</div>
+          {who.adds !== "no" && <Label htmlFor={`add-${g.id}`} className="flex items-center gap-2 font-normal"><Switch id={`add-${g.id}`} checked={g.upload} disabled={!!busy} onCheckedChange={(upload) => adds({ link: g.id, upload })} />May add photos</Label>}
+          {g.url && <Button size="sm" variant="outline" onClick={() => copy(g.url!, `Copied the link for ${g.name}.`)}><Copy />Copy link</Button>}
+          {g.add && <Button size="sm" variant="outline" title="Where this guest adds photos" onClick={() => copy(g.add!, `Copied the link where ${g.name} adds photos.`)}><ImagePlus />Copy link to add</Button>}
           <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => end(g.id)}>{busy === g.id ? <Loader2 className="animate-spin" /> : <Link2Off />}End</Button></div>)}</section>}
         {rest.length > 0 && <section className="grid gap-2 border-t pt-4" aria-label="Others with an account"><h3 className="font-medium">Others with an account</h3><div className="flex flex-wrap gap-1.5">{rest.map((p) => <Chip key={p.id} on={p.gets} disabled={p.of || !!busy} title={p.of ? "One of the people whose trip it is" : p.photos ? `${count(p.photos, "photo")} of or by ${p.name} on this trip` : undefined} onClick={() => toggle(p)}>
           {busy === p.id ? <Loader2 className="size-3.5 animate-spin" /> : p.gets ? <Check className="size-3.5" /> : <Plus className="size-3.5" />}{p.id === me.user ? "You" : p.name}{!p.of && p.photos > 0 && <span className="text-muted-foreground">was there</span>}</Chip>)}</div></section>}

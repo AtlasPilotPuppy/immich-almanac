@@ -1,6 +1,6 @@
 """People who were on a trip but have no account here. Their mail address is kept once, with the face it belongs to in somebody's Immich, and
 each gets a link of their own to an album, by mail or to pass on. A link can be ended without the others. Whether a guest may add photos is a
-setting. Addresses never go to a model, and no mail leaves without somebody having seen to whom it goes and what it says."""
+setting, for each album and for each guest; what they send waits in an album of its own until somebody on the trip takes it in. Addresses never go to a model, and no mail leaves without somebody having seen to whom it goes and what it says."""
 from __future__ import annotations
 
 import json
@@ -11,15 +11,17 @@ from uuid import UUID
 
 import httpx
 
-from almanac import late, lend, mail, people, readers, tagged, taxonomy, vault
+from almanac import instance, late, lend, mail, people, readers, tagged, taxonomy, vault
 from almanac.jobs import NotReady, Queue
 from almanac.publish import albums
 from almanac.source.api import ImmichAPI
 
 ADDRESS = re.compile(r"[^@\s,;<>\"'()\[\]\\]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9.-]{0,250}[A-Za-z0-9])?\.[A-Za-z]{2,24}")
 HERE = "{link}"  # where the address of the album goes in the text of a mail
+ADD = "{add}"    # and the address under which a guest adds photos, where those wait for a look
 FEW = 2  # photos of one trip with somebody without a name, before they are asked about: one alone is mostly a passer-by
 NO_LINKS = "the album owner's Immich key may not make links yet"
+NO_CHANGE = "the album owner's Immich key may not change links yet (sharedLink.update)"
 
 
 def contacts(pipe) -> list[dict]:
@@ -63,12 +65,44 @@ def forget(pipe, contact: UUID) -> None:
     pipe.conn.execute("DELETE FROM almanac.contact WHERE id=%s", (contact,))
 
 
+def mode(pipe, trip: str) -> str:
+    """How guests may add photos to this album: "no", "look" (they wait until somebody on the trip takes them in) or "straight" (at once)."""
+    return (pipe.conn.execute("SELECT guests_add FROM almanac.trip WHERE id=%s", (trip,)).fetchone()[0] or "look") if pipe.settings.guest_upload else "no"
+
+
+def _go(pipe, i: UUID) -> None:
+    """Have the worker bring this link to what was said about it. with: those on the trip who cannot open the photos of the album's owner anyway, so that
+    they see what waits: the worker cannot find that out."""
+    row = pipe.conn.execute("SELECT t.members, c.owner_id FROM almanac.guest_link g JOIN almanac.trip t ON t.id = g.trip_id JOIN almanac.change c ON c.op='create_album' AND c.status='applied' AND c.target->>'trip' = t.id "
+                            "WHERE g.id=%s ORDER BY c.id DESC LIMIT 1", (i,)).fetchone()
+    partners = set(pipe.db.partners())
+    more = [str(u) for u in row[0] if u != row[1] and (row[1], u) not in partners] if row else []
+    Queue(pipe.conn).enqueue("mail", str(i), {"link": str(i), "with": more}, again=True)
+
+
+def allow(pipe, trip: str, how: str | None = None, link: UUID | None = None, upload: bool = False) -> None:
+    """Whether guests may add photos: how, for this album; or upload, for one of its links. Holds for the links that are out already, under the same address."""
+    if not pipe.settings.guest_upload:
+        raise ValueError("on this server guests may not add photos")
+    if link is None and how not in ("no", "look", "straight"):
+        raise ValueError("unknown choice")
+    with pipe.conn.transaction():
+        if link is None:
+            pipe.conn.execute("UPDATE almanac.trip SET guests_add=%s WHERE id=%s", (how, trip))
+        elif not pipe.conn.execute("UPDATE almanac.guest_link SET upload=%s WHERE id=%s AND trip_id=%s AND state <> 'ended'", (upload, link, trip)).rowcount:
+            raise ValueError("not a link of this trip")
+        for i, in pipe.conn.execute("SELECT id FROM almanac.guest_link WHERE trip_id=%s AND state <> 'ended' AND (%s::uuid IS NULL OR id=%s)", (trip, link, link)).fetchall():
+            _go(pipe, i)
+
+
 def letter(pipe, user: UUID, trip: str, upload: bool) -> dict:
-    """The mail as it will be sent; the person can change it before."""
+    """The mail as it will be sent; the person can change it before. plain: the text for guests who add nothing."""
     title, me = pipe.trip(trip, viewer=user)["title"], pipe.db.user_names().get(user, "").strip()
     first = me.split()[0] if me else ""
-    more = "\n\nYou can also add your own photos there: open the link and use the upload button at the top." if upload else ""
-    return {"subject": f"Photos: {title}", "body": f"Hello {{name}},\n\n{first or 'Somebody'} shares the album “{title}” with you:\n{HERE}{more}\n\nThis link is yours. Whoever has it can open the album, so please do not pass it on.\n",
+    more = {"no": "", "look": f"\n\nIf you have photos of your own, we would love to see them. You can add them here, with the upload button at the top:\n{ADD}",
+            "straight": "\n\nYou can also add your own photos there: open the link and use the upload button at the top."}[mode(pipe, trip) if upload else "no"]
+    text = lambda more: f"Hello {{name}},\n\n{first or 'Somebody'} shares the album “{title}” with you:\n{HERE}{more}\n\nThis link is yours. Whoever has it can open the album, so please do not pass it on.\n"
+    return {"subject": f"Photos: {title}", "body": text(more), "plain": text(""),
             "inside": f"Hello {{name}},\n\nthe album “{title}” is ready in Immich:\n{HERE}\n"}
 
 
@@ -90,6 +124,8 @@ def invite(pipe, user: UUID, trip: str, contacts_: list[UUID], upload: bool, sen
     subject, body = (" ".join(str(send["subject"]).split())[:200], str(send["body"])[:5000]) if send else (None, None)
     if send and (not subject or HERE not in body):
         raise ValueError(f"the text needs {HERE} where the link goes")
+    if send and (ADD in body) != (upload and mode(pipe, trip) == "look"):
+        raise ValueError(f"the text still has {ADD}, but these guests may not add photos" if ADD in body else f"the text needs {ADD} where the link for adding photos goes")
     if tell and (not send or HERE not in (words := str(send.get("inside", ""))[:5000])):
         raise ValueError(f"the text for those with an account needs {HERE} where the address of the album goes")
     if not set(tell) <= inside(pipe, trip):
@@ -103,10 +139,10 @@ def invite(pipe, user: UUID, trip: str, contacts_: list[UUID], upload: bool, sen
         n += 1
     for c in contacts_:
         row = pipe.conn.execute("INSERT INTO almanac.guest_link (trip_id, contact, name, email, upload, subject, body, said_by) SELECT %s, id, name, email, %s, %s, replace(%s, '{name}', split_part(name, ' ', 1)), %s FROM almanac.contact WHERE id=%s "
-                                "ON CONFLICT (trip_id, contact) WHERE state <> 'ended' DO UPDATE SET subject=excluded.subject, body=excluded.body, email=excluded.email, name=excluded.name, sent_at=NULL, said_by=excluded.said_by "
+                                "ON CONFLICT (trip_id, contact) WHERE state <> 'ended' DO UPDATE SET subject=excluded.subject, body=excluded.body, upload=excluded.upload, email=excluded.email, name=excluded.name, sent_at=NULL, said_by=excluded.said_by "
                                 "WHERE excluded.body IS NOT NULL RETURNING id", (trip, upload, subject, body, user, c)).fetchone()
         if row:
-            Queue(pipe.conn).enqueue("mail", str(row[0]), {"link": str(row[0])}, again=True)
+            _go(pipe, row[0])
             n += 1
     return n
 
@@ -132,11 +168,13 @@ def shown(pipe, user: UUID, trip: str) -> dict:
     for x in strangers:
         same = who.get((x["owner"], x["person"]), x["person"])
         x["contact"] = next((k["id"] for k in kept if k["person"] == x["person"] or k["same"] == same), None) or next((k["id"] for k in kept if k["name"].casefold() == x["name"].casefold()), None)
-    return {**late.shown(pipe, trip), "gets": s.gets, "status": status, "upload": s.guest_upload, "mail_to": s.mail_to, "told": {str(u): at and at.isoformat() for u, at in c.execute("SELECT user_id, sent_at FROM almanac.album_mail WHERE trip_id=%s", (trip,))}, "mail": bool(does and does[0].get("mail")), "no": [names.get(o, "") for o in readers.against(pipe, trip)],
+    return {**late.shown(pipe, trip), "gets": s.gets, "status": status, "upload": s.guest_upload, "adds": mode(pipe, trip), "mail_to": s.mail_to, "told": {str(u): at and at.isoformat() for u, at in c.execute("SELECT user_id, sent_at FROM almanac.album_mail WHERE trip_id=%s", (trip,))}, "mail": bool(does and does[0].get("mail")), "no": [names.get(o, "") for o in readers.against(pipe, trip)],
             "people": [{"id": str(u), "name": n, "of": u in members, "gets": u in members or u in now, "photos": there.get(u, 0), "said": said.get(u)} for u, n in sorted(names.items(), key=lambda x: x[1].casefold())],
             "seen": strangers, "contacts": kept, "letter": letter(pipe, user, trip, s.guest_upload),
-            "guests": [{"id": str(i), "contact": k and str(k), "name": n, "email": e, "upload": up, "made": st == "made", "mail": b, "sent": at and at.isoformat(), "url": vault.unseal(s, sealed) if sealed else None, "problem": jobs.get(str(i))}
-                       for i, k, n, e, up, st, b, at, sealed in c.execute("SELECT id, contact, name, email, upload, state, body IS NOT NULL, sent_at, sealed FROM almanac.guest_link WHERE trip_id=%s AND state <> 'ended' ORDER BY at", (trip,))]}
+            "guests": [{"id": str(i), "contact": k and str(k), "name": n, "email": e, "upload": up, "made": st == "made", "mail": b, "sent": at and at.isoformat(), "url": vault.unseal(s, sealed) if sealed else None, "add": vault.unseal(s, inbox) if inbox and up and mode(pipe, trip) == "look" else None,
+                        "came": came, "waits": waits, "problem": jobs.get(str(i))}
+                       for i, k, n, e, up, st, b, at, sealed, inbox, came, waits in c.execute("SELECT id, contact, name, email, upload, state, body IS NOT NULL, sent_at, sealed, inbox_sealed, (SELECT count(*) FROM almanac.late_photo p WHERE p.guest = guest_link.id), "
+                                                                                 "(SELECT count(*) FROM almanac.late_photo p WHERE p.guest = guest_link.id AND p.waits) FROM almanac.guest_link WHERE trip_id=%s AND state <> 'ended' ORDER BY at", (trip,))]}
 
 
 def _seen(pipe, user: UUID, only: str | None = None) -> tuple[dict, list]:
@@ -309,14 +347,12 @@ def do(conn, settings, key_of, payload: dict) -> None:
     trip, name, email, upload, album, link, sealed, state, subject, body, sent = conn.execute(
         "SELECT trip_id, name, email, upload, album_id::text, link_id::text, sealed, state, subject, body, sent_at FROM almanac.guest_link WHERE id=%s", (i,)).fetchone()
     made = albums._made(conn, trip)
+    how = conn.execute("SELECT guests_add FROM almanac.trip WHERE id=%s", (trip,)).fetchone()
+    how = (how and how[0] or "look") if upload and instance.over(settings, conn).guest_upload else "no"
     if state == "ended":
-        if link and made:
-            try:
-                ImmichAPI(settings.immich_url, key_of(made[1]) or _none()).delete_link(link)
-            except httpx.HTTPStatusError as e:
-                if e.response.status_code not in (400, 404):  # gone already, with its album or by hand
-                    raise
-        conn.execute("UPDATE almanac.guest_link SET link_id=NULL, sealed=NULL WHERE id=%s", (i,))
+        if made:
+            _end(conn, ImmichAPI(settings.immich_url, key_of(made[1]) or _none()), i, link)
+        conn.execute("UPDATE almanac.guest_link SET link_id=NULL, sealed=NULL, inbox_link=NULL, inbox_sealed=NULL WHERE id=%s", (i,))
         return
     if not made:
         raise NotReady("the album is made first")
@@ -326,7 +362,7 @@ def do(conn, settings, key_of, payload: dict) -> None:
     if not link:
         mark = f"Almanac: {name} ({i})"
         try:  # cut off halfway, it may be there already
-            there = next((x for x in api.links(album) if x.get("description") == mark), None) or api.create_link(album, mark, upload)
+            there = next((x for x in api.links(album) if x.get("description") == mark), None) or api.create_link(album, mark, how == "straight")
         except httpx.HTTPStatusError as e:
             if e.response.status_code == 403:
                 raise NotReady(NO_LINKS) from None
@@ -336,16 +372,91 @@ def do(conn, settings, key_of, payload: dict) -> None:
             raise NotReady("Immich does not say under which address it is reached from outside (its settings, Server, External domain); that comes first")
         sealed = vault.seal(settings, f"{base}/share/{there['key']}")
         conn.execute("UPDATE almanac.guest_link SET album_id=%s, link_id=%s, sealed=%s, state='made' WHERE id=%s AND state <> 'ended'", (album, there["id"], sealed, i))
+        link = there["id"]
+    _open(api, album, link, how == "straight")
+    inbox = _inbox(conn, settings, api, i, name, trip, how == "look", payload.get("with") or [])
     if body and not sent:
         if not (account := post()):
             raise NotReady("no mail account is set up yet")
         # Written down first: a guest gets no mail rather than the same one twice.
         if conn.execute("UPDATE almanac.guest_link SET sent_at=now() WHERE id=%s AND sent_at IS NULL AND state='made'", (i,)).rowcount:
             try:
-                mail.send(account, email, subject, body.replace(HERE, vault.unseal(settings, sealed)))
+                mail.send(account, email, subject, body.replace(HERE, vault.unseal(settings, sealed)).replace(ADD, inbox or ""))
             except mail.NotSent:
                 conn.execute("UPDATE almanac.guest_link SET sent_at=NULL WHERE id=%s", (i,))
                 raise
+
+
+def _gone(call, *args) -> None:
+    """What is gone already, with its album or by hand, need not go again."""
+    try:
+        call(*args)
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code not in (400, 404):
+            raise
+
+
+def _end(conn, api, i: UUID, link: str | None) -> None:
+    """Both links go. The album in which their photos waited goes only if it is empty: whoever looks through them later still finds them there."""
+    inbox, add = conn.execute("SELECT inbox_id::text, inbox_link::text FROM almanac.guest_link WHERE id=%s", (i,)).fetchone()
+    for x in filter(None, (link, add)):
+        _gone(api.delete_link, x)
+    if inbox and any(x["id"] == inbox for x in api.my_albums()) and not api.album_assets(inbox):
+        _gone(api.delete_album, inbox)
+
+
+def _open(api, album: str, link: str, upload: bool) -> None:
+    """Whether photos can be added through this link, as was said here. Written only if it is not so already."""
+    now = next((x for x in api.links(album) if x["id"] == link), None)
+    if now and bool(now.get("allowUpload")) != upload:
+        try:
+            api.open_link(link, upload)
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 403:
+                raise NotReady(NO_CHANGE) from None
+            raise
+
+
+def _inbox(conn, settings, api, i: UUID, name: str, trip: str, on: bool, with_: list[str]) -> str | None:
+    """An album of their own for each guest, where what they send waits: so it is known who sent it, and no guest sees what another sent. Returns the
+    address under which they add to it. It is made when it is needed first, and only its link is closed when they may not add any more."""
+    inbox, link, sealed = conn.execute("SELECT inbox_id::text, inbox_link::text, inbox_sealed FROM almanac.guest_link WHERE id=%s", (i,)).fetchone()
+    mark = f"Almanac: waits for a look ({i})"
+    if not on:
+        if link:
+            try:
+                _open(api, inbox, link, False)
+            except NotReady:  # without the right to change a link it has to go; another one is made if they may again
+                _gone(api.delete_link, link)
+                conn.execute("UPDATE almanac.guest_link SET inbox_link=NULL, inbox_sealed=NULL WHERE id=%s", (i,))
+        return None
+    mine = {x["id"]: x for x in api.my_albums()}
+    if inbox not in mine:  # never made, deleted by hand, or cut off before it was noted here
+        title = (conn.execute("SELECT title FROM almanac.trip WHERE id=%s", (trip,)).fetchone() or ("",))[0] or "our trip"
+        inbox = next((a for a, x in mine.items() if mark in (x.get("description") or "")), None) or api.create_album(f"From {name}: {title}", f"Photos {name} sent. They wait here until somebody takes them into the album. {mark}", with_, "viewer")
+        conn.execute("UPDATE almanac.guest_link SET inbox_id=%s, inbox_link=NULL, inbox_sealed=NULL WHERE id=%s", (inbox, i))
+        link = None
+    links = api.links(inbox)
+    if not link or not any(x["id"] == link for x in links):
+        there = next((x for x in links if x.get("description") == mark), None) or api.create_link(inbox, mark, True)
+        if not (base := api.address()):
+            raise NotReady("Immich does not say under which address it is reached from outside (its settings, Server, External domain); that comes first")
+        link, sealed = there["id"], vault.seal(settings, f"{base}/share/{there['key']}")
+        conn.execute("UPDATE almanac.guest_link SET inbox_link=%s, inbox_sealed=%s WHERE id=%s", (link, sealed, i))
+    _open(api, inbox, link, True)
+    return vault.unseal(settings, sealed)
+
+
+def tidy(conn, api, trip: str) -> None:
+    """What was taken into the album no longer waits in the guest's own. What was left out stays there."""
+    if not (made := albums._made(conn, trip)):
+        return
+    there = None
+    for inbox, photos in conn.execute("SELECT g.inbox_id::text, array_agg(p.asset_id::text) FROM almanac.guest_link g JOIN almanac.late_photo p ON p.guest = g.id AND NOT p.waits "
+                                      "WHERE g.trip_id=%s AND g.inbox_id IS NOT NULL GROUP BY 1", (trip,)).fetchall():
+        there = api.album_assets(made[2]["album_id"]) if there is None else there
+        if (done := there & set(photos)) and any(x["id"] == inbox for x in api.my_albums()) and (done := done & api.album_assets(inbox)):
+            api.remove_assets(inbox, sorted(done))
 
 
 def _tell(conn, settings, key_of, trip: str, user: UUID) -> None:

@@ -13,8 +13,25 @@ from uuid import UUID
 AT_ONCE = timedelta(seconds=1)  # between arriving and being in the album. Measured: 0.01 s through a link
 
 
+def _inboxes(pipe) -> int:
+    """What came through a guest's own link into the album where it waits. Here it is known who sent it. The owner's photos may lie there too, if
+    they put them in themselves."""
+    c, n = pipe.conn, 0
+    of = {i: (link, trip) for i, link, trip in c.execute("SELECT g.inbox_id, g.id, g.trip_id FROM almanac.guest_link g JOIN almanac.trip t ON t.id = g.trip_id WHERE g.inbox_id IS NOT NULL")}
+    known = {a for a, in c.execute("SELECT asset_id FROM almanac.late_photo")} if of else set()
+    for album, asset, whose, arrived, added in pipe.db.album_added(list(of)) if of else ():
+        if asset not in known and abs(added - arrived) < AT_ONCE:
+            link, trip = of[album]
+            n += c.execute("INSERT INTO almanac.late_photo (asset_id, trip_id, owner_id, how, at, guest, waits) VALUES (%s,%s,%s,'link',%s,%s,true) ON CONFLICT DO NOTHING", (asset, trip, whose, added, link)).rowcount
+    return n
+
+
 def look(pipe) -> int:
-    """Note what is new in the albums that were made. Free, and nothing in Immich changes."""
+    """Note what is new in the albums that were made, and in those where photos of guests wait. Free, and nothing in Immich changes."""
+    return _inboxes(pipe) + _albums(pipe)
+
+
+def _albums(pipe) -> int:
     c, albums = pipe.conn, {}
     for target, owner, members in c.execute("SELECT DISTINCT ON (t.id) c.target, c.owner_id, t.members FROM almanac.change c JOIN almanac.trip t ON t.id = c.target->>'trip' "
                                             "WHERE c.op='create_album' AND c.status='applied' AND c.target ? 'album_id' ORDER BY t.id, c.id DESC"):
@@ -55,20 +72,20 @@ def apart(conn, trips: list[str]) -> None:
 
 
 def shown(pipe, trip: str) -> dict:
-    """How many came in later, and of whom, counted."""
+    """How many came into the album later, and of whom, counted. Without what still waits for a look."""
     out, names = defaultdict(int), pipe.db.user_names()
-    for how, whose, told, n in pipe.conn.execute("SELECT how, owner_id, told, count(*) FROM almanac.late_photo WHERE trip_id=%s AND how <> 'mine' GROUP BY 1, 2, 3", (trip,)):
-        out["guests" if how == "link" else names.get(whose, "somebody"), told] += n
+    for how, whose, told, name, n in pipe.conn.execute("SELECT p.how, p.owner_id, p.told, g.name, count(*) FROM almanac.late_photo p LEFT JOIN almanac.guest_link g ON g.id = p.guest WHERE p.trip_id=%s AND p.how <> 'mine' AND NOT p.waits GROUP BY 1, 2, 3, 4", (trip,)):
+        out[name or "guests" if how == "link" else names.get(whose, "somebody"), told] += n
     return {"late": [{"by": None if by == "guests" else by, "n": n, "told": told} for (by, told), n in sorted(out.items(), key=lambda x: -x[1])]}
 
 
 def tell(pipe, trip: str) -> None:
     """Label and write about them too: with the next run, which shows its price first."""
-    pipe.conn.execute("UPDATE almanac.late_photo SET told=true WHERE trip_id=%s AND how <> 'mine'", (trip,))
+    pipe.conn.execute("UPDATE almanac.late_photo SET told=true WHERE trip_id=%s AND how <> 'mine' AND NOT waits", (trip,))
     apart(pipe.conn, [t for t, in pipe.conn.execute("SELECT id FROM almanac.trip WHERE id=%s OR parent=%s OR id=(SELECT parent FROM almanac.trip WHERE id=%s)", (trip, trip, trip))])
 
 
 def mine(pipe, user: UUID, trip: str) -> None:
     """The owner says: no guest took these, I did."""
-    if not pipe.conn.execute("UPDATE almanac.late_photo SET how='mine' WHERE trip_id=%s AND owner_id=%s AND how='link'", (trip, user)).rowcount:
+    if not pipe.conn.execute("UPDATE almanac.late_photo SET how='mine' WHERE trip_id=%s AND owner_id=%s AND how='link' AND guest IS NULL", (trip, user)).rowcount:
         raise ValueError("there are no photos of guests in your library from this trip")

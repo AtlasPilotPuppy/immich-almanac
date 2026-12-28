@@ -289,6 +289,23 @@ UNSEEN = """ AND NOT EXISTS (SELECT 1 FROM almanac.answer a, LATERAL (SELECT ARR
              WHERE a.moment_id = m.id AND (a.source='person' OR cardinality(a.photos) > 0 AND a.photos <@ s.now AND s.now <@ a.photos))"""
 
 
+DUE = """SELECT DISTINCT a.asset_id FROM almanac.trip_asset a JOIN almanac.moment_asset x USING (asset_id) JOIN almanac.moment m ON m.id = x.moment_id WHERE a.trip_id = ANY(%s)
+         AND m.owner_id = ANY(%s) AND x.left_out IS NULL AND (a.value IS NULL OR a.value >= %s) AND NOT EXISTS (SELECT 1 FROM almanac.photo_score s WHERE s.asset_id = a.asset_id AND
+         (s.draft IS NOT NULL OR s.stopped_by IS NOT NULL)) AND NOT EXISTS (SELECT 1 FROM almanac.photo_mark k WHERE k.asset_id = a.asset_id AND k.said ? 'keep')"""
+
+
+def _ready(c, run: dict) -> list[UUID]:
+    """Whose library is sorted as far back as this run goes."""
+    far = dict(c.execute("SELECT user_id, since FROM almanac.watched WHERE user_id = ANY(%s)", (run["people"],)).fetchall())
+    return [u for u in run["people"] if far.get(u) and far[u] <= run["since"]]
+
+
+def due(pipe, run: dict) -> list[UUID]:
+    """The photos that price() counts as still to be scored in what is sorted."""
+    ready = _ready(pipe.conn, run)
+    return [a for a, in pipe.conn.execute(DUE, (roots(pipe.conn, {**run, "people": ready}), ready, score.choose.RULES["send"]))]
+
+
 def unlabelled(pipe, trips: list[str], who) -> int:
     """How many occasions of these trips no model has labelled yet: nothing can be written about them."""
     from almanac.pipeline import ENOUGH
@@ -300,17 +317,13 @@ def price(pipe, run: dict, exact: bool = False) -> dict:
     back, else worked out from the number of images. exact: leave out photos that look like another one, as the run itself will."""
     from almanac.pipeline import ENOUGH
     c, s, who = pipe.conn, pipe.settings, run["people"]
-    far = dict(c.execute("SELECT user_id, since FROM almanac.watched WHERE user_id = ANY(%s)", (who,)).fetchall())
-    ready = [u for u in who if far.get(u) and far[u] <= run["since"]]
+    ready = _ready(c, run)
     images = {u: pipe.db.count(u, run["since"], run["until"]) for u in who}
     trips, n = roots(c, {**run, "people": ready}), dict.fromkeys(SHARES, 0)
     if exact:
         n["score"] = sum(len(score.waiting(pipe, u, trips, owners={u})) for u in ready)
     else:
-        n["score"] = c.execute("SELECT count(DISTINCT a.asset_id) FROM almanac.trip_asset a JOIN almanac.moment_asset x USING (asset_id) JOIN almanac.moment m ON m.id = x.moment_id WHERE a.trip_id = ANY(%s) "
-                               "AND m.owner_id = ANY(%s) AND x.left_out IS NULL AND (a.value IS NULL OR a.value >= %s) AND NOT EXISTS (SELECT 1 FROM almanac.photo_score s WHERE s.asset_id = a.asset_id AND "
-                               "(s.draft IS NOT NULL OR s.stopped_by IS NOT NULL)) AND NOT EXISTS (SELECT 1 FROM almanac.photo_mark k WHERE k.asset_id = a.asset_id AND k.said ? 'keep')",
-                               (trips, ready, score.choose.RULES["send"])).fetchone()[0]
+        n["score"] = c.execute(f"SELECT count(*) FROM ({DUE}) x", (trips, ready, score.choose.RULES["send"])).fetchone()[0]
     sets, unseen = ({m for m, in c.execute(f"SELECT m.id {SETS}{more}", (ready, ENOUGH, trips))} for more in ("", UNSEEN))
     n["label"] = len(unseen)
     texts = c.execute("SELECT c.trip_id, c.kind, c.sheets, c.moments FROM almanac.caption c WHERE c.trip_id = ANY(%s) AND EXISTS (SELECT 1 FROM almanac.caption_text t WHERE t.caption_id = c.id)", (trips,)).fetchall()

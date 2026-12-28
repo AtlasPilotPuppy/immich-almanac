@@ -1,6 +1,6 @@
 "use client";
 import { useEffect } from "react";
-import { ArrowLeftRight, Check, ChevronLeft, ChevronRight, CopyPlus, Equal, FileText, Images, Layers, RefreshCw, TrendingDown, UserX, X, type LucideIcon } from "lucide-react";
+import { ArrowLeftRight, Check, ChevronLeft, ChevronRight, CopyPlus, Equal, FileText, Images, Layers, Mailbox, RefreshCw, TrendingDown, UserX, X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Photo } from "@/components/bits";
@@ -15,6 +15,7 @@ export const REASONS: Record<Lost, { I: LucideIcon; name: string; say: string }>
   line: { I: TrendingDown, name: "Below the line", say: "Its album score is too low" },
   paper: { I: FileText, name: "Sign or paper", say: "A sign or a paper, and no special photo of one" },
   you: { I: UserX, name: "Left out by hand", say: "Somebody on the trip left it out" },
+  guest: { I: Mailbox, name: "From a guest", say: "A guest sent it, and nobody took it in yet" },
   again: { I: RefreshCw, name: "Could go in now", say: "Nothing speaks against it since a score or a choice was changed. Choose again, or take it in" }};
 
 /** Another picture of what a chosen photo shows: a photo of its own, or a frame of the very same shot, which nobody scored. */

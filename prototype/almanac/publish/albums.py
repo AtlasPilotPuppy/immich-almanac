@@ -86,7 +86,7 @@ def behind(conn, trip: str) -> bool:
     if not row:
         return False
     title, text, ids = wanted(conn, trip)
-    late = {str(a) for a, in conn.execute("SELECT asset_id FROM almanac.late_photo WHERE trip_id=%s AND how <> 'mine'", (trip,))}  # these are in it already
+    late = {str(a) for a, in conn.execute("SELECT asset_id FROM almanac.late_photo WHERE trip_id=%s AND how <> 'mine' AND guest IS NULL", (trip,))}  # these are in it already
     return (title, text) != (row[3]["title"], row[3]["description"] or "") or set(ids) - late != set(row[2].get("wanted", row[2]["asset_ids"])) - late
 
 

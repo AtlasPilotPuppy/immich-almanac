@@ -679,6 +679,20 @@ def test_a_text_written_with_names_goes_to_no_writer_once_names_are_off(world, m
     assert "Zelda" not in " ".join(q.text for q in sent)
 
 
+def test_nothing_waits_for_an_occasion_that_was_given_up(world):
+    """Its picture was drawn anew while the run went on: what is written from it would keep the run open for ever."""
+    tid, writer = written(world), Writer()
+    run(world, writer)
+    made = compose.Composer(world.pipe)
+    made.compose(tid)
+    made.ask(tid, *TRAVEL)
+    one, = world.conn.execute("SELECT c.id FROM almanac.caption c WHERE c.trip_id=%s AND c.kind='occasion' AND EXISTS (SELECT 1 FROM almanac.caption a WHERE a.kind='album' AND c.id = ANY(a.builds_on)) LIMIT 1", (tid,)).fetchone()
+    world.conn.execute("UPDATE almanac.caption SET sha=repeat('0', 64) WHERE id=%s", (one,))
+    run(world, writer)
+    assert not world.conn.execute("SELECT kind, last_error FROM almanac.job WHERE state IN ('queued','running')").fetchall()
+    assert dict(world.conn.execute("SELECT kind, stopped FROM almanac.caption WHERE trip_id=%s AND stopped IS NOT NULL AND kind <> 'photo'", (tid,)).fetchall()) == {"occasion": "redrawn", "album": "occasions"}
+
+
 def test_an_airport_is_the_place_only_when_a_terminal_was_seen(world):
     made = compose.Composer(world.pipe)
     near = [{"name": "Big Airport", "kind": "large airport", "km": 3.0}]
