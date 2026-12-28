@@ -475,6 +475,11 @@ def test_a_sort_steps_aside_for_a_run_and_says_how_far_it_is(world, admin, monke
     assert watch.SORT_TURN >= 300
     monkeypatch.setattr(watch, "SORT_TURN", 0)
     assert not step(1, 3, "somebody else"), "the run may be waiting for the runner"
+    drawn = []
+    monkeypatch.setattr(world.pipe, "mend", lambda: drawn.append(1) or 0)
+    world.pipe.files.mended = -watch.MENDS * 2
+    step(1, 3, "somebody else"), step(2, 3, "somebody else")
+    assert drawn == [1], "sheets are looked after during a long sort too, but not at every step"
     work.alive(world.conn, "runner", {"writes": False})
     assert "sorting" not in admin.home()["services"]["runner"]
 

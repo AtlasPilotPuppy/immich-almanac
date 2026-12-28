@@ -122,6 +122,7 @@ def giving_way(pipe, writes: bool):
 
     def going() -> bool:
         work.alive(pipe.conn, "runner", {"writes": writes, "sorting": at})
+        mended(pipe)
         # A run that stands still may be waiting for the runner itself, so it gets a turn every now and then.
         return not work.busy(pipe.conn) or time.monotonic() - began < SORT_TURN and work.stuck(pipe.conn)
 
@@ -166,6 +167,14 @@ def _sort(pipe, report, who, asked: bool, since, step):
     return (set(due), changed) if due else 0
 
 
+def mended(pipe) -> None:
+    """Also between two libraries of a long sort: what is written meanwhile needs its sheets."""
+    if time.monotonic() - getattr(pipe.files, "mended", -MENDS) >= MENDS:
+        pipe.files.mended = time.monotonic()
+        if n := pipe.mend():
+            print("sheets drawn again", n)
+
+
 def look(pipe) -> None:
     """Between two builds: what waits is still shared and not held back, new scores are used, and Immich hears of whom somebody named."""
     for u in people(pipe):
@@ -173,10 +182,6 @@ def look(pipe) -> None:
         score.use(pipe, u)
     known.plan(pipe)
     heard.look(pipe)
-    if time.monotonic() - getattr(pipe.files, "mended", -MENDS) >= MENDS:
-        pipe.files.mended = time.monotonic()
-        if n := pipe.mend():
-            print("sheets drawn again", n)
 
 
 def money(pipe) -> None:
@@ -262,6 +267,7 @@ def run(settings, db, conn, every: int | None = None, once: bool = False, connec
     while not stop.is_set():
         work.alive(conn, "runner", {"writes": bool(dsn)})
         pipe.settings = instance.over(settings, conn)
+        mended(pipe)
         busy = work.tick(pipe, print) or straight(pipe, dsn)
         over = lambda last, seconds: last is None or time.monotonic() - last > (every or seconds)
         pay = bool(pipe.settings.auto) and over(worked, pipe.settings.every_hours * 3600) and not any(r["asked_by"] is None for r in work.opened(conn))
