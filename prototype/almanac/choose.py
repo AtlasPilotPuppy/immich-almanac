@@ -324,7 +324,7 @@ def scenic(vecs: np.ndarray, text) -> np.ndarray:
     return like[:, :n].sum(1) >= like[:, n:].sum(1)
 
 
-ALBUM = {"yours": "You chose it", "good": "A good photo", "meaning": "For what it means", "occasion": "The best of its occasion"}
+ALBUM = {"yours": "You chose it", "good": "A good photo", "meaning": "For what it means", "occasion": "The best of its occasion", "there": "In the album already, which only grows until the trip is over"}
 PRINT = {"yours": "You chose it", "outstanding": "Outstanding", "highlight": "The best of a big occasion", "standout": "A moment to remember", "family": "The best family picture of the trip", "people": "The best picture of people on the trip",
          "place": "One of the best views of the trip", "moment": "The best moment of the trip"}
 
@@ -553,11 +553,12 @@ def resize(pipe, trip: str, n: int | None) -> None:
     if n is not None and (type(n) is not int or not 1 <= n <= 5000):
         raise ValueError("a number of photos")
     pipe.conn.execute("UPDATE almanac.trip SET size=%s WHERE id=%s AND status <> 'refused'", (n, trip))
-    run(pipe, [trip], decided=True)
+    run(pipe, [trip], decided=True, fresh=True)
 
 
-def run(pipe, trips: list[str], decided: bool = False) -> int:
-    """Choose for these proposals. Trips a person decided on stay as they are, unless a person asks for it (decided)."""
+def run(pipe, trips: list[str], decided: bool = False, fresh: bool = False) -> int:
+    """Choose for these proposals. Trips a person decided on stay as they are, unless a person asks for it (decided). An album that grows while its
+    trip goes on only gets more, so that nothing people saw there goes away again, until its last choice (fresh)."""
     conn, open_ = pipe.conn, ["proposed", "approved", "published"] if decided else ["proposed"]
     rows = conn.execute("SELECT t.id, t.members, t.source, array_agg(a.asset_id::text ORDER BY a.position), t.last_day - t.first_day + 1, t.kind IN ('chapter','day'), t.size FROM almanac.trip t JOIN almanac.trip_asset a ON a.trip_id = t.id "
                         "WHERE t.id = ANY(%s) AND t.status = ANY(%s) GROUP BY t.id", (list(trips), open_)).fetchall()
@@ -565,6 +566,9 @@ def run(pipe, trips: list[str], decided: bool = False) -> int:
     of = defaultdict(list)
     for tid, members, source, ids, *shape in rows:
         of[tuple(sorted(members)), source].append((tid, ids, *shape))
+    there = defaultdict(list)
+    for tid, a in conn.execute("SELECT x.trip_id, x.asset_id::text FROM almanac.trip_asset x JOIN almanac.trip t ON t.id = x.trip_id WHERE t.live AND x.short AND (x.chosen IS NOT NULL OR x.value IS NULL) AND t.id = ANY(%s)", (list(trips),)) if not fresh else ():
+        there[tid].append(a)
     n, copies = 0, {str(a) for a, in conn.execute("SELECT asset_id FROM almanac.moment_asset WHERE print AND asset_id = ANY(%s::uuid[])", (sorted({a for r in rows for a in r[3]}),))}
     labels: dict = {}
     for (members, source), some in of.items():
@@ -588,11 +592,14 @@ def run(pipe, trips: list[str], decided: bool = False) -> int:
                 for p in photos:
                     p.was["why"], p.why = p.why, worth.adjusted(p.why, p.marked)
                 into = album(photos)
+                for a in there[tid]:  # a better one of the same view may have come since
+                    if a in known and known[a].said is None:
+                        into.setdefault(a, "there")
                 top = prints(photos, into, days, led(photos, went))
                 most, blind = wish or size(days, part), [a for a in ids if a not in known]  # what nobody can judge fills up what is left
-                now = short(photos, into, [*top, *(a for a in ids if a in key)], most)
+                now = short(photos, into, [*(a for a in there[tid] if a in into), *top, *(a for a in ids if a in key)], most)
                 fill = set(segment.even(blind, max(0, most - len(now))))
-                cur.executemany("UPDATE almanac.trip_asset SET short=%s WHERE trip_id=%s AND asset_id=%s", [(a in fill, tid, UUID(a)) for a in blind])
+                cur.executemany("UPDATE almanac.trip_asset SET short=%s WHERE trip_id=%s AND asset_id=%s", [(a in fill or a in there[tid], tid, UUID(a)) for a in blind])
                 near = nearly(photos, into, top)
                 cur.executemany("UPDATE almanac.trip_asset SET chosen=%s, short=%s, value=%s, facts=%s, why=%s WHERE trip_id=%s AND asset_id=%s", [
                     ("print" if p.id in top else "album" if p.id in into else None, p.id in now, p.value, Jsonb(shown(p, p.id in near)),

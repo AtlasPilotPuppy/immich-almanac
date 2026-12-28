@@ -38,14 +38,35 @@ Everything that costs money belongs to a run (`almanac/work.py`, table `work`).
 - **The queue hands out jobs of a run only while it is being sent.** A job taken just before a pause is stopped by the ledger.
 - **A person's no to the cloud holds**, whatever an admin asks for.
 - **A trip belongs to the day it began**, so that a period never cuts one in two.
-- **Nothing paid starts by itself** unless an admin switches that on, with a limit for a month. Then the runner looks for new photos as often as the
-  settings say, and starts a run when enough have come together. It is in the list like any other.
+- **Nothing paid starts by itself** unless an admin switches that on, with a limit for a month. Then the runner starts a run when enough new photos have
+  come together. It is in the list like any other. Looking for new photos and sorting them is free, and goes on without it.
 
 "Who looks first?" matters when somebody works for others: they can only look at photos they can open in Immich. The others can be let in and look at
 their own; or their sheets go after the local privacy filter without a look; or they are not sent. The page says so, and whoever starts the run decides.
 
 **Only a person or a started run releases a contact sheet.** Sorting and drawing never do, whatever the settings file says. `looked_by` keeps whose eyes
 saw a sheet: a run that wants a look accepts nothing else, and stopping a run takes back what it had let go without one.
+
+## Cheap steps often, dear steps seldom
+
+| | How often | Setting |
+|---|---|---|
+| Stack RAW and JPEG | every minute | `pairs_every` |
+| Look for new photos, sort them into trips, choose photos. Free | every hour | `look_every` |
+| Score and label, in a run by itself | at most every 12 hours, when enough have come (`least`, `longest`) | `every_hours` |
+| Captions, key pictures, titles and texts | with such a run when a trip is over (`over`); or with each run, once a day, once a week, or only when somebody asks (`asked`) | `write_every` |
+
+Each step builds on what is there, so the later ones can come at any time: a run by itself starts for the writing alone when there are new labels
+nobody has written about, or a trip has ended. On a trip's page **Write them now** shows how many texts are missing and what they cost, and has them written.
+A free look waits while a run is sending, but not for a run that waits for a person.
+
+**A trip that still goes on** (see [trips](pipeline/moments-and-trips.md#a-trip-that-is-not-over)) is scored and labelled as it goes. Its title, text and key pictures wait for its
+end in every run, also in one that somebody starts. Only its occasions can be written about before, if the setting says so.
+
+**An album that grows** (`almanac/live.py`). Whoever makes the album of such a trip can let it take in new photos: one yes, and each look adds the best new ones.
+Nothing people saw in it goes away again, except what one of them takes out. Its name follows the dates, unless somebody typed one. When the trip is
+over and written about, the album is chosen once more as a whole, gets its title and text, and stays as it is. If no words come within a week, it ends without them. What was
+changed in Immich always stands, and an album deleted there is not made again. Everything that is added is checked first as for any album: shared with all of them, and not held back.
 
 ## Three processes
 

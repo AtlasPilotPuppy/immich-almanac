@@ -11,7 +11,7 @@ from uuid import UUID
 
 import psycopg
 
-from almanac import instance, known, late, lend, people as faces, profile, readers, work
+from almanac import instance, known, late, lend, live, people as faces, profile, readers, work
 from almanac.jobs import Queue
 from almanac.pipeline import Pipeline
 from almanac.publish import scores, stacks
@@ -19,7 +19,7 @@ from almanac.similarity import raw
 from almanac.source.direct import Direct
 from almanac.quality import score
 
-RULES = "5:"  # another number sorts every library once more: what a photo needs to count has changed
+RULES = "6:"  # another number sorts every library once more: what a photo needs to count has changed, or what is noted of a trip
 TURN = 5  # seconds until another choice of how often to look for RAW and finished pictures is noticed
 LOOK, STEP = 60, 3  # seconds between looks at what waits for the worker and at new scores; and at what the page asks for
 
@@ -141,8 +141,8 @@ def straight(pipe, dsn: str | None) -> bool:
 
 
 def run(settings, db, conn, every: int | None = None, once: bool = False, connect=None) -> None:
-    """every: seconds between two looks for changes; None: as an admin chose on the page, 12 hours if nobody did. connect: see soon."""
-    stop, built, looked, gets = threading.Event(), None, 0.0, None
+    """every: seconds between two looks for changes, and between two runs by themselves; None: as an admin chose on the page. connect: see soon."""
+    stop, built, worked, looked, gets, grew = threading.Event(), None, None, 0.0, None, None
     if threading.current_thread() is threading.main_thread():
         for s in (signal.SIGTERM, signal.SIGINT):
             signal.signal(s, lambda *_: stop.set())
@@ -153,10 +153,18 @@ def run(settings, db, conn, every: int | None = None, once: bool = False, connec
         work.alive(conn, "runner", {"writes": bool(dsn)})
         pipe.settings = instance.over(settings, conn)
         busy = work.tick(pipe, print) or straight(pipe, dsn)
-        if pipe.settings.auto and not work.current(conn) and (built is None or time.monotonic() - built > (every or pipe.settings.every_hours * 3600)):
+        over = lambda last, seconds: last is None or time.monotonic() - last > (every or seconds)
+        run_, pay = work.current(conn), bool(pipe.settings.auto) and over(worked, pipe.settings.every_hours * 3600)
+        # Sorting is free and does not wait for the paid work, nor for a run that waits for a person.
+        if (not run_ or run_["state"] in ("ready", "paused")) and (over(built, pipe.settings.look_every * 60) or pay and not run_):
             pipe, built = Pipeline(settings, db, conn), time.monotonic()  # a new one each time: it remembers libraries
             build(pipe)
-            busy = work.by_itself(pipe, people(pipe)) is not None
+            if pay and not run_:
+                worked = time.monotonic()
+                busy = work.by_itself(pipe, people(pipe)) is not None
+        if grew != (now := (built, conn.execute("SELECT max(ended_at) FROM almanac.work").fetchone()[0])):  # after new photos, scores or words
+            live.follow(pipe)
+            grew = now
         if gets != (now := (pipe.settings.gets, built)):  # after new photos and names, or another choice: who was there and has no album yet
             readers.all_follow(pipe)
             gets = now

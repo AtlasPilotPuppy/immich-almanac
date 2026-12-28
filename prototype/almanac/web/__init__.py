@@ -23,7 +23,7 @@ from uuid import UUID
 
 import psycopg
 
-from almanac import captions, choose, compose, costs, graph, guests, instance, known, late, left, lend, linked, people, person, profile, readers, tagged, tags, taxonomy, vault, where, work, worth
+from almanac import captions, choose, compose, costs, graph, guests, instance, known, late, left, lend, linked, live, people, person, profile, readers, tagged, tags, taxonomy, vault, where, work, worth
 from almanac.jobs import Queue
 from almanac.ledger import Ledger
 from almanac.pipeline import Pipeline
@@ -207,12 +207,34 @@ class Site:
     def _to_write(self, rows, prompt: str, voice: str) -> list[dict]:
         """Trips whose facts are laid out, with what is missing in this voice and about what it costs."""
         composer, out = compose.Composer(self.pipe), []
-        paid = {(t, m): float(x) for t, m, x in self.pipe.conn.execute("SELECT tier, model, avg(cost_usd) FROM almanac.model_call WHERE status='ok' AND cost_usd > 0 GROUP BY 1, 2").fetchall()}
         for tid in dict.fromkeys(r[1] for r in rows):
             left = composer.missing(tid, voice, prompt)
-            cost = sum(paid.get((k, self.pipe.settings.models[m].id)) or self.pipe.settings.models[m].cost(2500, 200) for k, _, m in left)
-            out.append({"id": tid, "missing": len(left), "usd": round(cost, 3)})
+            out.append({"id": tid, "missing": len(left), "usd": self._cost(left)})
         return out
+
+    def _cost(self, left: list) -> float:
+        paid = {(t, m): float(x) for t, m, x in self.pipe.conn.execute("SELECT tier, model, avg(cost_usd) FROM almanac.model_call WHERE status='ok' AND cost_usd > 0 GROUP BY 1, 2").fetchall()}
+        return round(sum(paid.get((k, self.pipe.settings.models[m].id)) or self.pipe.settings.models[m].cost(2500, 200) for k, _, m in left), 3)
+
+    def writing(self, trip: str, do: str) -> dict:
+        """The words about one trip, when somebody wants them now. do: "price" lays out what is missing, which is free; "go" has it written, within
+        the budget; "state" only says how much is on its way."""
+        c = self.pipe.conn
+        row = c.execute("SELECT members, wrote_at, wrote_open, (SELECT count(*) FROM almanac.job j JOIN almanac.caption k ON k.id = j.payload->>'caption' WHERE j.kind='caption' AND j.state IN ('queued','running') AND k.trip_id = t.id) "
+                        "FROM almanac.trip t WHERE id=%s AND parent IS NULL AND source <> 'album' AND status <> 'refused'", (trip,)).fetchone()
+        if not row or not self._tagged(trip)[1] or do not in ("state", "price", "go"):
+            raise ValueError("not a trip of yours")
+        members, at, early, waits = row
+        out = {"at": at and at.isoformat(), "early": early, "waits": waits}
+        if do == "state":
+            return out
+        composer, (voice, prompt) = compose.Composer(self.pipe), compose.writer(self.pipe, members)
+        composer.compose(trip)
+        if do == "go":
+            composer.ask(trip, voice, prompt)
+            return self.writing(trip, "state")
+        left = composer.missing(trip, voice, prompt)
+        return {**out, "missing": len(left), "usd": self._cost(left), "left": round(max(0.0, self.pipe.settings.budget_usd - Ledger(c).spent()), 2), "unlabelled": work.unlabelled(self.pipe, [trip], members)}
 
     def write(self, trip: str, voice: str) -> dict:
         """Ask for a whole trip in one voice. The worker does it, within the budget."""
@@ -687,7 +709,7 @@ class Site:
             return self.progress()
         if path == "trip":
             for g in self.groups:
-                if self._may(g, str(body["id"]), body["action"]) and self.pipe.decide(str(body["id"]), g.members, body["action"], body.get("title"), body.get("description"), by=self.user):
+                if self._may(g, str(body["id"]), body["action"]) and self.pipe.decide(str(body["id"]), g.members, body["action"], body.get("title"), body.get("description"), by=self.user, live=body.get("live") is True):
                     return {"trip": self.pipe.trip(str(body["id"]), viewer=self.user)}
             raise ValueError("not an open proposal of yours")
         if path in ("words", "albums"):
@@ -705,6 +727,14 @@ class Site:
             profile.choose_voice(p, str(body.get("voice") or ""), body.get("name"), body.get("prompt"))
             profile.save(self.pipe.conn, self.user, p)
             return self.captions()
+        if path == "writing":
+            return self.writing(str(body["trip"]), str(body.get("do") or "state"))
+        if path == "live":
+            tid = str(body["trip"])
+            if not any(self._may(g, tid, "save") for g in self.groups if self.user in g.members):
+                raise ValueError("not a trip of yours")
+            live.say(self.pipe, tid, body.get("on") is True)
+            return {"trip": self.pipe.trip(tid, viewer=self.user)}
         if path == "write":
             return self.write(str(body["trip"]), str(body["voice"]))
         if path == "caption":
@@ -752,7 +782,7 @@ class People:
 
 
 SHOWN = ("journeys", "state", "progress", "trips", "sets", "captions", "quality", "stacks")
-SAID = ("who", "swap", "views", "company", "person", "readers", "guests", "contact", "testmail", "spots", "photos", "profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "why", "lend", "faces", "words", "albums", "adding", "day", "score",
+SAID = ("who", "swap", "views", "company", "person", "readers", "guests", "contact", "testmail", "spots", "photos", "profile", "look", "trip", "health", "held", "review", "build", "caption", "voice", "write", "writing", "live", "quality", "drafts", "stacks", "graph", "tags", "tag", "mark", "picks", "pick", "why", "lend", "faces", "words", "albums", "adding", "day", "score",
         "everyone", "costs", "keys", "size", "immich")
 COOKIE, MARK = "almanac", "almanac_away"
 WEB = Path(os.environ.get("ALMANAC_WEB") or Path(__file__).parents[3] / "web" / "out")  # the built pages: cd web && npm ci && npm run build

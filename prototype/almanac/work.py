@@ -166,11 +166,21 @@ def roots(conn, run: dict) -> list[str]:
                                      "AND (%s::date IS NULL OR first_day < %s) ORDER BY first_day DESC, id", (run["people"], run["since"], run["until"], run["until"]))]
 
 
+def under_way(conn, trips: list[str]) -> set[str]:
+    return {t for t, in conn.execute("SELECT id FROM almanac.trip WHERE id = ANY(%s) AND open_until >= current_date", (list(trips),))}
+
+
 SETS = """FROM almanac.moment m WHERE m.owner_id = ANY(%s) AND m.upload <> 'refused' AND COALESCE((m.context->>'pictures')::int, (m.context->>'photos')::int) >= %s
           AND EXISTS (SELECT 1 FROM almanac.trip_moment x WHERE x.moment_id = m.id AND NOT x.late AND x.trip_id = ANY(%s))"""
 # As detect.current has it: a model's answer about other photos than the set has now counts for nothing, so the set is asked about again.
 UNSEEN = """ AND NOT EXISTS (SELECT 1 FROM almanac.answer a, LATERAL (SELECT ARRAY(SELECT x.asset_id FROM almanac.moment_asset x WHERE x.moment_id = a.moment_id AND x.left_out IS NULL) AS now) s
              WHERE a.moment_id = m.id AND (a.source='person' OR cardinality(a.photos) > 0 AND a.photos <@ s.now AND s.now <@ a.photos))"""
+
+
+def unlabelled(pipe, trips: list[str], who) -> int:
+    """How many occasions of these trips no model has labelled yet: nothing can be written about them."""
+    from almanac.pipeline import ENOUGH
+    return pipe.conn.execute(f"SELECT count(*) {SETS}{UNSEEN}", (list(who), ENOUGH, trips)).fetchone()[0]
 
 
 def price(pipe, run: dict, exact: bool = False) -> dict:
@@ -197,7 +207,8 @@ def price(pipe, run: dict, exact: bool = False) -> dict:
     wrote = Counter((t, k) for t, k, *_ in stand)
     n["occasion"] = len(sets - {m for _, k, _, moments in stand if k == "occasion" for m in moments})
     parts = dict(c.execute("SELECT parent, count(*) FROM almanac.trip WHERE parent = ANY(%s) GROUP BY 1", (trips,)).fetchall())
-    for t in trips:
+    going = under_way(c, trips)  # key pictures and album texts wait until a trip is over
+    for t in set(trips) - going:
         many, _, top = compose.keys(compose.special(c, t), s)
         n["photo_top" if top else "photo"] += max(0, many - wrote.get((t, "photo"), 0))
         n["album_top" if top else "album"] += max(0, parts.get(t, 0) + 1 - wrote.get((t, "album"), 0))
@@ -219,7 +230,7 @@ def price(pipe, run: dict, exact: bool = False) -> dict:
         for k, name, of in (("photo", "Write about key pictures", "captions"), ("album", "Write album texts", "texts")):
             for key, model in ((f"{k}_top", (w.get(k) or [plain])[0]), (k, plain)):
                 add("write", name + (" of special trips" if key.endswith("top") else ""), key, model, costs.each(pipe, k, model), of)
-    return {"rows": rows, "usd": sum(r["usd"] for r in rows), "later": sum(r["later"] for r in rows), "trips": len(trips), "images": sum(images.values()), "unsorted": guess, "to": to(pipe, run), "exact": exact and not guess, "lost": _lost(c, run)}
+    return {"rows": rows, "usd": sum(r["usd"] for r in rows), "later": sum(r["later"] for r in rows), "trips": len(trips), "images": sum(images.values()), "unsorted": guess, "to": to(pipe, run), "exact": exact and not guess, "under_way": len(going), "lost": _lost(c, run)}
 
 
 # --- the runner's part ------------------------------------------------------------------------------------------
@@ -369,21 +380,22 @@ def _unlooked(pipe, run) -> int:
 
 
 def _write(pipe, run, trips) -> int:
-    n, composer, bad = 0, compose.Composer(pipe), {}
+    """About a trip that still goes on only its occasions, or nothing yet: what is to be said of the whole of it comes when it is over."""
+    n, composer, bad, going = 0, compose.Composer(pipe), {}, under_way(pipe.conn, trips)
+    if run["asked_by"] is None and pipe.settings.write_every == "over":
+        trips = [t for t in trips if t not in going]
     for t in trips:
         if not _going(pipe.conn, run, "sending"):
             break
         members = pipe.conn.execute("SELECT members FROM almanac.trip WHERE id=%s", (t,)).fetchone()[0]
-        them = [profile.load(pipe.conn, m) for m in members]
-        me = next((p for p in them if p.voice), them[0])
-        voice, known = me.voice or pipe.settings.voice, profile.voices(me)
         try:
             composer.compose(t)
-            n += composer.ask(t, voice, known[voice]["prompt"])
+            n += composer.ask(t, *compose.writer(pipe, members), kinds=("occasion",) if t in going else compose.ALL)
         except (psycopg.OperationalError, psycopg.InterfaceError):
             raise
         except Exception as e:  # the others go on; this one is named on the page, and comes again with the next run
             bad[t] = f"{type(e).__name__}: {e}"[:300]
+            pipe.conn.execute("UPDATE almanac.trip SET wrote_at=now(), wrote_open=false WHERE id=%s", (t,))  # no reason for a run of its own
             if len(bad) >= FAILS and len(bad) * 10 > len(trips):
                 raise
         alive(pipe.conn, "runner")
@@ -399,20 +411,43 @@ def _lost(conn, run: dict) -> int:
                         "AND (%s::date IS NULL OR m.starts_at < %s)", (LOST, run["people"], run["since"], run["until"], run["until"])).fetchone()[0]
 
 
+def _news(conn, trips: list[str]) -> bool:
+    """Whether there is something to write about that was not there the last time: labels since then, or a trip that is over now."""
+    return conn.execute("SELECT 1 FROM almanac.trip t WHERE id = ANY(%s) AND (wrote_open AND open_until >= current_date IS NOT TRUE OR EXISTS (SELECT 1 FROM almanac.trip_moment x "
+                        "JOIN almanac.answer a USING (moment_id) WHERE x.trip_id = t.id AND NOT x.late AND a.created_at > COALESCE(t.wrote_at, '-infinity'))) LIMIT 1", (trips,)).fetchone() is not None
+
+
+def _writes(pipe, trips: list[str], more: bool) -> bool:
+    """Whether a run by itself writes too, as an admin chose. more: it scores and labels new photos, which gives it something to write about."""
+    c, often = pipe.conn, pipe.settings.write_every
+    if often == "asked":
+        return False
+    if often in ("day", "week") and c.execute("SELECT 1 FROM almanac.work WHERE asked_by IS NULL AND 'write' = ANY(steps) AND state <> 'stopped' AND asked_at > now() - %s * interval '1 hour'",
+                                              ({"day": 23, "week": 167}[often],)).fetchone():
+        return False
+    going = under_way(c, trips) if often == "over" else set()
+    return more or _news(c, [t for t in trips if t not in going])
+
+
 def by_itself(pipe, owners) -> int | None:
-    """A run of its own for what is new, if an admin switched that on, enough is waiting, and this month's money lasts."""
+    """A run of its own for what is new, if an admin switched that on, enough is waiting, and this month's money lasts. The cheap steps come as
+    often as there are enough photos, the writing as often as an admin chose."""
     s, c = pipe.settings, pipe.conn
     if not s.auto or current(c) or not owners:
         return None
     since = date.fromisoformat(s.auto["since"])
-    if not score.enough(pipe, owners, roots(c, {"people": sorted(owners), "since": since, "until": None})):
+    trips = roots(c, {"people": sorted(owners), "since": since, "until": None})
+    many = score.enough(pipe, owners, trips)
+    steps = [x for x in STEPS if (many if x != "write" else _writes(pipe, trips, many))]
+    if not steps:
         return None
     used = float(c.execute("SELECT COALESCE(sum(m.cost_usd),0) FROM almanac.model_call m JOIN almanac.work w ON w.id = m.work_id WHERE w.asked_by IS NULL AND m.created_at > now() - interval '30 days'").fetchone()[0])
     left = min(s.auto["usd"] - used, s.budget_usd - Ledger(c).spent())
     if left < 0.01:
         return None
-    run = {"since": since, "until": None, "people": sorted(owners), "steps": list(STEPS)}
-    c.execute("DELETE FROM almanac.gathering WHERE kind='score'")
+    run = {"since": since, "until": None, "people": sorted(owners), "steps": steps}
+    if many:
+        c.execute("DELETE FROM almanac.gathering WHERE kind='score'")
     return c.execute("INSERT INTO almanac.work (since, people, steps, look, told, limit_usd, state, went_at) VALUES (%s,%s,%s,%s,%s,%s,'sending',now()) RETURNING id",
                      (run["since"], run["people"], run["steps"], not s.auto["unseen"], s.auto["to"], round(left - 0.005, 2))).fetchone()[0]
 

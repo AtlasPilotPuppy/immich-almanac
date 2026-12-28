@@ -6,7 +6,7 @@ export type Trip = {
   id: string; kind: "trip" | "journey" | "chapter" | "day"; parent: string | null; beside: string | null; members: string[]; source: "own" | "partners" | "album";
   status: "proposed" | "approved" | "published" | "refused"; dates: string; first: string; last: string; title: string; typed: boolean; description: string; flags: string[];
   people: string[]; maybe: string[]; titled: string[]; ideas: [string, string][]; by: Record<string, number>; photos: number; left_out: number; held: number; looked_at: number; activities: string[];
-  near: string[] | null; chosen: number; prints: number; guests: Record<string, number>; size: { good: number; auto: number; wish: number | null }; owner: string | null; behind: boolean; wait: string | null; album: { name: string; share: number } | null; keys: Keys | null; weight: number | null; written: boolean; cover: string[];
+  near: string[] | null; chosen: number; prints: number; guests: Record<string, number>; size: { good: number; auto: number; wish: number | null }; owner: string | null; behind: boolean; wait: string | null; open: boolean; live: boolean; album: { name: string; share: number } | null; keys: Keys | null; weight: number | null; written: boolean; cover: string[];
 };
 export type Sheet = { id: string; sha: string; owner: string; at: string; towns: string[]; allowed: boolean; trip: string | null };
 export type Group = { name: string | null; activities: Record<string, string> };
@@ -17,7 +17,10 @@ export type Profile = {
 };
 /** Seconds between two looks for RAW and finished pictures to stack, in words. */
 export const oftenPairs = (n: number) => (n === 0 ? "With the look for new photos" : n < 60 ? `Every ${n} seconds` : n === 60 ? "Every minute" : `Every ${n / 60} minutes`);
-export type Everyone = { near: number; join_faces: boolean; cloud: boolean; every_hours: number; pairs_every: number; everybody: boolean; score: Scoring | null; db_write: boolean; mail_to: "guests" | "all"; gets: "there" | "ask" | "members"; guest_upload: boolean; least: number | null; longest: number; keys: number; album_owner: string; send_shared: boolean; write_back: boolean; admins_lend: boolean; open_words: boolean; auto_add: string[]; same_people: boolean; album_else: string; choices: { hours: number[]; pairs: number[]; least: (number | null)[]; longest: number[]; keys: number[] } };
+/** Minutes between two looks for new photos, in words. */
+export const oftenLooks = (n: number) => (n < 60 ? `Every ${n} minutes` : n === 60 ? "Every hour" : n === 1440 ? "Once a day" : `Every ${n / 60} hours`);
+export const WRITES = { run: "With each run", day: "At most once a day", week: "At most once a week", over: "When a trip is over", asked: "Only when somebody asks" };
+export type Everyone = { look_every: number; write_every: keyof typeof WRITES; near: number; join_faces: boolean; cloud: boolean; every_hours: number; pairs_every: number; everybody: boolean; score: Scoring | null; db_write: boolean; mail_to: "guests" | "all"; gets: "there" | "ask" | "members"; guest_upload: boolean; least: number | null; longest: number; keys: number; album_owner: string; send_shared: boolean; write_back: boolean; admins_lend: boolean; open_words: boolean; auto_add: string[]; same_people: boolean; album_else: string; choices: { hours: number[]; pairs: number[]; looks: number[]; writes: (keyof typeof WRITES)[]; least: (number | null)[]; longest: number[]; keys: number[] } };
 type Jobs = { queued?: number; running?: number; done?: number; dead?: number };
 export type Progress = { build: "" | "running" | "failed"; score: Jobs; detect: Jobs; publish: Jobs; caption: Jobs; budget: number; spent: number; problem: string | null };
 export type Life = { ids: string[]; name: string; partner: boolean; weeks: number; of: number };

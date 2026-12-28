@@ -124,6 +124,12 @@ by day, using each person's own camera only:
 Days apart become a trip of each person alone, listed and offered only to them. One meeting does not make a longer stretch joint.
 So partners need no start date for trips: before they knew each other there is nothing that shows them together.
 
+### A trip that is not over
+A trip counts as under way until everybody on it has taken a photo at home again, or until there was nothing new from it for 3 days (`trips.away_until`, `trip.open_until`).
+Somebody without a photo since may still be on the way, so they do not end it. Moments near home are never under way.
+As it grows it stays the same trip: one that was under way at the last look is found again when nearly all of its photos are in the new one, even if that is ten times as
+long (`trips.same`). Its days and places follow also after its album was made; its words are left alone.
+
 ### Journeys and chapters
 
 Code: `moments/chapters.py`. A **stay** is consecutive nights within 50 km of each other, by the last photo of each day. Two or more

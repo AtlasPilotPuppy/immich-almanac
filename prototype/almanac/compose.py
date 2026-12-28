@@ -30,6 +30,7 @@ TOWN_KM = 5   # further from its centre than this, a spot goes by the name of it
 FACETS = ("scene", "subject", "light")
 FEAST = ("celebration/", "holiday/")   # activities that make an occasion one worth the day
 ONE_FEAST = timedelta(hours=3)         # celebrations no further apart than this, near each other, are parts of one
+ALL = ("occasion", "photo", "album")  # in this order: what others build on comes first
 
 
 def occasions(sets: list[dict]) -> list[list[dict]]:
@@ -160,12 +161,20 @@ def _facts(card: dict) -> dict:
     return {k: sorted(sorted(re.split(r", |: ", x)) for x in v) if k in ("matched", "hints") else v for k, v in json.loads(json.dumps(card)).items() if k != "true"}
 
 
+def writer(pipe, members) -> tuple[str, str]:
+    """(who writes about a trip of these people, and how)"""
+    them = [profile.load(pipe.conn, m) for m in members]
+    me = next((p for p in them if p.voice), them[0])
+    voice = me.voice or pipe.settings.voice
+    return voice, profile.voices(me)[voice]["prompt"]
+
+
 class Composer:
     def __init__(self, pipe, area: Area | None = None):
         self.pipe, self.conn, self.db, self.settings = pipe, pipe.conn, pipe.db, pipe.settings
         folder = self.settings.places_dir
         self.villages = places.Villages(folder) if folder and (folder / "villages.npy").exists() else None
-        self.area = area or (Area(self.settings.weather_dir) if self.settings.weather_dir else None)
+        self.area = area or (Area(self.settings.weather_dir, own=self.settings.data_dir / "weather") if self.settings.weather_dir else None)
 
     def compose(self, root: str) -> dict:
         """Write the captions table for this journey or trip. What did not change keeps its texts."""
@@ -623,13 +632,15 @@ class Composer:
                                   "moments=excluded.moments, photos=excluded.photos, owners=excluded.owners, builds_on=excluded.builds_on, card=excluded.card, people=excluded.people, sha=excluded.sha, sheets=excluded.sheets, level=excluded.level, names=excluded.names, signs=excluded.signs, stopped=NULL",
                                   (r["id"], root, r["part"], r["kind"], r["position"], r["moments"], r["photos"], r["owners"], on, Jsonb(card), Jsonb(r["names"]), r["sha"], Jsonb(basis), level, self.names, self.signs))
 
-    def ask(self, root: str, voice: str, prompt: str, sample: dict[str, int] | None = None) -> int:
-        """Queue the writing in one voice. sample: how many of each kind, spread over the trip; then albums are built on what is written already."""
+    def ask(self, root: str, voice: str, prompt: str, sample: dict[str, int] | None = None, kinds=ALL) -> int:
+        """Queue the writing in one voice, and note when. sample: how many of each kind, spread over the trip; then albums are built on what is written already."""
         queue, sent = Queue(self.conn, self.pipe.work), 0
-        for kind, i, model in self.missing(root, voice, prompt, sample):
+        for kind, i, model in self.missing(root, voice, prompt, sample, kinds):
             sent += queue.enqueue("caption", f"{i}:{model}:{voice}", {"caption": i, "model": model, "voice": voice, "prompt": prompt, "sample": bool(sample)}, again=True)
         if sent and not sample and self.settings.judge:
             queue.enqueue("weigh", root, {"trip": root, "voice": voice}, again=True)
+        if not sample:
+            self.conn.execute("UPDATE almanac.trip SET wrote_at=now(), wrote_open=COALESCE(open_until >= current_date, false) WHERE id=%s", (root,))
         return sent
 
     def check(self, root: str, voice: str, prompt: str) -> int:
@@ -643,10 +654,10 @@ class Composer:
             queue.enqueue("weigh", root, {"trip": root, "voice": voice}, again=True)
         return sent
 
-    def missing(self, root: str, voice: str, prompt: str, sample: dict[str, int] | None = None) -> list[tuple[str, str, str]]:
+    def missing(self, root: str, voice: str, prompt: str, sample: dict[str, int] | None = None, kinds=ALL) -> list[tuple[str, str, str]]:
         """(kind, caption, model) still to be written in this voice, with these very words. The dear writers are for special trips only."""
         out, big = [], keys(special(self.conn, root), self.settings)[2]
-        for kind in ("occasion", "photo", "album"):
+        for kind in kinds:
             if not self.settings.writers.get(kind):
                 continue
             model = self.settings.writers[kind if big else "occasion"][0] if self.settings.writers.get("occasion") else self.settings.writers[kind][0]

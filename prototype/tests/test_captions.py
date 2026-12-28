@@ -141,6 +141,25 @@ def test_what_is_seen_and_which_tiles_stand_out_are_no_labels():
     assert set(detect.labels(answers)) == {"activity"} and detect.seen(answers) == ["A tent."] and detect.best(answers) == {1: 2, 0: 1}
 
 
+def test_weather_that_cannot_be_kept_stops_nobody(tmp_path):
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(404)))
+    fixed, own, at = tmp_path / "fixed", tmp_path / "own", datetime(2024, 1, 5, 12, tzinfo=timezone.utc)
+    fixed.mkdir()
+    (fixed / "area.json").write_text('{"a": 1}')
+    fixed.chmod(0o500)  # as in a container that may only read it
+    try:
+        area = weather.Area(fixed, client, own=own)
+        area._read = lambda item: {"b": 2}
+        area.fetch([(at, at, 40.0, 10.0)])
+        assert weather.Area(fixed, client, own=own).known == {"a": 1, "b": 2} and (fixed / "area.json").read_text() == '{"a": 1}'
+        lone = weather.Area(fixed, client)
+        lone._read = lambda item: {"b": 2}
+        lone.fetch([(at, at, 40.0, 10.0)])
+        assert lone.known == {"a": 1, "b": 2} and [f.name for f in fixed.iterdir()] == ["area.json"]
+    finally:
+        fixed.chmod(0o700)
+
+
 def test_weather_asks_for_hours_of_the_whole_world_and_never_for_a_place(tmp_path):
     from numcodecs import Blosc
     asked, value = [], {weather.TEMP: 280.0, weather.GUST: 20.0, weather.CLOUD: 1.0, weather.RAIN: 0.0, weather.SNOW: .002, weather.LYING: .1, weather.GROUND: 9806.65}
@@ -152,7 +171,7 @@ def test_weather_asks_for_hours_of_the_whole_world_and_never_for_a_place(tmp_pat
     area = weather.Area(tmp_path, httpx.Client(transport=httpx.MockTransport(answer)))
     t = datetime(2024, 1, 5, 10, tzinfo=UTC)
     area.fetch([(t, t, 12.34, 56.78)])
-    assert not any("12.3" in u or "56.7" in u for u in asked) and (area.file.stat().st_mode & 0o77) == 0
+    assert not any("12.3" in u or "56.7" in u for u in asked) and (area.files[0].stat().st_mode & 0o77) == 0
     said = area.line(t, t, 12.34, 56.78, height=2000)
     assert said.startswith("cold, very windy, gusts to 72 km/h") and "fresh snow" in said and "snow lying" in said
     assert area.line(t, t, -40, 10) is None

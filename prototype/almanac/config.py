@@ -89,7 +89,9 @@ class Settings:
     special: float = 6                 # the writers of key pictures and album texts are for trips this special (compose.rank); others are written by whoever writes occasions
     keys: float = 1                    # more or fewer key pictures than worked out, for everybody
     # The next ones are defaults for everybody, which an admin sets on the page: see almanac.instance.
-    every_hours: float = 12            # between two looks for changes in Immich
+    every_hours: float = 12            # between two runs that start by themselves, see auto
+    look_every: int = 60               # minutes between two looks for changes in Immich: sorting is free, also without auto
+    write_every: str = "over"          # when a run by itself also writes: with each ("run"), at most once a "day" or "week", with each but only about trips that are "over", or never ("asked")
     pairs_every: int = 60              # seconds between two looks for RAW and finished pictures to stack, for who wants stacks; 0: only with the look for new photos
     everybody: bool = False            # work on every library, not only of those who have been through the setup page
     album_owner: str = "most"          # whose albums of several people are: "most" photos in it, whoever "asked", or a user id

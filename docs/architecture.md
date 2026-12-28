@@ -100,8 +100,9 @@ responsive.
 ## Runs, and by itself
 
 `python -m almanac watch` is the runner and `python -m almanac work` the worker that holds the keys. They do what an admin starts on the page: a
-[run](console.md) with a period, people, steps and a limit in USD. If an admin switches it on, the runner also looks for changes in Immich every 12
-hours (6 or 24 by choice), builds what changed, which is free, and starts a run of its own once enough new photos have come together, within a
-limit for a month. Between two steps it checks again that what waits is still shared and not held back, and chooses albums anew when scores are
+[run](console.md) with a period, people, steps and a limit in USD. The runner also looks for changes in Immich every hour (`look_every`, 15 minutes
+to a day) and sorts what changed, which is free and needs nothing switched on. If an admin allows it, it starts runs of its own once enough new photos
+have come together, at most every 12 hours (`every_hours`) and within a limit for a month. Those score and label; whether they also write is a
+setting of its own (`write_every`), see [the console](console.md#cheap-steps-often-dear-steps-seldom). Between two steps it checks again that what waits is still shared and not held back, and chooses albums anew when scores are
 in. What an admin sets for everybody stands over the settings file, and what a person chose for themselves over that; a no to the cloud always
 holds. Albums stay proposals until a person makes them.

@@ -1,0 +1,315 @@
+"""A trip that goes on: open until everybody is home, cheap steps as it goes, words at the end, and an album that grows with it."""
+from datetime import datetime, timedelta, timezone
+from uuid import UUID, uuid4
+
+import pytest
+from psycopg.types.json import Jsonb
+
+import test_pipeline
+from almanac import choose, instance, live, watch, work
+from almanac.moments import trips
+from almanac.publish import albums
+from almanac.quality import ask
+from almanac.web import Site
+from test_pipeline import FAR, HOME, world  # noqa: F401
+from test_work import All, admin, turn  # noqa: F401
+
+
+@pytest.fixture(autouse=True)
+def lately(monkeypatch):
+    """The trip of these two (days 30 to 32) ended yesterday."""
+    monkeypatch.setattr(test_pipeline, "START", (datetime.now(timezone.utc) - timedelta(days=33)).replace(hour=12, minute=0, second=0, microsecond=0))
+
+
+def build(world):  # noqa: F811
+    world.pipe._libraries.clear()
+    world.pipe.build(world.group(), 0)
+    return next(t for t in world.pipe.trips(world.group().members, "partners") if t["kind"] == "trip")
+
+
+def columns(world, tid, what):  # noqa: F811
+    return world.conn.execute(f"SELECT {what} FROM almanac.trip WHERE id=%s", (tid,)).fetchone()
+
+
+def over(world, tid):  # noqa: F811
+    world.conn.execute("UPDATE almanac.trip SET open_until=current_date - 1 WHERE id=%s", (tid,))
+
+
+def made(world, tid, by):  # noqa: F811
+    """As when the worker has made the album in Immich."""
+    c, album = world.conn, uuid4()
+    c.execute('INSERT INTO public.album (id, "albumName") VALUES (%s,\'T\')', (album,))
+    title, text, ids = albums.wanted(c, tid)
+    run = c.execute("INSERT INTO almanac.run (stage, dry_run) VALUES ('albums',false) RETURNING id").fetchone()[0]
+    c.execute("INSERT INTO almanac.change (run_id, owner_id, op, target, after, status) VALUES (%s,%s,'create_album',%s,%s,'applied')",
+              (run, by, Jsonb({"trip": tid, "asset_ids": ids, "wanted": ids, "album_id": str(album), "made": {"users": []}}), Jsonb({"title": title, "description": text, "members": []})))
+    c.execute("UPDATE almanac.job SET state='done' WHERE kind='publish'")
+    c.execute("UPDATE almanac.trip SET status='published' WHERE id=%s", (tid,))
+    return set(ids)
+
+
+def published(world):  # noqa: F811
+    """What Immich would be told now; and as if it had been."""
+    (tid, payload), = world.conn.execute("SELECT payload->>'trip', payload FROM almanac.job WHERE kind='publish' AND state='queued'").fetchall()
+    title, text, ids = albums.wanted(world.conn, tid)
+    world.conn.execute("UPDATE almanac.job SET state='done' WHERE kind='publish'")
+    world.conn.execute("UPDATE almanac.change SET target = target || %s, after = after || %s WHERE target->>'trip'=%s", (Jsonb({"wanted": ids, "asset_ids": ids}), Jsonb({"title": title, "description": text}), tid))
+    assert payload["update"]
+    return title, set(ids)
+
+
+def test_a_trip_is_open_until_all_are_home_or_nothing_came_for_three_days(world):  # noqa: F811
+    t = build(world)
+    last = columns(world, t["id"], "last_day")[0]
+    assert t["open"] and columns(world, t["id"], "open_until")[0] == last + timedelta(days=trips.QUIET)
+    world.photo(world.a, 33, HOME, "Hometown", "Home")
+    assert build(world)["open"], "the other one may still be on the way"
+    world.photo(world.b, 33, HOME, "Hometown", "Home")
+    now = build(world)
+    assert now["id"] == t["id"] and not now["open"] and columns(world, t["id"], "open_until")[0] is None
+
+
+def test_quiet_days_end_a_trip_without_another_look(world):  # noqa: F811
+    t = build(world)
+    over(world, t["id"])
+    assert not world.pipe.trip(t["id"])["open"]
+
+
+def test_home_on_the_last_evening_is_home(world):  # noqa: F811
+    for who in (world.a, world.b):
+        world.photo(who, 32, HOME, "Hometown", "Home", minutes=600)
+    assert not build(world)["open"]
+
+
+def test_a_trip_that_goes_on_stays_the_one_somebody_decided_on(world):  # noqa: F811
+    small, large = {"t": {"1", "2", "3"}}, [{str(n) for n in range(1, 20)}]
+    assert not trips.same(small, large) and trips.same(small, large, {"t"}) == {0: "t"}
+    assert not trips.same({"t": {"1", "2", "x", "y"}}, large, {"t"}), "most of it is somewhere else"
+    t = build(world)
+    assert world.pipe.decide(t["id"], world.group().members, "approve", "Ours", "", by=world.a)
+    for d in (33, 34):
+        for n in range(30):
+            world.photo(world.a, d, FAR, "Faraway", "Beyond", minutes=n * 3)
+    build(world)
+    (tid, status, title, last), = world.conn.execute("SELECT id, status, title, last_day FROM almanac.trip WHERE source='partners' AND kind='trip' UNION SELECT id, status, title, last_day FROM almanac.trip WHERE status='approved'").fetchall()
+    assert (tid, status, title) == (t["id"], "approved", "Ours") and last > columns(world, tid, "first_day")[0] + timedelta(days=2), "its days follow, its words do not"
+
+
+# --- the steps of a run by itself -----------------------------------------------------------------------------
+
+def automatic(world, admin, **some):  # noqa: F811
+    admin.post("spending", {"budget": 50, "auto": {"usd": 20, "to": ["p"], "unseen": True, "since": "2020-01-01"}})
+    instance.put(world.conn, world.a, least=1, **some)
+    world.pipe.settings = world.settings = instance.over(world.settings, world.conn)
+    watch.build(world.pipe)
+    who = watch.people(world.pipe)
+
+    def go():
+        model = All()
+        if (wid := work.by_itself(world.pipe, who)) is None:
+            return None, None
+        turn(world, model)
+        assert work.shown(world.pipe)[0]["state"] == "done", work.shown(world.pipe)[0]["problem"]
+        return world.conn.execute("SELECT steps FROM almanac.work WHERE id=%s", (wid,)).fetchone()[0], {r.tier for _, r in model.asked}
+    return go
+
+
+def test_words_wait_until_the_trip_is_over(world, admin):  # noqa: F811
+    go = automatic(world, admin)
+    steps, asked = go()
+    tid = world.conn.execute("SELECT id FROM almanac.trip WHERE open_until >= current_date AND parent IS NULL AND source='partners'").fetchone()[0]
+    assert steps == ["score", "label", "write"] and asked >= {"score", "detect"} and not world.conn.execute("SELECT 1 FROM almanac.caption WHERE trip_id=%s", (tid,)).fetchone()
+    assert go() == (None, None), "nothing new, and it still goes on"
+    over(world, tid)
+    steps, asked = go()
+    assert steps == ["write"] and asked >= {"occasion", "photo", "album"}, "over is reason enough"
+    assert go() == (None, None), "once"
+
+
+def test_occasions_can_be_written_about_on_the_way(world, admin):  # noqa: F811
+    go = automatic(world, admin, write_every="run")
+    kinds = lambda: {k for k, in world.conn.execute("SELECT DISTINCT c.kind FROM almanac.caption c JOIN almanac.trip t ON t.id = c.trip_id JOIN almanac.caption_text x ON x.caption_id = c.id WHERE t.open_until IS NOT NULL")}
+    go()
+    assert kinds() == {"occasion"}, "what is to be said of the whole trip comes at its end"
+    assert go() == (None, None)
+    world.conn.execute("UPDATE almanac.trip SET open_until=current_date - 1 WHERE open_until IS NOT NULL")
+    assert go()[0] == ["write"] and kinds() == {"occasion", "photo", "album"}
+
+
+@pytest.mark.parametrize("often, hours", [("day", 25), ("week", 200)])
+def test_writing_can_come_less_often_than_the_cheap_steps(world, admin, often, hours):  # noqa: F811
+    go = automatic(world, admin, write_every=often)
+    assert "write" in go()[0]
+    world.conn.execute("UPDATE almanac.trip SET open_until=current_date - 1 WHERE open_until IS NOT NULL")
+    assert go() == (None, None), "too soon"
+    world.conn.execute("UPDATE almanac.work SET asked_at = asked_at - %s * interval '1 hour'", (hours,))
+    assert go()[0] == ["write"]
+
+
+def test_only_on_request_nothing_is_written(world, admin):  # noqa: F811
+    go = automatic(world, admin, write_every="asked")
+    assert go()[0] == ["score", "label"]
+    world.conn.execute("UPDATE almanac.trip SET open_until=NULL")
+    assert go() == (None, None)
+
+
+def test_a_run_somebody_starts_leaves_the_end_of_an_open_trip_for_later(world, admin):  # noqa: F811
+    automatic(world, admin)
+    wid = work.new(world.pipe, world.a, {"since": "2020-01-01", "until": None, "people": [str(world.a), str(world.b)], "steps": ["label", "write"], "way": "now", "look": False})
+    turn(world, All())
+    p = work.shown(world.pipe)[0]["price"]
+    assert p["under_way"] and "occasion" in {r["key"] for r in p["rows"]}
+    work.go(world.pipe, wid, 5.0, p["to"])
+    model = All()
+    turn(world, model)
+    tid = world.conn.execute("SELECT id FROM almanac.trip WHERE open_until >= current_date AND parent IS NULL AND source='partners'").fetchone()[0]
+    wrote = {k for k, in world.conn.execute("SELECT DISTINCT kind FROM almanac.caption c JOIN almanac.caption_text x ON x.caption_id = c.id WHERE trip_id=%s", (tid,))}
+    assert wrote == {"occasion"} and columns(world, tid, "wrote_open")[0]
+
+
+def test_somebody_who_wants_the_words_now_gets_them(world, admin):  # noqa: F811
+    go = automatic(world, admin, write_every="asked")
+    site = Site(world.pipe, world.a)
+    tid = world.conn.execute("SELECT id FROM almanac.trip WHERE open_until >= current_date AND parent IS NULL AND source='partners'").fetchone()[0]
+    before = site.post("writing", {"trip": tid, "do": "price"})
+    assert not before["missing"] and before["unlabelled"], "labels first"
+    go()
+    q = site.post("writing", {"trip": tid, "do": "price"})
+    assert q["missing"] and q["usd"] > 0 and not q["unlabelled"] and not q["waits"] and q["at"] is None
+    assert not world.conn.execute("SELECT 1 FROM almanac.job WHERE kind='caption'").fetchone(), "a price is only a price"
+    assert site.post("writing", {"trip": tid, "do": "go"})["waits"] == q["missing"]
+    turn(world, All())
+    now = site.post("writing", {"trip": tid})
+    assert not now["waits"] and now["at"] and now["early"] and "Tents at the lake" in world.pipe.trip(tid)["title"]
+    for who, bad in ((world.stranger, {}), (world.c, {}), (world.a, {"do": "all"})):
+        with pytest.raises(ValueError):
+            Site(world.pipe, who).post("writing", {"trip": tid, **bad})
+
+
+# --- an album that grows ---------------------------------------------------------------------------------------
+
+def test_an_album_grows_and_loses_nothing_until_the_end(world):  # noqa: F811
+    pipe, c = world.pipe, world.conn
+    t = build(world)
+    assert pipe.decide(t["id"], world.group().members, "approve", t["title"], t["description"], by=world.a, live=True)
+    assert columns(world, t["id"], "live")[0] and not live.follow(pipe), "there is no album yet"
+    there = made(world, t["id"], world.a)
+    assert not live.follow(pipe), "nothing is new"
+    for n in range(8):
+        world.photo(world.a, 33, FAR, "Faraway", "Beyond", minutes=n * 20)
+    build(world)
+    assert live.follow(pipe) == 1 and not live.follow(pipe), "one at a time"
+    title, now = published(world)
+    assert now > there and title == pipe.trip(t["id"])["title"] != t["title"], "its dates follow the trip"
+    out = sorted(there)[0]
+    choose.pick(pipe, world.a, pipe.db.owner_of([out])[UUID(out)], UUID(out), None)
+    assert live.follow(pipe) == 1
+    after = published(world)[1]
+    assert out not in after and after >= now - {out}, "but what somebody takes out goes at once"
+    c.execute("UPDATE almanac.trip SET size=5 WHERE id=%s", (t["id"],))
+    assert not live.follow(pipe), "nobody loses a photo while it goes on"
+    over(world, t["id"])
+    assert live.follow(pipe) == 1 and not columns(world, t["id"], "live")[0]
+    assert len(published(world)[1]) == 5, "chosen once more as a whole"
+    world.photo(world.a, 33, FAR, "Faraway", "Beyond", minutes=300)
+    build(world)
+    assert not live.follow(pipe)
+
+
+def test_words_somebody_typed_stay_and_a_deleted_album_ends_it(world):  # noqa: F811
+    pipe, c = world.pipe, world.conn
+    t = build(world)
+    pipe.decide(t["id"], world.group().members, "approve", "Ours", "By hand", by=world.a, live=True)
+    made(world, t["id"], world.a)
+    for n in range(8):
+        world.photo(world.b, 33, FAR, "Faraway", "Beyond", minutes=n * 20)
+    build(world)
+    assert live.follow(pipe) == 1 and published(world)[0] == "Ours"
+    c.execute("INSERT INTO almanac.job (kind, key, payload, state, last_error) VALUES ('publish','x',%s,'dead','Changed: the album is no longer in Immich')", (Jsonb({"trip": t["id"], "update": True}),))
+    assert not live.follow(pipe) and not columns(world, t["id"], "live")[0]
+
+
+def test_the_last_choice_waits_for_the_words(world):  # noqa: F811
+    from dataclasses import replace
+    pipe, c = world.pipe, world.conn
+    t = build(world)
+    pipe.settings = replace(pipe.settings, writers={"album": ["x"]}, auto={"usd": 1})
+    pipe.decide(t["id"], world.group().members, "approve", t["title"], t["description"], by=world.a, live=True)
+    made(world, t["id"], world.a)
+    over(world, t["id"])
+    on = lambda: (live.follow(pipe), columns(world, t["id"], "live")[0])[1]
+    assert on(), "nobody has written yet"
+    c.execute("UPDATE almanac.trip SET wrote_at=now()")
+    c.execute("INSERT INTO almanac.job (kind, key, payload) VALUES ('weigh','w',%s)", (Jsonb({"trip": t["id"]}),))
+    assert on(), "still being written"
+    c.execute("UPDATE almanac.job SET state='done'")
+    assert not on()
+    c.execute("UPDATE almanac.trip SET live=true, wrote_at=NULL, open_until=current_date - %s", (live.WAIT + 1,))
+    assert not on(), "not for ever"
+
+
+def test_who_may_let_an_album_grow(world):  # noqa: F811
+    t = build(world)
+    site = Site(world.pipe, world.b)
+    with pytest.raises(ValueError):
+        site.post("live", {"trip": t["id"], "on": True})  # no album yet
+    site.post("trip", {"id": t["id"], "action": "approve", "title": t["title"], "description": t["description"]})
+    assert not world.pipe.trip(t["id"])["live"] and site.post("live", {"trip": t["id"], "on": True})["trip"]["live"]
+    for who in (world.c, world.stranger):
+        with pytest.raises(ValueError):
+            Site(world.pipe, who).post("live", {"trip": t["id"], "on": False})
+    assert not site.post("live", {"trip": t["id"], "on": False})["trip"]["live"]
+    over(world, t["id"])
+    with pytest.raises(ValueError):
+        site.post("live", {"trip": t["id"], "on": True})
+    site.post("trip", {"id": t["id"], "action": "reopen"})
+    site.post("trip", {"id": t["id"], "action": "approve", "title": t["title"], "description": t["description"], "live": True})
+    assert not world.pipe.trip(t["id"])["live"], "a trip that is over has nothing to wait for"
+
+
+# --- the free look ----------------------------------------------------------------------------------------------
+
+def test_the_free_look_has_its_own_clock(world, admin, monkeypatch):  # noqa: F811
+    clock, did = [1000.0], []
+
+    class Stop:
+        def __init__(self): self.n = 0
+        def is_set(self): return self.n > 8 * 60
+        def set(self): self.n = 1e9
+        def wait(self, seconds):
+            self.n, clock[0] = self.n + 1, clock[0] + 60
+    monkeypatch.setattr(watch.threading, "Event", Stop)
+    monkeypatch.setattr(watch.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(watch, "Pipeline", lambda *_: world.pipe)
+    monkeypatch.setattr(watch, "look", lambda pipe: None)
+    monkeypatch.setattr(watch, "build", lambda pipe: did.append(("look", clock[0])))
+    monkeypatch.setattr(work, "by_itself", lambda pipe, who: did.append(("run", clock[0])))
+    count = lambda: {k: sum(x == k for x, _ in did) for k in ("look", "run")}
+    watch.run(world.settings, world.pipe.db, world.conn)
+    assert count() == {"look": 8, "run": 0}, "free, whether or not anything may cost money"  # 61 minutes apart: a turn a minute here
+    did.clear()
+    instance.put(world.conn, world.a, look_every=1440, every_hours=6, auto={"usd": 5, "to": ["p"], "unseen": True, "since": "2020-01-01"})
+    watch.run(world.settings, world.pipe.db, world.conn)
+    assert count() == {"look": 2, "run": 2}, "a run always sees what is new"
+    did.clear()
+    instance.put(world.conn, world.a, look_every=15)
+    world.conn.execute("INSERT INTO almanac.work (since, people, steps, state, look) VALUES ('2020-01-01', %s, '{score}', 'paused', false)", ([world.a],))
+    watch.run(world.settings, world.pipe.db, world.conn)
+    assert count()["look"] > 25 and not count()["run"], "one that waits for a person stops only the paid work"
+    did.clear()
+    world.conn.execute("UPDATE almanac.work SET state='sending', told='{p}', limit_usd=1")
+    monkeypatch.setattr(work, "tick", lambda *_: False)
+    watch.run(world.settings, world.pipe.db, world.conn)
+    assert not did, "while something is sent nothing is sorted anew"
+
+
+def test_the_choices_are_checked(world, admin):  # noqa: F811
+    site = Site(world.pipe, world.a)
+    world.conn.execute('UPDATE public."user" SET "isAdmin"=true WHERE id=%s', (world.a,))
+    now = {**site.state()["everyone"], "score": {"to": ["p"], "what": ask.WHAT}}
+    assert now["look_every"] == 60 and now["write_every"] == "over" and now["choices"]["looks"] and "asked" in now["choices"]["writes"]
+    for bad in ({"look_every": 1}, {"look_every": True}, {"look_every": "60"}, {"write_every": "often"}, {"write_every": None}):
+        with pytest.raises(ValueError):
+            site.post("everyone", {**now, **bad})
+    after = site.post("everyone", {**now, "look_every": 15, "write_every": "week"})["everyone"]
+    assert (after["look_every"], after["write_every"]) == (15, "week")

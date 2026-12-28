@@ -11,6 +11,7 @@ import csv
 import io
 import json
 import os
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -46,10 +47,12 @@ def wanted(first: datetime, last: datetime) -> list[tuple[str, int]]:
 
 
 class Area:
-    def __init__(self, folder: Path, client: httpx.Client | None = None):
-        self.file, self.client = folder / "area.json", client or httpx.Client(timeout=60)
-        folder.mkdir(parents=True, exist_ok=True)
-        self.known = json.loads(self.file.read_text()) if self.file.exists() else {}
+    def __init__(self, folder: Path, client: httpx.Client | None = None, own: Path | None = None):
+        """own: where new values are kept if the folder may only be read, as in a container."""
+        self.files, self.client = [f / "area.json" for f in (folder, own) if f], client or httpx.Client(timeout=60)
+        self.known = {}
+        for f in self.files:
+            self.known |= json.loads(f.read_text()) if f.exists() else {}
         self.reports: dict = {}
 
     def _read(self, item):
@@ -75,8 +78,21 @@ class Area:
         with ThreadPoolExecutor(8) as pool:
             for got in pool.map(self._read, need.items()):
                 self.known |= got
-        with open(os.open(self.file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:  # it holds rough places
-            json.dump(self.known, f)
+        if need:
+            self._keep()
+
+    def _keep(self) -> None:
+        """In the first folder that takes it. Without one the values are looked up again another time: a hint must not stop the writing."""
+        for file in self.files:
+            new = file.with_name(f".{file.name}.{os.getpid()}.{threading.get_ident()}")
+            try:
+                file.parent.mkdir(parents=True, exist_ok=True)
+                with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:  # it holds rough places
+                    json.dump(self.known, f)
+                new.replace(file)
+                return
+            except OSError:
+                continue
 
     def hail(self, first: datetime, last: datetime, lat, lon) -> str | None:
         if not (15 < lat < 72 and -170 < lon < -60):

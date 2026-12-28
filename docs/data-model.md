@@ -43,6 +43,7 @@ Implemented in `contracts/migrations`:
 | `0049_tagged` | `photo_person`: who is on a photo by the word of a person, with the face if one was found; `somebody`: people of whom Immich made no person |
 | `0050_weight_said` | `moment_weight`: how much an occasion matters by the word of a person |
 | `0051_known_there` | `known_there`: which person of Immich somebody named by hand is, in each library; `face_given`: faces given to them there, or waiting for it |
+| `0052_under_way` | `trip.open_until`: until when a trip counts as still going on; `live`: its album grows with it; `wrote_at`, `wrote_open`: when it was written about last, and whether that was before its end |
 
 `moment` belongs to one owner, `trip` to a group (`members`). `answer` holds one row per moment and model, and
 `person` for a correction, which always wins. Ids are hashes of the owner or group and the first photo, so a

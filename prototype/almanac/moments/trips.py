@@ -16,6 +16,7 @@ AT_HOME_KM = 5     # nearer to a home than this is at home; and two people this 
 SAME_DAY_KM = 200  # people on one trip may be this far apart for part of a day
 ALIKE, BURST = 0.95, 10  # near-identical shots within ten seconds: one is enough for an album
 AGAIN = 300       # so are nearly identical ones when somebody tries the same picture again within five minutes
+QUIET = 3         # days without a new photo after which a trip is over, whoever is home
 PRINTS = 3        # photos of old printed photographs that an album takes from one day
 
 
@@ -399,10 +400,27 @@ def stops(photos, lib, index):
     return out
 
 
-def same(decided: dict, found: list) -> dict:
+def away_until(t: Trip, libraries: dict, today: int) -> int | None:
+    """The day until which a trip counts as under way, or None if it is over: everybody on it took a photo at home since, or there was nothing new
+    for QUIET days. Who took none since may still be on the way."""
+    if t.signs or t.last + QUIET < today:
+        return None
+    for o in t.travellers:
+        p = libraries[o]
+        ix = np.flatnonzero((p.day >= t.first) & ~np.isnan(p.own_place[:, 0]) & (True if p.sure is None else p.sure))
+        home = at_home(p, p.own_place[ix], t.last) if len(ix) else np.zeros(0, bool)
+        away = p.when[ix[~home & (p.day[ix] <= t.last)]]
+        if not (p.when[ix[home]] > away.max(initial=-np.inf)).any():
+            return t.last + QUIET
+    return None
+
+
+def same(decided: dict, found: list, grown=frozenset()) -> dict:
     """{index of a trip just found: id of the trip a person decided on}, each used once, best match first. They are the
-    same trip when they share at least half of the larger one, so a refused day does not hide the long trip around it."""
-    pairs = sorted(((len(v & mine) / max(len(v), len(mine)), k, n) for k, v in decided.items()
+    same trip when they share at least half of the larger one, so a refused day does not hide the long trip around it.
+    grown: those that were under way, which may be much longer by now. They are the same if nearly all of them is in it."""
+    alike = lambda k, v, mine: max(len(v & mine) / max(len(v), len(mine)), 0.5 if k in grown and len(v & mine) >= 0.8 * len(v) else 0)
+    pairs = sorted(((alike(k, v, mine), k, n) for k, v in decided.items()
                     for n, mine in enumerate(found) if v & mine), reverse=True)
     out = {}
     for share, k, n in pairs:

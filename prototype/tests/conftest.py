@@ -54,7 +54,7 @@ class Factory:
             '"fileModifiedAt", "localDateTime", "originalFileName", checksum, "checksumAlgorithm", '
             'visibility) VALUES (%s,%s,\'IMAGE\',%s,%s,%s,%s,%s,%s,\'sha1\',%s)',
             (aid, owner, f"/usr/src/app/upload/library/{aid}.jpg", taken, taken, taken,
-             f"{aid}.jpg", aid.bytes, visibility))
+             aid.hex.translate(str.maketrans("0123456789", "ghijklmnop")) + ".jpg", aid.bytes, visibility))  # without digits: they could look like a date
         self.conn.execute('INSERT INTO public.asset_exif ("assetId", rating) VALUES (%s,%s)', (aid, rating))
         return aid
 
