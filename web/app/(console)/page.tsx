@@ -7,8 +7,9 @@ import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Daily } from "@/components/charts";
 import { Crowd } from "@/components/crowd";
+import { Whole } from "@/components/reach";
 import { PlanOne, RunCard } from "@/components/run";
-import { openRun, useApi, useHome, type Person, type Usage } from "@/lib/api";
+import { openRun, useApi, useHome, type Person, type Reach, type Usage } from "@/lib/api";
 import { tops, useSheets, useTrips, waiting } from "@/lib/site";
 import { count, list, nice, num, short, usd } from "@/lib/format";
 
@@ -16,7 +17,7 @@ const Tile = ({ name, value, more }: { name: string; value?: string; more?: stri
   <Card size="sm"><CardHeader><CardDescription>{name}</CardDescription><div className="text-2xl font-semibold">{value ?? <Skeleton className="h-8 w-24" />}</div>{more && <p className="text-xs text-muted-foreground">{more}</p>}</CardHeader></Card>);
 
 export default function Overview() {
-  const { data: home } = useHome(), { data: crowd } = useApi<Person[]>("people"), { data: usage } = useApi<Usage>("usage"), { data: trip } = useTrips(), { data: sets } = useSheets();
+  const { data: home } = useHome(), { data: crowd } = useApi<Person[]>("people"), { data: usage } = useApi<Usage>("usage"), { data: reach } = useApi<Reach>("reach"), { data: trip } = useTrips(), { data: sets } = useSheets();
   if (!home) return <div className="grid gap-4"><Skeleton className="h-40" /><Skeleton className="h-64" /></div>;
   const run = openRun(home), sum = (k: "images" | "kept" | "trips" | "scored") => crowd?.reduce((a, c) => a + c[k], 0), miss = home.needed.filter((p) => !home.services.worker.providers?.includes(p));
   const copied = crowd?.reduce((a, c) => a + c.copied, 0) ?? 0, undated = crowd?.reduce((a, c) => a + c.undated, 0) ?? 0;
@@ -28,9 +29,10 @@ export default function Overview() {
     <div className="grid gap-4 md:gap-6">
       {run ? <RunCard run={run} home={home} /> : <Card><CardHeader><CardTitle className="text-lg">No run is open</CardTitle><CardDescription>{home.runs.length ? `Everything you asked for is finished. New photos wait for the next run${home.auto ? ", which starts by itself" : ""}.` : "A run sorts libraries, scores photos, labels occasions and writes titles. You see the price before anything is sent."}</CardDescription><CardAction><PlanOne /></CardAction></CardHeader></Card>}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <Tile name="Images" value={crowd && short(sum("images")!)} more={crowd && `in ${count(crowd.filter((c) => c.images > 0).length, "library", "libraries")}`} /><Tile name="Trips found" value={crowd && num(sum("trips")!)} more="shared ones count for each person" />
-        <Tile name="Photos scored" value={crowd && num(sum("scored")!)} more="the best frame of each view" /><Tile name="Left in the budget" value={usd(Math.max(0, home.budget - home.spent))} more={`${usd(home.spent)} of ${usd(home.budget)} spent`} />
+        <Tile name="Images" value={crowd && short(sum("images")!)} more={reach ? `${short(reach.sorted)} of them sorted` : crowd && `in ${count(crowd.filter((c) => c.images > 0).length, "library", "libraries")}`} /><Tile name="Trips found" value={crowd && num(sum("trips")!)} more="shared ones count for each person" />
+        <Tile name="Photos scored" value={crowd && num(sum("scored")!)} more={reach ? `of ${short((reach.n.sent ?? 0) + (reach.n.to_send ?? 0))} worth sending` : "the best frame of each view"} /><Tile name="Left in the budget" value={usd(Math.max(0, home.budget - home.spent))} more={`${usd(home.spent)} of ${usd(home.budget)} spent`} />
       </div>
+      {reach ? <Whole r={reach} /> : <Skeleton className="h-56" />}
       <div className="grid gap-4 md:gap-6 lg:grid-cols-3">
         <Card className="lg:col-span-2"><CardHeader><CardTitle>Spending</CardTitle><CardDescription>The last 14 days, by step</CardDescription><CardAction><Button asChild variant="ghost" size="sm"><Link href="/costs">Costs<ArrowRight /></Link></Button></CardAction></CardHeader>
           <CardContent>{usage ? <Daily rows={usage.rows} days={14} /> : <Skeleton className="h-64" />}<Progress value={Math.min(100, (100 * home.spent) / (home.budget || 1))} className="mt-4" aria-label="Spent of the budget" /><p className="mt-2 text-xs text-muted-foreground">{usd(home.spent)} of {usd(home.budget)}. Nothing is sent once the budget is reached.</p></CardContent></Card>

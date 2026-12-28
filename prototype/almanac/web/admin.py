@@ -7,6 +7,7 @@ import threading
 import time
 from collections import Counter
 from dataclasses import replace
+from datetime import date
 from uuid import UUID
 
 from almanac import instance, profile, waiting, where, work
@@ -22,7 +23,7 @@ class Admin:
         """recent: where the older photos end and the new ones begin, as in the settings file; a run may have gone further back since."""
         self.file = replace(pipe.settings, date_floor=recent or pipe.settings.date_floor)
         self.pipe, self.user, self.access, self.lock = pipe, user, access, lock or threading.RLock()
-        self._people, self._counted, self._facts = [], 0.0, None
+        self._people, self._counted, self._facts, self._reach = [], 0.0, None, None
 
     def _now(self) -> None:
         self.pipe.settings = instance.over(self.pipe.settings, self.pipe.conn)
@@ -80,6 +81,31 @@ class Admin:
         if self._facts is None or time.monotonic() - self._facts[0] > where.KEPT:
             self._facts = time.monotonic(), where.counted(self.pipe)
         return self._facts[1]
+
+    def reach(self) -> dict:
+        """What became of every photo of this server, each counted once, and what there is still to send and to pay. Most of them never go anywhere, so
+        the price of all is not the price of those that went times all."""
+        self._now()
+        if self._reach and time.monotonic() - self._reach[0] < where.KEPT:
+            return self._reach[1]
+        c, s, who = self.pipe.conn, self.pipe.settings, list(self.pipe.db.user_names())
+        n = Counter(dict(c.execute(
+            "SELECT CASE WHEN EXISTS (SELECT 1 FROM almanac.photo_score p WHERE p.asset_id = a.asset_id AND p.draft IS NOT NULL) THEN 'sent' WHEN a.left_out IN ('maybe private','kept private') THEN 'private' "
+            "WHEN a.left_out = %s THEN 'misdated' WHEN a.left_out IS NOT NULL THEN 'no_memory' WHEN a.behind IS NOT NULL THEN 'repeat' "
+            "WHEN EXISTS (SELECT 1 FROM almanac.trip_asset x JOIN almanac.trip t ON t.id = x.trip_id WHERE x.asset_id = a.asset_id AND t.status <> 'refused') THEN 'weak' ELSE 'ordinary' END, count(*) "
+            "FROM almanac.moment_asset a GROUP BY 1", (origin.MISDATED,)).fetchall()))
+        images, done, floor = sum(sum(y.values()) for y in self.pipe.db.years().values()), sum(n.values()), s.date_floor
+        run = {"since": floor, "until": None, "people": who, "steps": list(work.STEPS)}
+        left, first = work.price(self.pipe, run), date(1800, 1, 1)
+        old = work.price(self.pipe, {**run, "since": first, "until": floor})
+        score_ = lambda p: next((r["n"] for r in p["rows"] if r["key"] == "score"), 0)
+        n["to_send"] = min(n["weak"], score_(left))
+        n["weak"] -= n["to_send"]
+        n["older"] = min(images - done, old["images"])
+        n["rest"] = images - done - n["older"]
+        out = {"images": images, "sorted": done, "since": floor.isoformat(), "n": {k: v for k, v in n.items() if v}, "usd": left["usd"], "older": {"send": score_(old), "usd": old["usd"]}}
+        self._reach = time.monotonic(), out
+        return out
 
     def queue(self) -> dict:
         return waiting.shown(self.pipe, self.pipe.db.is_admin(self.user))

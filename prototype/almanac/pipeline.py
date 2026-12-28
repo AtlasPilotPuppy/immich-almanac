@@ -40,7 +40,7 @@ DRAWERS = 10    # mostly waiting for the disks
 EPOCH = date(1970, 1, 1)
 SHOTS = 50  # stacked in one go
 LOST = "no file"  # Immich knows the photo, but its picture is not on the disk
-OUT_FOR_GOOD, SEEN_ON = "Screenshots and documents", "A photo of a screen or of film"
+OUT_FOR_GOOD, SEEN_ON, KEPT = "Screenshots and documents", "A photo of a screen or of film", "Kept private"
 
 
 def day(n: int) -> date:
@@ -672,6 +672,19 @@ class Pipeline:
         made = self.prepare([*self.lapsed(group), *(self.choose(group, sets) if sets else [])])
         return {"trips": n, "sets": made}
 
+    def refresh(self, trip: str, user: UUID, whose=None, report=lambda *_: None) -> dict | None:
+        """One trip with what is in Immich now, for somebody who does not want to wait for the next look. whose: the people whose libraries are
+        sorted at all. Free."""
+        row = self.conn.execute("SELECT source, members FROM almanac.trip WHERE id=%s", (trip,)).fetchone()
+        g = row and next((g for g in self.groups_of(user) if g.source == row[0] and sorted(g.members) == sorted(row[1])), None)
+        if not g:
+            return None
+        if g.pool or g.source == "own" and len(self.pool_members(g.members[0])) > 1:  # build leaves their moments to another group
+            for o in g.contributors:
+                if whose is None or o in whose:
+                    self.build_moments(o)
+        return self.build(g, 0, report=report)
+
     # --- RAW and JPEG of one shot -----------------------------------------------------------------------------
 
     def stacks(self, owner: UUID) -> dict:
@@ -843,27 +856,44 @@ class Pipeline:
                     sent += Queue(self.conn, self.work).enqueue("detect", f"{m}:{sha[:16]}:{route}", {"moment": m, "sha": sha, "route": route}, again=True)
         return sent
 
-    # On the days of somebody's trips only: the others change neither an album nor what is sent now.
-    _HELD = """FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id WHERE a.left_out IN ('maybe private','screenshot','document')
+    # On the days of somebody's trips only: the others change neither an album nor what is sent now. Also when there is an album already, which
+    # an update adds to, and on the days a trip that still goes on may yet have. What was kept private is listed only for its owner.
+    _HELD = """FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id
+               WHERE (a.left_out IN ('maybe private','screenshot','document') OR a.left_out = 'kept private' AND m.owner_id = %(user)s)
                AND m.owner_id = ANY(%(owners)s) AND EXISTS (SELECT 1 FROM almanac.trip t WHERE m.owner_id = ANY(t.members)
-               AND t.status='proposed' AND m.starts_at::date BETWEEN t.first_day AND t.last_day)"""
-    _PILE = f"CASE WHEN a.left_out IN ('screenshot','document') THEN '{OUT_FOR_GOOD}' WHEN a.score <= {HOLD} THEN 'Probably fine' ELSE a.why END"
+               AND t.status <> 'refused' AND (%(trip)s::text IS NULL OR t.id = %(trip)s)
+               AND m.starts_at::date BETWEEN t.first_day AND GREATEST(t.last_day, t.open_until))"""
+    _PILE = f"CASE WHEN a.left_out IN ('screenshot','document') THEN '{OUT_FOR_GOOD}' WHEN a.left_out = 'kept private' THEN '{KEPT}' WHEN a.score <= {HOLD} THEN 'Probably fine' ELSE a.why END"
 
-    def held(self, user: UUID, owners: set[UUID], pile: str | None = None, skip: int = 0, size: int = 120, order: str = "likely") -> dict:
+    def held(self, user: UUID, owners: set[UUID], pile: str | None = None, skip: int = 0, size: int = 120, order: str = "likely", trip: str | None = None) -> dict:
         """Photos the privacy filter holds back and this person can open in Immich: how many in each pile, and one page
-        of a pile, likely mistakes first, or by time (old, new)."""
-        by = {"old": "m.starts_at, a.position", "new": "m.starts_at DESC, a.position"}.get(order, "a.score, m.starts_at, a.position")
-        rows = self.conn.execute(f"SELECT a.asset_id, a.why, {self._PILE} {self._HELD} ORDER BY {by}",
-                                 {"owners": sorted(owners)}).fetchall()
+        of a pile, likely mistakes first, or by "time"; "~" behind it turns the order round. trip: only those of its days that may be private or were
+        kept so. under: the first photo on this page that shows the same."""
+        by = {"time": "m.starts_at, a.position", "time~": "m.starts_at DESC, a.position DESC", "likely~": "a.score DESC, m.starts_at, a.position"}.get(order, "a.score, m.starts_at, a.position")
+        rows = self.conn.execute(f"SELECT a.asset_id, a.why, {self._PILE}, a.moment_id, a.left_out = 'kept private' {self._HELD} ORDER BY {by}",
+                                 {"owners": sorted(owners), "trip": trip, "user": user}).fetchall()
+        if trip:
+            rows, pile = [(i, why, "all", *more) for i, why, kind, *more in rows if kind != OUT_FOR_GOOD], "all"
         seen = self.db.visible_to(user, [r[0] for r in rows])
         rows = [r for r in rows if r[0] in seen]
         page = [r for r in rows if r[2] == pile][skip:skip + size]
-        return {"piles": dict(Counter(r[2] for r in rows).most_common()), "photos": [{"id": str(i), "why": why} for i, why, _ in page]}
+        return {"piles": dict(Counter(r[2] for r in rows).most_common()), "photos": self._one_view(page)}
 
-    def review(self, owners: set[UUID], fine: list[str], keep: list[str]) -> int:
+    def _one_view(self, page: list[tuple]) -> list[dict]:
+        """Photos to judge, with those of one occasion that look the same under the first of them, as in similarity.frames."""
+        vecs, tops, out = self.db.vectors_of([r[0] for r in page]), defaultdict(list), []
+        for i, why, _, moment, kept in page:
+            v = segment.unit(np.array(vecs[str(i)], np.float32)) if str(i) in vecs else None
+            top = None if v is None else next((t for t, k, w in tops[moment] if k == kept and float(v @ w) >= frames.ALIKE), None)
+            if v is not None and not top:
+                tops[moment].append((str(i), kept, v))
+            out.append({"id": str(i), "why": why, "kept": kept, "under": top})
+        return out
+
+    def review(self, owners: set[UUID], fine: list[str], keep: list[str], by: UUID | None = None) -> int:
         """A person's word on held-back photos, which every later build follows. The moments they are in need a new
         sheet, and with it a new look. A word on one version of a shot counts for all of them, and a "no" ends at once whatever was
-        allowed or proposed with it."""
+        allowed or proposed with it. by: who says so. Only the owner of a photo takes a "private" back."""
         shots = [s for o in sorted(owners) for s in self.library(o, vectors=False).shots()]
         both = lambda some: sorted({*some, *(x for s in shots if not some.isdisjoint(s) for x in s)})
         keep = both(set(map(str, keep)))
@@ -872,12 +902,12 @@ class Pipeline:
             done = self.conn.execute("""
                 WITH said AS (SELECT a.moment_id, a.asset_id, m.owner_id, a.asset_id = ANY(%s::uuid[]) AS fine, a.left_out IS NULL AS shown
                     FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id
-                    WHERE m.owner_id = ANY(%s) AND (a.asset_id = ANY(%s::uuid[]) AND a.left_out IN ('maybe private','screenshot','document')
+                    WHERE m.owner_id = ANY(%s) AND (a.asset_id = ANY(%s::uuid[]) AND (a.left_out IN ('maybe private','screenshot','document') OR a.left_out = 'kept private' AND m.owner_id = %s AND a.asset_id = ANY(%s::uuid[]))
                         OR a.asset_id = ANY(%s::uuid[]) AND a.left_out IS NULL)),
                 kept AS (INSERT INTO almanac.reviewed_asset SELECT asset_id, owner_id, fine FROM said ON CONFLICT (asset_id) DO UPDATE SET fine=excluded.fine)
                 UPDATE almanac.moment_asset a SET left_out=CASE WHEN said.fine THEN NULL ELSE 'kept private' END
                 FROM said WHERE a.moment_id = said.moment_id AND a.asset_id = said.asset_id RETURNING a.moment_id, said.fine OR said.shown""",
-                                     (fine, sorted(owners), [*fine, *keep], keep)).fetchall()
+                                     (fine, sorted(owners), [*fine, *keep], by, fine, keep)).fetchall()
             self.conn.execute("UPDATE almanac.moment SET sheet_sha=NULL, allowed_sha=NULL, upload=CASE WHEN upload='refused' THEN upload "
                               "ELSE 'waiting' END WHERE id = ANY(%s)", ([m for m, ok in done if ok],))
             self._void(sorted({m for m, ok in done if ok}))

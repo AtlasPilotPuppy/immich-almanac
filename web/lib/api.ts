@@ -29,6 +29,10 @@ export type Usage = {
   rows: { day: string; step: Step; tier: string; model: string; provider: string; calls: number; usd: number; read: number; cached: number; wrote: number; failed: number }[];
 };
 
+/** Every photo of the server once. usd: for what is still to send; older: a guess for the years not sorted yet. */
+export type Fate = "sent" | "to_send" | "repeat" | "no_memory" | "misdated" | "private" | "ordinary" | "weak" | "older" | "rest";
+export type Reach = { images: number; sorted: number; since: string; n: Partial<Record<Fate, number>>; usd: number; older: { send: number; usd: number } };
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }

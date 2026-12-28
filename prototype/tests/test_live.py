@@ -267,6 +267,18 @@ def test_who_may_let_an_album_grow(world):  # noqa: F811
     assert not world.pipe.trip(t["id"])["live"], "a trip that is over has nothing to wait for"
 
 
+def test_every_photo_is_counted_once(world, admin):  # noqa: F811
+    automatic(world, admin)
+    r = admin.reach()
+    assert sum(r["n"].values()) == r["images"] and r["n"].get("to_send") and not r["n"].get("sent") and r["usd"] > 0
+    work.by_itself(world.pipe, watch.people(world.pipe))
+    turn(world, All())
+    admin._reach = None
+    now = admin.reach()
+    assert sum(now["n"].values()) == now["images"] == r["images"] and now["n"]["sent"] == r["n"]["to_send"] and not now["n"].get("to_send") and now["usd"] < r["usd"]
+    assert now is admin.reach(), "counted again only now and then"
+
+
 # --- the free look ----------------------------------------------------------------------------------------------
 
 def test_the_free_look_has_its_own_clock(world, admin, monkeypatch):  # noqa: F811
@@ -313,3 +325,87 @@ def test_the_choices_are_checked(world, admin):  # noqa: F811
             site.post("everyone", {**now, **bad})
     after = site.post("everyone", {**now, "look_every": 15, "write_every": "week"})["everyone"]
     assert (after["look_every"], after["write_every"]) == (15, "week")
+
+
+# --- what somebody misses, and does not want to wait for ------------------------------------------------------
+
+def test_what_is_held_back_is_shown_where_it_is_missed(world, monkeypatch):  # noqa: F811
+    t = build(world)
+    c, site = world.conn, Site(world.pipe, world.a)
+    inside = lambda n: c.execute("SELECT a.asset_id FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id JOIN almanac.trip t ON m.starts_at::date BETWEEN t.first_day AND t.last_day WHERE t.id=%s AND m.owner_id=%s "
+                                 "AND a.left_out IS NULL ORDER BY 1 LIMIT %s", (t["id"], world.a, n)).fetchall()
+    private, paper = [a for a, in inside(3)][:2], inside(3)[2][0]
+    c.execute("UPDATE almanac.moment_asset SET left_out='maybe private', why='In the bath', score=.1 WHERE asset_id = ANY(%s)", (private,))
+    c.execute("UPDATE almanac.moment_asset SET left_out='document' WHERE asset_id=%s", (paper,))
+    ids = lambda s, **b: {x["id"] for x in s.post("held", b)["photos"]}
+    want = set(map(str, private))
+    assert ids(site, trip=t["id"]) == want and ids(site, pile="Probably fine") == want
+    for state in ("approved", "published"):  # an update of the album can still take them in
+        c.execute("UPDATE almanac.trip SET status=%s WHERE id=%s", (state, t["id"]))
+        assert ids(site, trip=t["id"]) == want == ids(site, pile="Probably fine")
+    c.execute("UPDATE almanac.trip SET status='refused' WHERE id=%s", (t["id"],))
+    assert not ids(site, pile="Probably fine")
+    c.execute("UPDATE almanac.trip SET status='published' WHERE id=%s", (t["id"],))
+    for who in (world.c, world.stranger):
+        with pytest.raises(ValueError):
+            Site(world.pipe, who).post("held", {"trip": t["id"]})
+    assert site.post("review", {"fine": [str(private[0])], "keep": [str(private[1])]})["done"] and ids(site, trip=t["id"]) == {str(private[1])} == ids(site, pile="Kept private")
+    # What somebody kept private stays in sight for them, and only they take it back.
+    other = Site(world.pipe, world.b)
+    assert not ids(other, trip=t["id"]) and other.picture(f"held/{private[1]}") is None
+    assert not other.post("review", {"fine": [str(private[1])], "keep": []})["done"]
+    assert site.post("review", {"fine": [str(private[1])], "keep": []})["done"] and not ids(site, trip=t["id"])
+
+
+def test_photos_that_look_the_same_are_judged_as_one(world, monkeypatch):  # noqa: F811
+    import numpy as np
+    a, b, c, d = (uuid4() for _ in range(4))
+    look = np.zeros((2, 512)); look[0, 0] = look[1, 1] = 1
+    monkeypatch.setattr(type(world.pipe.db), "vectors_of", lambda self, ids: {str(a): look[0], str(b): look[0], str(c): look[1]})
+    page = world.pipe._one_view([(a, "x", "all", "m1", False), (b, "x", "all", "m1", False), (c, "x", "all", "m1", False), (d, "x", "all", "m1", False)])
+    assert [x["under"] for x in page] == [None, str(a), None, None]
+    assert world.pipe._one_view([(a, "x", "all", "m1", False), (b, "x", "all", "m2", False)])[1]["under"] is None, "another occasion"
+    assert world.pipe._one_view([(a, "x", "all", "m1", False), (b, "x", "all", "m1", True)])[1]["under"] is None, "one of them has an answer"
+
+
+def test_a_day_whose_photos_are_all_held_back_is_seen_too(world):  # noqa: F811
+    t = build(world)
+    world.photo(world.a, 33, FAR, "Faraway", "Beyond")
+    world.pipe._libraries.clear()
+    world.pipe.build_moments(world.a)
+    new = world.conn.execute("UPDATE almanac.moment_asset a SET left_out='maybe private', why='Underwear', score=.1 FROM almanac.moment m, almanac.trip t WHERE m.id = a.moment_id AND t.id=%s AND m.starts_at::date > t.last_day AND m.owner_id=%s RETURNING asset_id", (t["id"], world.a)).fetchall()
+    assert new and {x["id"] for x in Site(world.pipe, world.a).post("held", {"trip": t["id"]})["photos"]} == {str(a) for a, in new}
+
+
+def test_one_trip_is_looked_at_again_when_somebody_asks(world, monkeypatch):  # noqa: F811
+    t, before = build(world), None
+    before = t["photos"]
+    for n in range(4):
+        world.photo(world.b, 33, FAR, "Faraway", "Beyond", minutes=n * 30)
+    world.pipe._libraries.clear()
+    assert world.pipe.refresh(t["id"], world.a, [world.a, world.b]) and world.pipe.trip(t["id"])["photos"] == before + 4
+    assert world.pipe.refresh(t["id"], world.stranger) is None and world.pipe.refresh("nothing", world.a) is None
+    ran, state = [], [None]
+
+    class Going:
+        def __init__(self, command, **_): ran.append(command)
+        def poll(self): return state[0]
+    monkeypatch.setattr("almanac.web.subprocess.Popen", Going)
+    site = Site(world.pipe, world.a, ["almanac", "build"])
+    assert site.post("build", {"trip": t["id"]})["build"] == "running" and ran == [["almanac", "build", "--trip", t["id"]]]
+    with pytest.raises(ValueError):
+        site.post("build", {"trip": t["id"]})
+    state[0] = 0
+    assert site.post("build", {})["build"] == "" and ran[1] == ["almanac", "build"]
+    for who in (world.c, world.stranger):
+        with pytest.raises(ValueError):
+            Site(world.pipe, who, ["almanac"]).post("build", {"trip": t["id"]})
+
+
+def test_a_trip_of_one_and_of_a_shared_album_are_looked_at_too(world):  # noqa: F811
+    build(world)
+    for g in world.pipe.groups_of(world.a):
+        world.pipe.build(g, 0)
+    own = world.conn.execute("SELECT id FROM almanac.trip WHERE source <> 'partners' AND %s = ANY(members)", (world.a,)).fetchall()
+    for tid, in own:
+        assert world.pipe.refresh(tid, world.a, [world.a]) is not None

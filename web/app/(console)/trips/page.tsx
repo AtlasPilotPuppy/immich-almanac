@@ -19,7 +19,8 @@ import { Back, DayName, Linked, Rename, useWords } from "@/components/words";
 import { There } from "@/components/there";
 import { Picks } from "@/components/picks";
 import { Follows, StillGoing, Writing } from "@/components/going";
-import { SortBy } from "@/components/sort";
+import { HeldHere, Refresh, useFresh } from "@/components/fresh";
+import { inOrder, SortBy } from "@/components/sort";
 import { Warn } from "@/components/run";
 import { tell } from "@/lib/api";
 import { count, list, num } from "@/lib/format";
@@ -90,8 +91,9 @@ function Albums({ t, parts, me, words, put }: { t: Trip; parts: Trip[]; me: Me; 
   );
 }
 
-function Detail({ t, me, all, put, reload }: { t: Trip; me: Me; all: Trip[]; put: (t: Partial<Trip>) => void; reload: () => void }) {
+function Detail({ t, me, all, put, reload }: { t: Trip; me: Me; all: Trip[]; put: (t: Partial<Trip>) => void; reload: () => Promise<Trip[] | undefined> }) {
   const words = useWords({ name: t.title, text: t.description }), { name, text } = words, [used, setUsed] = useState<string[]>([]), [busy, setBusy] = useState(""), [big, setBig] = useState<string | null>(null), [person, setPerson] = useState<string | null>(null), [live, setLive] = useState(false);
+  const fresh = useFresh(t, reload);
   const open = t.status === "proposed", edit = t.status !== "refused", there = t.status === "published", mine = t.members.includes(me.user), up = all.find((x) => x.id === t.parent), partner = me.groups.some((g) => g.source === "partners");
   const parts = all.filter((x) => x.parent === t.id && x.kind !== "trip").sort((a, b) => a.first.localeCompare(b.first)), chapters = parts.filter((x) => x.kind === "chapter"), days = parts.filter((x) => x.kind === "day"), wider = all.filter((x) => x.beside === t.id);
   const act = async (action: string, say: string) => { setBusy(action); const r = await tell<{ trip: Trip }>("trip", { id: t.id, action, ...(edit ? { title: name, description: text } : {}), ...(action === "approve" && live ? { live } : {}) }); setBusy(""); if (r) { put(r.trip); words.reset({ name: r.trip.title, text: r.trip.description }); toast.success(say); } };
@@ -101,7 +103,7 @@ function Detail({ t, me, all, put, reload }: { t: Trip; me: Me; all: Trip[]; put
   const alone = t.source === "own" && partner && !(t.kind in { chapter: 1, day: 1 }) ? (mine ? "Only you were on this one, so the album is yours alone." : `Only ${me.names[t.members[0]]} was on this one. You see it because you share your libraries. The album is made in your Immich and shared with ${me.names[t.members[0]]}.`) : null;
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-4 md:gap-6">
-      <div className="flex flex-wrap items-center gap-2"><Button asChild variant="ghost" size="sm" className="max-w-full min-w-0 shrink"><Link href={up ? `/trips?id=${up.id}` : "/trips"}><ArrowLeft /><span className="truncate">{up ? up.title : "All trips"}</span></Link></Button>{KIND[t.kind] && <Badge variant="outline">{t.kind === "day" && (t.weight ?? 0) >= 2.5 ? "One of the days that mattered most" : KIND[t.kind]}</Badge>}{t.open && <Badge>Still travelling</Badge>}{!open && <Badge variant="secondary">{there && <CheckCircle2 />}{t.wait ? "Waits for Immich" : STATUS[t.status]}</Badge>}</div>
+      <div className="flex flex-wrap items-center gap-2"><Button asChild variant="ghost" size="sm" className="max-w-full min-w-0 shrink"><Link href={up ? `/trips?id=${up.id}` : "/trips"}><ArrowLeft /><span className="truncate">{up ? up.title : "All trips"}</span></Link></Button>{KIND[t.kind] && <Badge variant="outline">{t.kind === "day" && (t.weight ?? 0) >= 2.5 ? "One of the days that mattered most" : KIND[t.kind]}</Badge>}{t.open && <Badge>Still travelling</Badge>}{!open && <Badge variant="secondary">{there && <CheckCircle2 />}{t.wait ? "Waits for Immich" : STATUS[t.status]}</Badge>}{mine && edit && <span className="ml-auto"><Refresh on={fresh.on} go={fresh.go} /></span>}</div>
       <div className="grid items-start gap-4 md:gap-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
         <div className="grid gap-2">{t.cover[0] ? <button type="button" onClick={() => setBig(t.cover[0])} aria-label="Open large" className="overflow-hidden rounded-xl outline-none focus-visible:ring-3 focus-visible:ring-ring"><Photo eager src={pic(t, t.cover[0], "hero")} alt="Photo from this trip" className="block aspect-3/2 w-full object-cover" /></button> : <Mosaic t={t} />}
           <div className="grid grid-cols-6 gap-2">{t.cover.slice(1, 13).map((a) => <button key={a} type="button" onClick={() => setBig(a)} aria-label="Open large" className="overflow-hidden rounded-lg outline-none focus-visible:ring-3 focus-visible:ring-ring"><Photo src={pic(t, a)} alt="" className="block aspect-square w-full object-cover" /></button>)}</div></div>
@@ -126,7 +128,7 @@ function Detail({ t, me, all, put, reload }: { t: Trip; me: Me; all: Trip[]; put
           <div className="flex flex-wrap gap-2">{open ? <><Button disabled={!!busy || !name.trim() || !t.chosen} onClick={() => act("approve", "The album is being made.")}>{wait("approve") || <BookImage />}{t.members.length > 1 || !mine ? "Make the shared album" : "Make the album"}</Button>{mine && <><Button variant="outline" disabled={!!busy || !changed} onClick={() => act("save", "Saved.")}>{wait("save") || <Check />}Save words</Button><Button variant="ghost" disabled={!!busy} onClick={() => act("refuse", "It will not be proposed again.")}>Not an album</Button></>}</> : <>{there && mine && <Button disabled={!!busy || !name.trim() || !t.chosen || t.wait !== null || !(t.behind || changed)} onClick={() => act("update", "The album in Immich follows.")}>{wait("update") || <BookImage />}Update the album in Immich</Button>}
             {!there && edit && mine && <Button variant="outline" disabled={!!busy || !changed || !name.trim()} onClick={() => act("save", "Saved.")}>{wait("save") || <Check />}Save words</Button>}{!there && <Button variant="ghost" disabled={!!busy} onClick={() => act("reopen", "It is open again.")}><Undo2 />{edit ? "Do not make it yet" : "Undo"}</Button>}</>}</div>
           {there && mine && <p className="text-xs text-muted-foreground">An update adds and takes out only what Almanac put there. Photos, a name or a text that somebody changed in Immich stay as they are.</p>}
-          <p className="border-t pt-3 text-xs text-muted-foreground"><b className="font-medium text-foreground">{num(t.chosen)} of {count(t.photos, "photo")} for the album{t.prints ? `, ${num(t.prints)} worth a print` : ""}.</b> {by.join(", ")}. Left out: {num(t.left_out - t.held)} repeated or received pictures, screenshots and documents{t.held ? <>, and {num(t.held)} that look private (<Link href="/held" className="underline underline-offset-4">Held back</Link>)</> : null}. {t.looked_at ? `The models looked at ${count(t.looked_at, "occasion")}: ${t.activities.join(", ") || "nothing clear"}.` : "No model has looked at it yet: the name comes from dates and places only."}</p>
+          <p className="border-t pt-3 text-xs text-muted-foreground"><b className="font-medium text-foreground">{num(t.chosen)} of {count(t.photos, "photo")} for the album{t.prints ? `, ${num(t.prints)} worth a print` : ""}.</b> {by.join(", ")}. Left out: {num(t.left_out - t.held)} repeated or received pictures, screenshots and documents{t.held ? <>, and {num(t.held)} that look private (<Link href={mine ? "#held" : "/held"} className="underline underline-offset-4">Held back</Link>)</> : null}. {t.looked_at ? `The models looked at ${count(t.looked_at, "occasion")}: ${t.activities.join(", ") || "nothing clear"}.` : "No model has looked at it yet: the name comes from dates and places only."}</p>
           {open && t.kind === "trip" && !t.people.length && t.activities.some((a) => /children|family|meals|birthday/.test(a)) && <Warn>This looks like a visit. Name the people in Immich, or write who it was with.</Warn>}</CardContent></Card>
       </div>
       {parts.length > 0 && <Card><CardHeader><CardTitle>{[chapters.length && count(chapters.length, "part"), days.length && count(days.length, "big day")].filter(Boolean).join(" and ")}</CardTitle><CardDescription>Make one album for the whole journey, one for each part, or both.</CardDescription></CardHeader><CardContent className="grid gap-4">
@@ -137,14 +139,15 @@ function Detail({ t, me, all, put, reload }: { t: Trip; me: Me; all: Trip[]; put
       {mine && edit && <There trip={t} me={me} show={person} setShow={setPerson} />}
       {mine && edit && <Lend trip={t} me={me} changed={reload} />}
       {edit && mine && !t.parent && t.source !== "album" && <div className="grid items-start gap-4 md:gap-6 lg:grid-cols-2"><Writing t={t} changed={reload} />{t.keys && <KeyPictures key={`${t.id}${t.keys.n}`} t={t} done={put} />}</div>}
+      {mine && edit && <HeldHere t={t} me={me} fresh={fresh} />}
       <Card><CardHeader><CardTitle>What goes in</CardTitle><CardDescription>Picked from quality, what a photo expresses, and who and what is in it. Your choice always wins.</CardDescription></CardHeader><CardContent><Picks key={`${t.id}${t.size.wish}`} first={big} shut={() => setBig(null)} open={mine && edit ? setPerson : undefined} trip={t} changed={(chosen, prints) => put({ id: t.id, chosen, prints, behind: there })} again={put} /></CardContent></Card>
     </div>
   );
 }
 
-const SORTS = { new: "Newest first", old: "Oldest first", big: "Most special first", prints: "Most prints first", photos: "Most photos first" };
+const SORTS: Record<string, [string, string, string]> = { new: ["Date", "Newest first", "Oldest first"], big: ["How special", "Most first", "Least first"], prints: ["Prints", "Most first", "Fewest first"], photos: ["Photos", "Most first", "Fewest first"] };
 const ORDER: Record<string, (a: Trip, b: Trip) => number> = {
-  new: (a, b) => b.first.localeCompare(a.first), old: (a, b) => a.first.localeCompare(b.first), big: (a, b) => (b.weight ?? 0) - (a.weight ?? 0) || (b.keys?.big ?? 0) - (a.keys?.big ?? 0) || b.chosen - a.chosen, prints: (a, b) => b.prints - a.prints, photos: (a, b) => b.photos - a.photos };
+  new: (a, b) => b.first.localeCompare(a.first), big: (a, b) => (b.weight ?? 0) - (a.weight ?? 0) || (b.keys?.big ?? 0) - (a.keys?.big ?? 0) || b.chosen - a.chosen, prints: (a, b) => b.prints - a.prints, photos: (a, b) => b.photos - a.photos };
 
 function Trips() {
   const { data: me } = useMe(), { data: all, mutate } = useTrips(), { data: sheets } = useSheets(), id = useSearchParams().get("id"), [view, setView] = useState("open"), [find, setFind] = useState(""), [by, setBy] = useState("new");
@@ -152,7 +155,7 @@ function Trips() {
   const t = all.find((x) => x.id === id), put = (n: Partial<Trip>) => mutate(all.map((x) => (x.id === n.id ? { ...x, ...n } : x)), false);
   if (t) return <Detail key={t.id} t={t} me={me} all={all} put={put} reload={() => mutate()} />;
   const mine = tops(all), open = mine.filter((x) => x.status === "proposed"), views: Record<string, [string, Trip[]]> = { open: ["Trips to decide", open.filter((x) => !x.album && !x.near)], near: ["Moments near home", open.filter((x) => !x.album && x.near)], album: ["In one of your albums already", open.filter((x) => x.album)], made: ["Your albums", all.filter((x) => x.status === "approved" || x.status === "published")], done: ["Not albums", all.filter((x) => x.status === "refused")] };
-  const pool = me.groups.find((g) => g.source === "partners"), n = waiting(sheets).length, word = find.trim().toLowerCase(), shown = views[view][1].filter((x) => !word || [x.title, x.description, ...x.people, ...x.activities].join(" ").toLowerCase().includes(word)).sort(ORDER[by]);
+  const pool = me.groups.find((g) => g.source === "partners"), n = waiting(sheets).length, word = find.trim().toLowerCase(), shown = inOrder(views[view][1].filter((x) => !word || [x.title, x.description, ...x.people, ...x.activities].join(" ").toLowerCase().includes(word)), by, ORDER);
   return (
     <div className="grid gap-4 md:gap-6">
       {id && <Warn>This trip is not here any more. The last update may have cut it differently.</Warn>}

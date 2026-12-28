@@ -92,7 +92,7 @@ The new pages are in `web/`: Next.js, exported as plain files, with shadcn/ui, R
 | Trips | proposals for albums, big moments near home under a tab of their own: name, text, photos, prints, number of key pictures |
 | Captions | what was written, and who writes |
 | Quick look | contact sheets before they are sent |
-| Held back | what looks private, and what is no memory: screenshots, documents, photos of a screen or of film |
+| Held back | what looks private, what somebody kept private (only for the owner, who may think again), and what is no memory: screenshots, documents, photos of a screen or of film |
 | Tags | what the models saw, and what a person says instead |
 | Queue | what waits, for whom or for what, what failed and why, and "Try again" |
 | Faces | who was on trips with somebody, to search and sort: guests, their address and whether they get albums; people with an account; faces still to name; which faces are one person, with a list of faces that may be somebody known, joined with one click and undone with another; a name somebody has already joins the two, or keeps them apart if it is somebody else |
@@ -106,6 +106,11 @@ The new pages are in `web/`: Next.js, exported as plain files, with shadcn/ui, R
 - **Each line of a price opens** and says what one gets, what is sent, and why that model does it. "What does a run do?" tells the order of the steps.
 - **Where to begin is a setting** ("Start with photos from"), not a rule: a first day, or everything. Without it, all photos count. Moved to an earlier
   day, older photos are sorted next, for free; moved to a later one, what was sorted stays. `date_floor` in the settings file is only a floor below it.
+- **What is held back is shown where it is missed.** The page of a trip says how many photos of its days the privacy check keeps out, also when its album was made long ago, and one
+  tap lets them in. The check itself is not looser: on one library every photo that a person had kept private scored lower than most of the harmless ones, so no other limit would have been safe.
+- **Photos that look the same lie in a pile**, under the best one or the first. An answer counts for the whole pile, and opening it allows one for each. Every order can be turned round.
+- **Look for new photos** on a trip sorts only the libraries of that trip, at once and for free.
+- **The overview counts every photo once**: sent, still to send with its price, done without a model, held back, not sorted yet. The number of images alone suggests a cost that never comes.
 - **A trip shows its photos one by one**, not a drawing of them, so that one held back later takes only itself away.
 - **Texts are put aside** when the contact sheets they were written from are drawn again with other photos. The next run writes them again, and its
   price says so.

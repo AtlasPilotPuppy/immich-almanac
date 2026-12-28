@@ -444,7 +444,7 @@ def test_a_person_decides_about_photos_the_filter_holds_back(world, dsn):
     before = trip["photos"]
     assert trip["held"] == 6
     assert site.post("review", {"fine": ids[:2], "keep": ids[2:]}) == {"done": 3}
-    assert not site.picture(f"held/{ids[0]}.jpg") and not site.post("held", {})["piles"]
+    assert not site.picture(f"held/{ids[0]}.jpg") and site.post("held", {})["piles"] == {"Kept private": 1}  # in sight for its owner, who may think again
     fresh = Pipeline(world.settings, pipe.db, world.conn, pipe.index)
     fresh.tagger = pipe.tagger
     fresh.build(group, 10)  # the filter still says the same, but the person has spoken

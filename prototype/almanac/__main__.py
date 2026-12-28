@@ -35,6 +35,7 @@ def main(argv=None) -> None:
             s.add_argument("--user", required=True, help="Immich user name or id")
         if name == "build":
             s.add_argument("--sets", type=int, default=0, help="contact sheets to draw for detection; default: what the budget allows")
+            s.add_argument("--trip", help="only the people of this trip")
         if name == "quality":
             s.add_argument("--draft", action="store_true", help="send the photos allowed on the page to the critics")
         if name == "serve":
@@ -104,6 +105,10 @@ def main(argv=None) -> None:
                 print("photos:", ask.draft(pipe, user, lambda: Gateway(settings, psycopg.connect(dsn, autocommit=True), providers)))
             else:
                 print("photos and bursts to judge:", ask.prepare(pipe, user))
+        elif a.command == "build" and a.trip:
+            from almanac import live, watch
+            print(pipe.refresh(a.trip, user, watch.people(pipe), report=print), flush=True)
+            live.follow(pipe)
         elif a.command == "build":
             for g in pipe.groups_of(user):
                 print(g.source, "+".join(names[m] for m in g.members), pipe.build(g, a.sets, report=print), flush=True)

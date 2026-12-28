@@ -12,7 +12,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Chip, Intro, Loading, Nothing, Photo, Pick, Suggest } from "@/components/bits";
 import { Warn } from "@/components/run";
-import { SortBy } from "@/components/sort";
+import { inOrder, SortBy } from "@/components/sort";
 import { tell, useApi, useHome } from "@/lib/api";
 import { count, usd } from "@/lib/format";
 import { useTrips } from "@/lib/site";
@@ -50,14 +50,14 @@ function Writers({ c, put }: { c: Captions; put: (c: Captions | null) => void })
   );
 }
 
-const SORTS = { new: "Newest first", old: "Oldest first", moment: "Big moments first", check: "To check first" };
+const SORTS: Record<string, [string, string, string]> = { new: ["Date", "Newest first", "Oldest first"], moment: ["Moment", "Big ones first", "Small ones first"], check: ["To check", "Marked first", "Marked last"] };
 const flags = (c: Caption) => Math.max(0, ...c.texts.map((t) => (t.verdict ? 0 : t.flags.length))), at = (c: Caption) => c.at ?? "";
-const ORDER: Record<string, (a: Caption, b: Caption) => number> = { new: (a, b) => at(b).localeCompare(at(a)), old: (a, b) => at(a).localeCompare(at(b)), moment: (a, b) => b.weight - a.weight, check: (a, b) => flags(b) - flags(a) || at(b).localeCompare(at(a)) };
+const ORDER: Record<string, (a: Caption, b: Caption) => number> = { new: (a, b) => at(b).localeCompare(at(a)), moment: (a, b) => b.weight - a.weight, check: (a, b) => flags(b) - flags(a) || at(b).localeCompare(at(a)) };
 
 export default function Page() {
   const { data: c, mutate } = useApi<Captions>("captions"), { data: all } = useTrips(), { data: home } = useHome(), [busy, setBusy] = useState(""), [by, setBy] = useState("new");
   if (!c || !all) return <Loading tall />;
-  const put = (n: Captions | null) => { if (n) void mutate(n, false); }, of = (id: string) => all.find((t) => t.id === id), L = [...c.captions].sort(ORDER[by]), single = (k: Caption["kind"]) => L.filter((x) => x.kind === k && x.texts.length === 1);
+  const put = (n: Captions | null) => { if (n) void mutate(n, false); }, of = (id: string) => all.find((t) => t.id === id), L = inOrder(c.captions, by, ORDER), single = (k: Caption["kind"]) => L.filter((x) => x.kind === k && x.texts.length === 1);
   const views = [["several", "Compare writers", L.filter((x) => x.texts.length > 1), "The same occasion by different writers. Pick the one you like best for each."], ["album", "Albums", single("album"), "These are filled in under Trips already, where you can change them. Marked wrong, they are not used."], ["photo", "Key pictures", single("photo"), ""], ["occasion", "Occasions", single("occasion"), "The album texts are made from these."]] as const, with_ = views.filter(([, , l]) => l.length);
   const picked = Object.entries(c.picked).filter(([, n]) => n);
   return (

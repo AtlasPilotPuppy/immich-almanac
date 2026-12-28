@@ -55,7 +55,7 @@ def _still_shown(conn, moment: str) -> set[str]:
 
 
 def page(pipe, user: UUID, trip: str, skip: int = 0, unsure: bool = False, members=(), looks: bool = False, order: str = "time", only: str | None = None) -> dict:
-    """The occasions of a trip in time order (or order "new": the latest first, "moment": what mattered most first), as far as this person can open every photo in them. Whether they may see the trip is for
+    """The occasions of a trip in time order (or order "moment": what mattered most first; "~" behind it turns the order round), as far as this person can open every photo in them. Whether they may see the trip is for
     the caller to check. unsure: only those where the models did not agree on what was done. only: just this occasion. members: who was on
     it. looks: this person only looks, through an album or as a guest. Then, and on photos of somebody who is no member, they get no words
     that only others have: neither added tags nor the sentences of the models."""
@@ -74,11 +74,11 @@ def page(pipe, user: UUID, trip: str, skip: int = 0, unsure: bool = False, membe
                    for who, a in detect.current(conn, m).items() if shown is None or who in shown}
     split = {m for m, a in said.items() if a and "person" not in a and (not (now := detect.labels(a).get("activity", {})).get("yes") or now.get("maybe"))}
     total, rows = len(rows), [r for r in rows if not unsure or r[0] in split]
-    if order == "new":
+    if order == "time~":
         rows = rows[::-1]
-    elif order == "moment":
+    elif order in ("moment", "moment~"):
         weight = dict(conn.execute("SELECT m, max(c.weight) FROM almanac.caption c, unnest(c.moments) m WHERE c.kind='occasion' AND m = ANY(%s) GROUP BY 1", ([r[0] for r in rows],)).fetchall())
-        rows = sorted(rows, key=lambda r: -float(weight.get(r[0]) or 0))
+        rows = sorted(rows, key=lambda r: float(weight.get(r[0]) or 0) * (1 if order == "moment~" else -1))
     here = rows[skip:skip + PAGE]
     photos = defaultdict(list)
     for m, a, behind in conn.execute("SELECT moment_id, asset_id, behind FROM almanac.moment_asset WHERE moment_id = ANY(%s) AND left_out IS NULL ORDER BY position", ([r[0] for r in here],)):

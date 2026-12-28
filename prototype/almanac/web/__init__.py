@@ -80,6 +80,10 @@ class Site:
                                                            "WHERE t.source <> 'album' AND %s = ANY(t.members)", (self.user,))}
         return {m for m in members if self.pipe.cloud_allowed(m)}
 
+    def may_judge(self) -> set[UUID]:
+        """Whose held-back photos this person has a word on: also their own if these never go to a model, since albums need it too."""
+        return self.may_send() | {self.user}
+
     def sets(self) -> list[dict]:
         rows = self.pipe.conn.execute("""
             SELECT m.id, m.sheet_sha, m.owner_id, m.context, to_char(m.starts_at AT TIME ZONE 'UTC', 'FMDay, FMDD FMMonth YYYY, HH24:MI'), m.upload = 'allowed' AND m.allowed_sha = m.sheet_sha
@@ -337,8 +341,8 @@ class Site:
         if kind == "held" and re.fullmatch(r"[0-9a-f-]{36}", key):
             asset = UUID(key)
             row = self.pipe.conn.execute("SELECT m.owner_id FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id "
-                                         "WHERE a.asset_id=%s AND a.left_out IN ('maybe private','screenshot','document')", (asset,)).fetchone()
-            if not row or row[0] not in self.may_send() or not self.pipe.db.visible_to(self.user, [asset]):
+                                         "WHERE a.asset_id=%s AND (a.left_out IN ('maybe private','screenshot','document') OR a.left_out = 'kept private' AND m.owner_id=%s)", (asset, self.user)).fetchone()
+            if not row or row[0] not in self.may_judge() or not self.pipe.db.visible_to(self.user, [asset]):
                 return None
             path = self.pipe.db.thumbnails([asset])[0]
             path = path and map_path(path, self.pipe.settings.path_map)
@@ -695,17 +699,28 @@ class Site:
             allow = {m: sha for m, sha in allow.items() if m in can}
             self.pipe.work = work.sending(self.pipe.conn)  # a run that waits for this look takes them along
             return {"queued": self.pipe.look(self.may_send(), allow, refuse, by=self.user, told=told), **self.progress()}
+        if path == "held" and (tid := body.get("trip")):
+            if not any(self.user in g.members and self._may(g, str(tid), "save") for g in self.groups):
+                raise ValueError("not a trip of yours")
+            return self.pipe.held(self.user, self.may_judge(), None, 0, order="time", trip=str(tid))
         if path == "held":
-            return self.pipe.held(self.user, self.may_send(), body.get("pile"), max(0, int(body.get("skip") or 0)), order=str(body.get("order") or "likely"))
+            return self.pipe.held(self.user, self.may_judge(), body.get("pile"), max(0, int(body.get("skip") or 0)), order=str(body.get("order") or "likely"))
         if path == "review":
             fine, keep = ([UUID(x) for x in body[k]] for k in ("fine", "keep"))
             seen = self.pipe.db.visible_to(self.user, [*fine, *keep])
             fine, keep = ([str(x) for x in v if x in seen] for v in (fine, keep))
-            return {"done": self.pipe.review(self.may_send(), fine, keep)}
+            return {"done": self.pipe.review(self.may_judge(), fine, keep, self.user)}
         if path == "build":
+            some = []
+            if tid := body.get("trip"):
+                if not any(self.user in g.members and self._may(g, str(tid), "save") for g in self.groups):
+                    raise ValueError("not a trip of yours")
+                if self.building is not None and self.building.poll() is None:
+                    raise ValueError("photos are being sorted already: please try again in a minute")
+                some = ["--trip", str(tid)]
             if self.build_command and (self.building is None or self.building.poll() is not None):
                 self.pipe._libraries.clear()
-                self.building = subprocess.Popen(self.build_command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.building = subprocess.Popen([*self.build_command, *some], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return self.progress()
         if path == "trip":
             for g in self.groups:
@@ -909,7 +924,7 @@ def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str
                 return self.reply(200, got[0], got[1]) if got else self.reply(404)
             if rest in SHOWN:
                 self.answer(lambda: getattr(people.site(user), rest)(), people.lock)
-            elif rest in ("home", "people", "counted", "usage", "queue"):
+            elif rest in ("home", "people", "counted", "reach", "usage", "queue"):
                 self.answer(lambda: getattr(people.admin(user), rest)(), people.office_lock)
             elif rest.endswith(".jpg"):
                 with people.lock:
