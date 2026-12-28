@@ -472,7 +472,8 @@ def test_a_sort_steps_aside_for_a_run_and_says_how_far_it_is(world, admin, monke
     assert not step(1, 3, "somebody else")
     monkeypatch.setattr(work, "stuck", lambda conn: True)
     assert step(1, 3, "somebody else")
-    monkeypatch.setattr(watch, "TURN", 0)
+    assert watch.SORT_TURN >= 300
+    monkeypatch.setattr(watch, "SORT_TURN", 0)
     assert not step(1, 3, "somebody else"), "the run may be waiting for the runner"
     work.alive(world.conn, "runner", {"writes": False})
     assert "sorting" not in admin.home()["services"]["runner"]

@@ -307,7 +307,7 @@ class Pipeline:
         # Screenshots and documents are never memories, unless a person said this one is.
         text = self.db.text_lengths(owner, self.settings.date_floor)
         named = np.array([segment.stray(f, True, True) == "screenshot" for f in r["file"]], bool)
-        kind, sure = self.tagger.not_a_memory(p.vecs, np.array([text.get(i, 0) for i in ids]), np.array([bool(m) for m in r["make"]]) | album)
+        kind, sure = self.tagger.not_a_memory(p.vecs, np.array([text.get(i, 0) for i in ids]), np.array([bool(m) for m in r["make"]]))
         never = {i: "screenshot" if named[i] else kind[i] or "document" for i in range(len(p)) if said.get(ids[i]) is None
                  and (named[i] or kind[i] or private[i] and looks[i] in PAPER_LABELS and score[i] > HOLD)}
         sure = np.where(named, 1.0, sure)
