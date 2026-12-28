@@ -36,10 +36,18 @@ def over(settings: Settings, conn: psycopg.Connection) -> Settings:
     floor = since if now.get("start") else min(settings.date_floor, since)
     if "cloud" in now:
         settings = replace(settings, consent_mode=ConsentMode.OPT_OUT if now["cloud"] else ConsentMode.OPT_IN, every_hours=now["every_hours"], everybody=now["everybody"], score_all=now["score"])
-    return replace(settings, date_floor=floor, budget_usd=now.get("budget", settings.budget_usd), auto=now.get("auto"),
+    return replace(settings, date_floor=floor, budget_usd=now.get("budget", settings.budget_usd) + grown(now), budget_monthly=now.get("budget_monthly", 0.0), auto=now.get("auto"),
                    least=now.get("least"), longest=now.get("longest", settings.longest), keys=now.get("keys", settings.keys), album_owner=now.get("album_owner", settings.album_owner), send_shared=now.get("send_shared", settings.send_shared), write_back=now.get("write_back", settings.write_back),
                    admins_lend=now.get("admins_lend", settings.admins_lend), open_words=now.get("open_words", settings.open_words),
                    **{k: now.get(k, getattr(settings, k)) for k in ("same_people", "join_faces", "album_else", "db_write", "gets", "guest_upload", "mail_to", "near", "pairs_every", "look_every", "write_every")}, auto_add=tuple(now.get("auto_add", settings.auto_add)))
+
+
+def grown(now: dict, today: date | None = None) -> float:
+    """What the months since somebody set the budget have added to it."""
+    if not now.get("budget_monthly"):
+        return 0.0
+    today, then = today or date.today(), date.fromisoformat(now["budget_from"])
+    return max(0, (today.year - then.year) * 12 + today.month - then.month) * now["budget_monthly"]
 
 
 def recent(settings: Settings, conn: psycopg.Connection) -> date:
@@ -98,13 +106,15 @@ def put(conn: psycopg.Connection, by: UUID | None, **some) -> None:
 
 
 def spending(conn: psycopg.Connection, settings: Settings, by: UUID, body: dict, to: list[str]) -> None:
-    """The budget for everything together, and whether new photos are worked on without asking: {"budget", "auto": None or {"usd", "to", "unseen", "since"}}."""
+    """The budget for everything together, and whether new photos are worked on without asking: {"budget", "monthly": added to it every month, "auto": None or {"usd", "to", "unseen", "since"}}."""
     fine = lambda x: type(x) in (int, float) and 0 <= x < 100000
     auto = body.get("auto")
     if not fine(body.get("budget")):
         raise ValueError("the budget is an amount in USD")
+    if not fine(monthly := body.get("monthly", settings.budget_monthly)):
+        raise ValueError("what a month adds is an amount in USD")
     if auto is not None:
         if set(auto) != {"usd", "to", "unseen", "since"} or not fine(auto["usd"]) or type(auto["unseen"]) is not bool or sorted(auto["to"]) != sorted(to):
             raise ValueError("who gets the pictures, or a choice, has changed: please load the page again")
         date.fromisoformat(auto["since"])
-    put(conn, by, budget=float(body["budget"]), auto=auto)
+    put(conn, by, budget=float(body["budget"]), budget_monthly=float(monthly), budget_from=date.today().isoformat(), auto=auto)

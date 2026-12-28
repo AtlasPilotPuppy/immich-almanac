@@ -95,6 +95,9 @@ class ImmichDB:
             self.settle(here, gone)
         return [r for r in rows if r[5] not in there and not r[6]]
 
+    def admins(self) -> set[UUID]:
+        return {u for u, in self.conn.execute('SELECT id FROM public."user" WHERE "isAdmin" AND "deletedAt" IS NULL')}
+
     def is_admin(self, user: UUID) -> bool:
         return bool(self.conn.execute('SELECT 1 FROM public."user" WHERE id=%s AND "isAdmin" AND "deletedAt" IS NULL', (user,)).fetchone())
 

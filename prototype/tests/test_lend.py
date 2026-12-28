@@ -309,7 +309,7 @@ def test_a_run_waits_for_its_time_and_then_starts_by_itself(there):
     world, *_ = there
     pipe = world.pipe
     wid = runs.new(pipe, world.a, {"since": "2023-05-01", "until": None, "people": [str(world.a)], "steps": ["score"], "way": "now", "look": False})
-    run = lambda: runs.current(world.conn)
+    run = lambda: runs.opened(world.conn)[0]
     world.conn.execute("UPDATE almanac.work SET state='ready' WHERE id=%s", (wid,))
     to = sorted(runs.to(pipe, run()))
     with pytest.raises(ValueError, match="30 days"):

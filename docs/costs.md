@@ -41,7 +41,7 @@ $1.04 per 1,000 photos.
 - **The start of the question is kept by the provider.** Everything that is the same for each request comes first, and is marked (`marks_cache`). Without
   the mark OpenAI kept the whole request, photo and all, at 1.25 times the price: $3.73 for 1,000 sheets. With it 80% of the tokens cost a twentieth: $1.08.
 - **Enough at a time.** A run that starts by itself waits until enough new photos of all people together have come (`least`: automatic, or chosen on
-  the page), or until the first has waited for so many days (`longest`). Every run has a limit of its own: see [the console](console.md).
+  the page), or until the first has waited for so many days (`longest`). Every run has a limit of its own, and every person a pool of credits: see [the console](console.md#credits).
 - **The dearest model writes for special trips only,** and as many key pictures as the trip is special: the root of its days, 2 for each big day and each
   occasion with a birthday, feast or ceremony, up to 6 for standout moments and up to 3 for occasions with one's own people (`compose.rank`). A quiet weekend gets one or
   two, by Terra; a great journey up to 30, by Sol. A person can change the number for each trip, and an admin for everybody.

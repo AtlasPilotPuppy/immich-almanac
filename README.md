@@ -30,7 +30,8 @@ to what is sent and what it may cost.
 | Held back always | screenshots, documents, and what a local filter takes for private. That filter is no guarantee: it is why you can look at each sheet first |
 
 Any service that speaks the OpenAI chat format works; the example uses OpenAI and Fireworks. Once everything is sorted, expect about **$100 per million images
-in the library**, and only new photos after that ([costs](docs/costs.md)). Every run shows its price first and has a limit. Each person says yes or no to the cloud for their own photos.
+in the library**, and only new photos after that ([costs](docs/costs.md)). Every run shows its price first and has a limit.
+People start paid work with credits a manager gives them, and ask when they need more ([credits](docs/console.md#credits)). Each person says yes or no to the cloud for their own photos.
 Read [security and privacy](docs/security-privacy.md) before you switch it on for others.
 
 ## What you need
@@ -46,7 +47,7 @@ Read [security and privacy](docs/security-privacy.md) before you switch it on fo
 | Read | For |
 |---|---|
 | [Walkthrough](docs/walkthrough.md) | from a photo to a caption, step by step |
-| [The console](docs/console.md) | the pages, signing in, runs and their limits |
+| [The console](docs/console.md) | the pages, signing in, runs and their limits, credits |
 | [Architecture](docs/architecture.md), [data model](docs/data-model.md) | components, rules, tables |
 | [Pipeline specs](docs/pipeline/), [decisions](docs/decisions/) | what each stage does, and why |
 | [Research](docs/research/) | Immich, providers, prior art, quality signals |

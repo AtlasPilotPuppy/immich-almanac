@@ -61,7 +61,9 @@ docker logs almanac-page
 
 1. **Library check**: what is missing in your library.
 2. **About you**: who lives with you, and whether your photos may go to a model.
-3. **Settings**: from which day on, and the budget.
+3. **Settings**: from which day on, and the budget. It covers everybody together and can grow each month.
+   Whoever you let in has no credits at first: give them some under **People**, or approve what they ask for under **Requests**. Leave room in the
+   budget for work that starts by itself: it never uses what people were given.
 4. **About you**, further down: your Immich key, needed to make albums. The page names the rights it needs; a key that may do more is refused.
 5. **Runs**: plan one. Sorting is free, and you see the price before anything is sent.
 

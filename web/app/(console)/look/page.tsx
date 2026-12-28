@@ -8,6 +8,7 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Bar, Intro, Loading, Nothing, Tile } from "@/components/bits";
 import { Warn } from "@/components/run";
+import { Left } from "@/components/credits";
 import { tell, useHome } from "@/lib/api";
 import { count, list, nice, num, usd } from "@/lib/format";
 import { root, useMe, useSheets, useTrips, waiting, type Sheet } from "@/lib/site";
@@ -35,7 +36,7 @@ export default function Look() {
         <Card key={k}><CardHeader><CardTitle>{t?.title ?? "Other occasions"}</CardTitle><CardDescription>{count(l.length, "occasion")} {l.length === 1 ? "waits" : "wait"} for you{t?.looked_at ? `. ${num(t.looked_at)} of this trip ${t.looked_at === 1 ? "was" : "were"} looked at before` : ""}.</CardDescription><CardAction><Button variant="outline" size="sm" onClick={() => flip(l.map((s) => s.id), !every)}>{every ? "Allow these again" : "Keep all of these here"}</Button></CardAction></CardHeader>
           <CardContent className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{l.map((s) => <Tile key={s.id} src={`/api/sheets/${s.id}.jpg?${s.sha.slice(0, 8)}`} alt={`Contact sheet: ${say(s)}`} on={hold.includes(s.id)} mark="Stays here" note={say(s)} onClick={() => flip([s.id], !hold.includes(s.id))} />)}</CardContent></Card>); })}
       <Bar><Button disabled={busy} onClick={send}>{busy ? <Loader2 className="animate-spin" /> : <Send />}{go.length ? `Allow ${count(go.length, "sheet")}` : `Keep ${count(stay.length, "sheet")} here`}{go.length > 0 && stay.length > 0 && `, keep ${num(stay.length)} here`}</Button>
-        {go.length > 0 && <span className="text-sm text-muted-foreground">To label them costs {usd(go.length * me.routes[me.route].usd)}. {usd(Math.max(0, home.budget - home.spent))} is left in the budget.</span>}</Bar>
+        {go.length > 0 && <span className="text-sm text-muted-foreground">To label them costs {usd(go.length * me.routes[me.route].usd)}. <Left p={home.money} /></span>}</Bar>
     </div>
   );
 }

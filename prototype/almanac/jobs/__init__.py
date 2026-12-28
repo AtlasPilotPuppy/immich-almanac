@@ -26,16 +26,17 @@ class NotReady(RuntimeError):
 class Queue:
     """Expects an autocommit connection: every method is one short transaction."""
 
-    def __init__(self, conn: psycopg.Connection, work: int | None = None):
-        """work: the run that new jobs belong to. They are handed out only while it is being sent."""
-        self.conn, self.work = conn, work
+    def __init__(self, conn: psycopg.Connection, work: int | None = None, payer: UUID | None = None):
+        """work: the run that new jobs belong to. They are handed out only while it is being sent. payer: whose credits they use outside a run."""
+        self.conn, self.work, self.payer = conn, work, payer
 
     def enqueue(self, kind: str, key: str, payload: dict | None = None, priority: int = 0, again: bool = False) -> bool:
-        """again: a person asked once more, so a finished or dead job runs again. One that waits outside this run joins it."""
+        """again: a person asked once more, so a finished or dead job runs again. One that waits outside this run joins it, and whoever asks last pays."""
         cur = self.conn.execute(
-            "INSERT INTO almanac.job AS j (kind, key, payload, priority, work_id) VALUES (%s,%s,%s,%s,%s) "
-            "ON CONFLICT (kind, key) DO UPDATE SET state='queued', attempts=0, run_after=now(), last_error=NULL, payload=excluded.payload, work_id=excluded.work_id "
-            "WHERE %s AND (j.state IN ('done','dead') OR j.state='queued' AND j.work_id IS DISTINCT FROM excluded.work_id AND excluded.work_id IS NOT NULL)", (kind, key, Jsonb(payload or {}), priority, self.work, again))
+            "INSERT INTO almanac.job AS j (kind, key, payload, priority, work_id, payer) VALUES (%s,%s,%s,%s,%s,%s) "
+            "ON CONFLICT (kind, key) DO UPDATE SET state='queued', attempts=0, run_after=now(), last_error=NULL, payload=excluded.payload, work_id=excluded.work_id, payer=excluded.payer "
+            "WHERE %s AND (j.state IN ('done','dead') OR j.state='queued' AND j.work_id IS DISTINCT FROM excluded.work_id AND excluded.work_id IS NOT NULL "
+            "OR j.state='queued' AND j.work_id IS NULL AND excluded.payer IS NOT NULL AND j.payer IS DISTINCT FROM excluded.payer)", (kind, key, Jsonb(payload or {}), priority, self.work, self.payer, again))
         return cur.rowcount == 1
 
     def claim(self, kind: str, lease_seconds: float = 300, stuck: tuple[str, ...] = ()) -> Job | None:

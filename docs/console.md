@@ -6,7 +6,8 @@ server: it starts work, shows what it costs and how far it is. Of other people i
 ## Who may use it
 
 - The first person is named when the page is started (`almanac serve --user`). They need not be an admin of Immich.
-- They let others in by name, on the People page. There is one kind of access: everybody may do the same, except letting others in.
+- They let others in by name, on the People page. Everybody let in may look, choose, rate and name.
+  What costs money is paid with credits, and *managers* look after those (see [Credits](#credits)).
 - Everybody signs in the way they sign in to Immich (`almanac/web/access.py`): the page asks Immich which ways it offers, and shows the same. A password
   goes to Immich, which checks it, and is not kept. The button of a provider (OAuth) leads there and back through Immich, so Almanac needs no client of its
   own; the provider only has to know one more address to send people back to: `<address of this page>/signin/back`, added to Immich's client.
@@ -29,16 +30,20 @@ Everything that costs money belongs to a run (`almanac/work.py`, table `work`).
 | planned | on the page: which period, whose photos, which steps, who looks first. A first price at once, counted where libraries are sorted, else estimated | nothing |
 | sorting | the runner sorts what is not sorted yet, group by group. Broken off, it goes on where it was | nothing |
 | ready | the exact price, who gets what, and a limit in USD | nothing |
+| asked | it costs more than the credits of whoever started it, and waits for a manager | nothing |
+| line | another run is being sent; this one starts by itself when it is its turn | nothing |
 | sending | scores, then labels, then texts, since each step needs the one before | what the page named, to the providers it named |
-| paused | by an admin; at the limit; or because most answers fail | nothing |
+| look | contact sheets wait for somebody to look at them; other runs go on meanwhile | nothing |
+| paused | by whoever started it or a manager; at the limit; when the credits or the budget are used up; or because most answers fail | nothing |
 | done, stopped | what is done stays. What was not sent can be asked for again | nothing |
 
-- **One at a time**, and only what is new: a second run over the same period costs nothing for what is done.
+- **One is sent at a time.** Each person can plan one, and the others stand in line. Runs that start by themselves go last, and a manager can let one go first.
+- **Only what is new**: a second run over the same period costs nothing for what is done.
 - **The limit is kept by the ledger**, in the same transaction that books each call at its highest price. The budget for everything stands above it.
 - **The queue hands out jobs of a run only while it is being sent.** A job taken just before a pause is stopped by the ledger.
 - **A person's no to the cloud holds**, whatever an admin asks for.
 - **A trip belongs to the day it began**, so that a period never cuts one in two.
-- **Nothing paid starts by itself** unless an admin switches that on, with a limit for a month. Then the runner starts a run when enough new photos have
+- **Nothing paid starts by itself** unless a manager switches that on, with a limit for a month. Then the runner starts a run when enough new photos have
   come together. It is in the list like any other. Looking for new photos and sorting them is free, and goes on without it.
 
 "Who looks first?" matters when somebody works for others: they can only look at photos they can open in Immich. The others can be let in and look at
@@ -46,6 +51,24 @@ their own; or their sheets go after the local privacy filter without a look; or 
 
 **Only a person or a started run releases a contact sheet.** Sorting and drawing never do, whatever the settings file says. `looked_by` keeps whose eyes
 saw a sheet: a run that wants a look accepts nothing else, and stopping a run takes back what it had let go without one.
+
+## Credits
+
+Whoever starts something that asks a model pays for it with their credits (`almanac/credits.py`). Everything else is free.
+
+- **Managers** are the admins of Immich, the person who set the page up, and whoever those name on the People page. They need no credits: only the budget for
+  everything stops them. They give credits, answer requests, set the budget, and may pause or stop any run.
+- **A pool to use up.** A manager gives an amount to one person or to several at once and, if wanted, more on the first of each month. What is not used stays. Somebody new has nothing
+  until they are given something. An amount below zero takes some back.
+- **Not enough?** Then there is "Ask for approval" instead of the start button, with room for a note. The managers see the price, the dates, the number of photos and the note; the name of a
+  trip only if they were on it. With a yes the missing part is given (the price and a tenth more, or less if the manager says so) and it starts by itself. Without an answer a request ends after 30 days.
+- **The ledger checks each call** against the person's credits, the limit of the run and the budget, in one transaction. A run that has used up the credits pauses, and one can ask again.
+- **Work that starts by itself** uses nobody's credits. It has its own limit, and stops before it would use what people were given and have not spent.
+- **Given and not spent** stands next to what is left in the budget, with a warning when it is more. Credits promise nothing beyond the budget. The budget can grow by an amount each month too.
+- **Whose photos?** With credits one can work on one's own photos and on those of people whose trip photos are added for others anyway, on trips one was on. A person's no to the cloud stands above everything.
+- **Everything is written down**: who gave what, when and why. Each person sees their own list, managers all.
+- **Mails** go to managers about new requests (at most one an hour) and when 80% and 100% of the budget are used, and to whoever asked, with the answer. Each can be switched off per person. They
+  need the mail settings of Immich, and a key of the person they go to.
 
 ## Cheap steps often, dear steps seldom
 
@@ -88,6 +111,7 @@ The new pages are in `web/`: Next.js, exported as plain files, with shadcn/ui, R
 | Page | For |
 |---|---|
 | Overview, Runs, Costs, People | the work: what is going on, what it costs, who may come in |
+| Requests | what waits for a manager's yes, and what was answered; everybody else sees their own |
 | Rate photos | a slider for the quality, one for what a photo expresses, one for each detail |
 | Trips | proposals for albums, big moments near home under a tab of their own: name, text, photos, prints, number of key pictures |
 | Captions | what was written, and who writes |
@@ -137,7 +161,7 @@ The new pages are in `web/`: Next.js, exported as plain files, with shadcn/ui, R
   the other photos and the frames of the very same shot. Any of them can be compared side by side with the chosen one and taken instead, or both. "Stays out"
   can be filtered by reason, and "Whole moment" shows all photos of an occasion with the chosen ones marked. A score with ~ is not the photo's own: it is a
   guess, or taken from a photo that looks the same.
-- **Costs**: spending by day and step, by model, how the photos scored, and what a whole library would cost.
+- **Costs**: spending by day and step, by person (managers), one's own credits, by model, how the photos scored, and what a whole library would cost.
 - **Rate photos**: a slider for the quality, one for what it expresses, and one for each detail. A small mark shows what the server said, so that one
   corrects only where one disagrees. Keys 0 to 9, T for ten, N for next.
 - A colour belongs to a step (scoring, labels, texts) wherever it appears, and is never the only sign.

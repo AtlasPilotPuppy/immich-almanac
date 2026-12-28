@@ -10,7 +10,8 @@ import { Compare, Moment, others, Reason, REASONS, Strip, type Lost } from "@/co
 import { Choice, Glance, Legend, Score, Signs, State, Why, type For, type Pic } from "@/components/why";
 import { Viewer } from "@/components/viewer";
 import { toast } from "sonner";
-import { post, tell } from "@/lib/api";
+import { AskFor } from "@/components/credits";
+import { post, tell, useHome } from "@/lib/api";
 import { count, list, nice, num, usd } from "@/lib/format";
 import { useMe, type Trip } from "@/lib/site";
 import { cn } from "@/lib/utils";
@@ -37,6 +38,7 @@ export function Picks({ trip, changed, again, first, shut, open: person }: { fir
   const [own, setOwn] = useState<string | null>(null), [many, setMany] = useState(FIRST), [busy, setBusy] = useState(false), [tab, setTab] = useState("album"), [by, setBy] = useState("best"), [open, setOpen] = useState<string[]>([]), [judged, setJudged] = useState(0);
   // What was changed here stays in view, with its new state, until another tab is opened: so a wrong click is undone where it was made.
   const [stay, setStay] = useState<string[]>([]);
+  const { data: home } = useHome();
   const [spread, setSpread] = useState<string | null>(null), [versus, setVersus] = useState<{ top: string; n: number } | null>(null), [sheet, setSheet] = useState<string | null>(null), [why, setWhy] = useState<Lost | "">("");
   // The order stays while somebody goes through the photos, also when a choice takes one out of the tab.
   const [row, setRow] = useState<string[]>([]), big = own ?? first, setBig = (x: string | null) => { setOwn(x); if (x === null) { setRow([]); shut(); } };
@@ -45,9 +47,10 @@ export function Picks({ trip, changed, again, first, shut, open: person }: { fir
   if (error) return <p className="text-sm text-warn">{error.message}</p>;
   if (!p || !me) return <><Loading />{first && <Viewer src={`/api/hero/${trip.id}-${own ?? first}.jpg`} alt="Photo of this trip" go={go} at={`${line.indexOf(own ?? first) + 1} of ${line.length}`} close={() => setBig(null)} side={<Loading />} />}</>;
   const pick = async (id: string, chosen: For) => { if (!(await tell("pick", { photo: id, chosen }))) return; if (!stay.includes(id)) setStay([...stay, id]); const photos = p.photos.map((x) => (x.id === id ? { ...x, chosen, ...(chosen === null && { lost: { why: "you" as const, to: x.lost?.to ?? null } }), why: ["You chose it", ...x.why.slice(x.why[0] === "You chose it" ? 1 : 0)] } : x)); await mutate({ ...p, photos }, false); changed(photos.filter(inside).length, photos.filter((x) => x.chosen === "print").length); };
-  const score = async (body: object) => { setBusy(true); if (await tell("score", { trip: trip.id, ...body })) await mutate(); setBusy(false); };
+  const score = async (body: object) => { setBusy(true); const r = await tell("score", { trip: trip.id, ...body }); if (r) await mutate(); setBusy(false); return !!r; };
   const judge = async (id: string, x: object) => { if (await tell("pick", { photo: id, ...x })) { setJudged(judged + 1); await mutate(); } };
   const anew = async () => { setBusy(true); const r = await tell<{ trip: Trip }>("size", { trip: trip.id, n: trip.size.wish }); if (r) { setJudged(0); await mutate(); again(r.trip); } setBusy(false); };
+  const cost = p.unscored * me.scoring.usd, price = Math.ceil(Math.max(cost * 1.1, cost + 0.05) * 100) / 100;
   const shown = p.photos.find((x) => x.id === big), to = list(me.scoring.to.map(nice)), at = new Map(p.photos.map((x) => [x.id, x])), under = new Map<string, Pic[]>();
   p.photos.forEach((x) => { if (x.chosen === null && x.lost?.to && at.has(x.lost.to)) under.set(x.lost.to, [...(under.get(x.lost.to) ?? []), x]); });
   const pair = versus && at.get(versus.top), pile = (x: Pic) => (inside(x) || x.chosen === "more" ? others(x, under) : []), beside = (x: Pic) => { const w = x.lost?.to ? at.get(x.lost.to) : undefined; return w && { w, go: () => setVersus({ top: w.id, n: Math.max(0, pile(w).findIndex((o) => o.id === x.id)) }) }; };
@@ -57,7 +60,7 @@ export function Picks({ trip, changed, again, first, shut, open: person }: { fir
   const strip = (x: Pic, close?: () => void) => <Strip top={x} all={pile(x)} compare={(n) => setVersus({ top: x.id, n })} open={(id) => look([x], id)} moment={moment(x)} close={close} />;
   return (
     <div className="grid gap-4">
-      {p.unscored > 0 && me.scoring.to.length > 0 && <div className="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm"><p className="min-w-52 flex-1"><b className="font-medium">{count(p.unscored, "photo")} without a score.</b> <span className="text-muted-foreground">So far this server guesses. For a score, a small copy of each goes to {to}, with what was measured, the date, place and occasion{me.scoring.what.endsWith("names") ? ", and first names" : ""}.</span></p><Button variant="outline" disabled={busy} onClick={() => score({ to: me.scoring.to, what: me.scoring.what })}>{busy && <Loader2 className="animate-spin" />}Score them for {p.unscored * me.scoring.usd < 0.01 ? "" : "about "}{usd(p.unscored * me.scoring.usd)}</Button></div>}
+      {p.unscored > 0 && me.scoring.to.length > 0 && <div className="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm"><p className="min-w-52 flex-1"><b className="font-medium">{count(p.unscored, "photo")} without a score.</b> <span className="text-muted-foreground">So far this server guesses. For a score, a small copy of each goes to {to}, with what was measured, the date, place and occasion{me.scoring.what.endsWith("names") ? ", and first names" : ""}.</span></p>{home && !home.money.manager && home.money.left < price ? <AskFor need={price} what={`scores for ${count(p.unscored, "photo")} of “${trip.title}”`} ask={(note) => score({ to: me.scoring.to, what: me.scoring.what, ask: true, note })} /> : <Button variant="outline" disabled={busy} onClick={() => score({ to: me.scoring.to, what: me.scoring.what })}>{busy && <Loader2 className="animate-spin" />}Score them for {p.unscored * me.scoring.usd < 0.01 ? "" : "about "}{usd(p.unscored * me.scoring.usd)}</Button>}</div>}
       {p.scoring > 0 && <div className="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm"><p className="flex-1">{count(p.scoring, "photo")} waiting for a score. The choice follows by itself.</p>{p.change && <Button variant="outline" disabled={busy} onClick={() => score({ stop: true })}>Do not send the rest</Button>}</div>}
       {p.paused > 0 && p.change && <div className="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm"><p className="flex-1">Somebody you share with stopped the scoring of {count(p.paused, "photo")} of yours, and can start it again.</p><Button variant="outline" disabled={busy} onClick={() => score({ stop: true })}>Only I may start it again</Button></div>}
       {judged > 0 && <div className="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm"><p className="flex-1">You changed scores, reasons or tags. What you chose yourself stays as it is; the rest can be chosen again with them, for free.</p><Button variant="outline" disabled={busy} onClick={anew}>{busy ? <Loader2 className="animate-spin" /> : <RefreshCw />}Choose again</Button></div>}

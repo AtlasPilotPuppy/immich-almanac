@@ -11,8 +11,9 @@ from uuid import UUID
 
 import psycopg
 
-from almanac import instance, known, late, lend, live, people as faces, profile, readers, work
+from almanac import credits, instance, known, late, lend, live, people as faces, profile, readers, work
 from almanac.jobs import Queue
+from almanac.ledger import Ledger
 from almanac.pipeline import Pipeline
 from almanac.publish import scores, stacks
 from almanac.similarity import raw
@@ -78,6 +79,16 @@ def look(pipe) -> None:
         pipe.recheck(u)
         score.use(pipe, u)
     known.plan(pipe)
+
+
+def money(pipe) -> None:
+    """What a new month brings, requests nobody answered, and mails about both and about the budget."""
+    c = pipe.conn
+    credits.monthly(c)
+    for key in credits.expire(c):
+        if key.startswith("run:"):
+            work.answered(pipe, int(key[4:]), False)
+    credits.tell(c, pipe.db.user_names(), pipe.settings.budget_usd, Ledger(c).spent())
 
 
 def pairs(conn, db, settings) -> int:
@@ -154,12 +165,12 @@ def run(settings, db, conn, every: int | None = None, once: bool = False, connec
         pipe.settings = instance.over(settings, conn)
         busy = work.tick(pipe, print) or straight(pipe, dsn)
         over = lambda last, seconds: last is None or time.monotonic() - last > (every or seconds)
-        run_, pay = work.current(conn), bool(pipe.settings.auto) and over(worked, pipe.settings.every_hours * 3600)
+        pay = bool(pipe.settings.auto) and over(worked, pipe.settings.every_hours * 3600) and not any(r["asked_by"] is None for r in work.opened(conn))
         # Sorting is free and does not wait for the paid work, nor for a run that waits for a person.
-        if (not run_ or run_["state"] in ("ready", "paused")) and (over(built, pipe.settings.look_every * 60) or pay and not run_):
+        if not work.busy(conn) and (over(built, pipe.settings.look_every * 60) or pay):
             pipe, built = Pipeline(settings, db, conn), time.monotonic()  # a new one each time: it remembers libraries
             build(pipe)
-            if pay and not run_:
+            if pay:
                 worked = time.monotonic()
                 busy = work.by_itself(pipe, people(pipe)) is not None
         if grew != (now := (built, conn.execute("SELECT max(ended_at) FROM almanac.work").fetchone()[0])):  # after new photos, scores or words
@@ -170,6 +181,7 @@ def run(settings, db, conn, every: int | None = None, once: bool = False, connec
             gets = now
         if time.monotonic() - looked > LOOK:
             look(pipe)
+            money(pipe)
             looked = time.monotonic()
         if once and not busy:
             return

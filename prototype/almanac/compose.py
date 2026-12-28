@@ -634,7 +634,7 @@ class Composer:
 
     def ask(self, root: str, voice: str, prompt: str, sample: dict[str, int] | None = None, kinds=ALL) -> int:
         """Queue the writing in one voice, and note when. sample: how many of each kind, spread over the trip; then albums are built on what is written already."""
-        queue, sent = Queue(self.conn, self.pipe.work), 0
+        queue, sent = Queue(self.conn, self.pipe.work, self.pipe.payer), 0
         for kind, i, model in self.missing(root, voice, prompt, sample, kinds):
             sent += queue.enqueue("caption", f"{i}:{model}:{voice}", {"caption": i, "model": model, "voice": voice, "prompt": prompt, "sample": bool(sample)}, again=True)
         if sent and not sample and self.settings.judge:
@@ -645,7 +645,7 @@ class Composer:
 
     def check(self, root: str, voice: str, prompt: str) -> int:
         """Queue a look by the judge at what is written in this voice and was never looked at."""
-        queue, sent = Queue(self.conn), 0
+        queue, sent = Queue(self.conn, None, self.pipe.payer), 0
         for i, variant, kind, version in self.conn.execute("SELECT c.id, t.variant, c.kind, t.prompt FROM almanac.caption c JOIN almanac.caption_text t ON t.caption_id = c.id "
                                                            "WHERE c.trip_id=%s AND t.voice=%s AND t.judged IS NULL ORDER BY c.kind <> 'occasion', c.position", (root, voice)).fetchall() if self.settings.judge else ():
             if version == captions.version(kind, prompt):

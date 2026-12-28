@@ -298,6 +298,11 @@ def do(conn, settings, key_of, payload: dict) -> None:
         if not key or not account:
             raise NotReady("there is no Immich key of this person yet" if account else "no mail account is set up yet")
         return mail.send(account, ImmichAPI(settings.immich_url, key).email(), "A test from Almanac", "Mail to guests works.\n")
+    if payload.get("body"):  # about credits, to somebody who has an account
+        key, account = key_of(UUID(payload["owner"])), post()
+        if not key or not account:
+            raise NotReady("there is no Immich key of this person yet" if account else "no mail account is set up yet")
+        return mail.send(account, ImmichAPI(settings.immich_url, key).email(), payload["subject"], payload["body"])
     if payload.get("member"):
         return _tell(conn, settings, key_of, payload["trip"], UUID(payload["member"]))
     i = UUID(payload["link"])

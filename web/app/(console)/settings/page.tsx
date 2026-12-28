@@ -38,16 +38,18 @@ function Start({ home, crowd, put }: { home: Home; crowd?: Person[]; put: (h: Ho
 }
 
 function Money({ home, put }: { home: Home; put: (h: Home) => void }) {
-  const [budget, setBudget] = useState(String(home.budget)), [auto, setAuto] = useState(home.auto), [busy, setBusy] = useState(false), to = list(home.to.map(nice));
+  const [budget, setBudget] = useState(String(home.budget)), [auto, setAuto] = useState(home.auto), [grow, setGrow] = useState(String(home.budget_monthly)), [busy, setBusy] = useState(false), to = list(home.to.map(nice));
   const field = (id: string, value: string, set: (v: string) => void) => <div className="relative w-32"><span className="absolute top-1/2 left-3 -translate-y-1/2 text-sm text-muted-foreground">$</span><Input id={id} type="number" min={0} step={0.01} value={value} onChange={(e) => set(e.target.value)} className="pl-6 tabular-nums" /></div>;
   return (
     <Card><CardHeader><CardTitle>Money</CardTitle><CardDescription>{usd(home.spent)} spent so far. Nothing is sent once the budget is reached.</CardDescription></CardHeader>
-      <CardContent className="grid gap-4"><div className="grid gap-1.5"><Label htmlFor="budget">Budget for everything together</Label>{field("budget", budget, setBudget)}</div>
+      <CardContent className="grid gap-4">{!home.money.manager && <p className="text-sm text-muted-foreground">A manager sets these. Your own credits are under <Link href="/costs" className="underline underline-offset-4">Costs</Link>.</p>}
+        <div className="flex flex-wrap gap-4"><div className="grid gap-1.5"><Label htmlFor="budget">Budget for everything together</Label>{field("budget", budget, setBudget)}</div><div className="grid gap-1.5"><Label htmlFor="grow">Added to it every month</Label>{field("grow", grow, setGrow)}</div></div>
+        <p className="text-xs text-muted-foreground">{+grow > 0 ? "It grows on the first of each month. What is not used stays." : "It stays as it is until somebody raises it."} How much of it each person can spend is set under <Link href="/people" className="underline underline-offset-4">People</Link>.</p>
         {+budget < home.spent && <Warn>This is less than what is spent already, so nothing more would be sent.</Warn>}
-        <Pick id="auto" about="Off: only runs you start cost anything. On: when enough new photos have come together, a run starts by itself and scores and labels them. When it also writes captions is set further down." control={<Switch id="auto" checked={!!auto} onCheckedChange={(v) => setAuto(v ? { usd: 5, to: home.to, unseen: !home.look_first, since: home.recent } : null)} />}>Work on new photos by itself</Pick>
+        <Pick id="auto" about="Off: only what people start costs anything. It uses nobody’s credits, and leaves alone what people were given. On: when enough new photos have come together, a run starts by itself and scores and labels them. When it also writes captions is set further down." control={<Switch id="auto" checked={!!auto} onCheckedChange={(v) => setAuto(v ? { usd: 5, to: home.to, unseen: !home.look_first, since: home.recent } : null)} />}>Work on new photos by itself</Pick>
         {auto && <div className="grid gap-4 border-l-2 pl-4"><div className="grid gap-1.5"><Label htmlFor="monthly">At most in 30 days</Label>{field("monthly", String(auto.usd), (v) => setAuto({ ...auto, usd: +v }))}</div>
           <Pick id="unseen" about={`They go to ${to} at once. Otherwise each one waits under Quick look.`} control={<Switch id="unseen" checked={auto.unseen} onCheckedChange={(unseen) => setAuto({ ...auto, unseen })} />}>Contact sheets go without anybody looking first</Pick></div>}</CardContent>
-      <CardFooter><Save off={budget === "" || (+budget === home.budget && same(auto, home.auto))} busy={busy} onClick={async () => { setBusy(true); const h = await tell<Home>("spending", { budget: +budget, auto: auto && { ...auto, to: home.to } }); setBusy(false); if (h) { put(h); toast.success("Saved."); } }} /></CardFooter></Card>
+      <CardFooter><Save off={!home.money.manager || budget === "" || grow === "" || (+budget === home.budget && +grow === home.budget_monthly && same(auto, home.auto))} busy={busy} onClick={async () => { setBusy(true); const h = await tell<Home>("spending", { budget: +budget, monthly: +grow, auto: auto && { ...auto, to: home.to } }); setBusy(false); if (h) { put(h); toast.success("Saved."); } }} /></CardFooter></Card>
   );
 }
 
@@ -99,7 +101,7 @@ export default function Page() {
     <div className="grid gap-4 md:gap-6">
       <Intro>These settings count for everybody on this server. What concerns only you is under About you.</Intro>
       <Start key={home.recent} home={home} crowd={crowd} put={put} />
-      <Money key={JSON.stringify([home.budget, home.auto])} home={home} put={put} />
+      <Money key={JSON.stringify([home.budget, home.budget_monthly, home.auto])} home={home} put={put} />
       <Defaults key={JSON.stringify(me.everyone)} me={me} writes={!!home.services.runner.writes} mail={!!home.services.worker.mail} put={(m) => { void mine(m, false); void mutate(); }} />
     </div>
   );

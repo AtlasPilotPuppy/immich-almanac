@@ -6,15 +6,19 @@ export type Price = {
   rows: { key: "score" | "label" | "occasion" | "photo_top" | "photo" | "album_top" | "album"; step: Step; what: string; by: string; n: number; of: string; usd: number; later: number }[];
   usd: number; later: number; trips: number; images: number; unsorted: number; to: string[]; exact: boolean; lost?: number; under_way?: number;
 };
+/** may: this person can change it. Of the runs of others somebody who does not manage gets only id, by, who, state and place. */
 export type Run = {
-  id: number; by: string | null; since: string; until: string | null; people: string[]; look: boolean;
-  state: "sorting" | "ready" | "sending" | "paused" | "done" | "stopped"; problem: string | null; error: string | null;
+  id: number; by: string | null; who: string | null; may: boolean; place: number | null; asked: { id: number; usd: number; note: string | null; at: string } | null; declined: string | null; since: string; until: string | null; people: string[]; look: boolean;
+  state: "sorting" | "ready" | "asked" | "line" | "sending" | "look" | "paused" | "done" | "stopped"; problem: string | null; error: string | null;
   limit: number | null; spent: number; to_look: number; skipped: { trip: string; title: string; why: string }[]; price: Price | null; sorted?: number; to_sort?: number; sorting?: string | null;
   asked_at: string; went_at: string | null; starts_at: string | null; ended_at: string | null;
   steps: { step: Step; laid: boolean; done: number; failed: number; of: number; usd: number; minutes: number | null }[];
 };
 type Service = { ok: boolean; ago: number | null; providers?: string[]; writes?: boolean; mail?: boolean };
+/** left: what this person can still spend, whatever ends it. For managers that is the budget; aside: given to others and not spent. trips: about how many that is enough for. */
 export type Home = {
+  money: { manager: boolean; names: boolean; left: number; given: number; monthly: number; mails: boolean; requests: number; trips: number | null; aside?: number };
+  budget_monthly: number; choose: string[];
   user: string; name: string; access: { first: string; allowed: string[] } | null; recent: string; runs: Run[];
   services: { runner: Service; worker: Service }; spent: number; month: number; budget: number;
   auto: { usd: number; to: string[]; unseen: boolean; since: string } | null;
@@ -32,6 +36,18 @@ export type Usage = {
 /** Every photo of the server once. usd: for what is still to send; older: a guess for the years not sorted yet. */
 export type Fate = "sent" | "to_send" | "repeat" | "no_memory" | "misdated" | "private" | "ordinary" | "weak" | "older" | "rest";
 export type Reach = { images: number; sorted: number; since: string; n: Partial<Record<Fate, number>>; usd: number; older: { send: number; usd: number } };
+
+export type Purse = { left: number; short: boolean; need: number };
+export type Asked = {
+  id: number; user: string; name: string; what: "run" | "write" | "score" | "credits"; usd: number; missing: number | null; note: string | null; state: "open" | "approved" | "declined" | "expired" | "withdrawn";
+  by: string | null; answer: string | null; problem: string | null; at: string; answered: string | null; n: number | null; trip: { id: string; title: string } | null;
+  run: { id: number; since: string; until: string | null; people: string[]; steps: Step[]; photos: number; trips: number | null } | null;
+};
+export type Money = {
+  people: { id: string; name: string; may: boolean; manager: boolean; always: boolean; mails: boolean; monthly: number; given: number; spent: number; left: number | null }[];
+  said: { user: string; name: string; usd: number; why: "given" | "monthly" | "approved"; by: string | null; note: string | null; at: string }[];
+  requests: Asked[]; itself?: number; before?: number;
+};
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -57,5 +73,7 @@ export async function tell<T>(path: string, body: unknown = {}): Promise<T | nul
 
 export const useApi = <T,>(path: string | null, options?: SWRConfiguration<T>) => useSWR<T, ApiError>(path, get, { revalidateOnFocus: false, ...options });
 export const useHome = () => useApi<Home>("home", { refreshInterval: (h) => (h?.runs.some((r) => r.state === "sending" || r.state === "sorting") ? 3000 : 15000), revalidateOnFocus: true });
-export const OPEN = ["sorting", "ready", "sending", "paused"];
-export const openRun = (h?: Home) => h?.runs.find((r) => OPEN.includes(r.state));
+export const OPEN = ["sorting", "ready", "asked", "line", "sending", "look", "paused"];
+/** Open runs this person can change: their own first, then what is being sent. */
+export const openRuns = (h?: Home) => (h?.runs ?? []).filter((r) => r.may && OPEN.includes(r.state)).sort((a, b) => +(b.by === h!.user) - +(a.by === h!.user) || +(b.state === "sending") - +(a.state === "sending") || b.id - a.id);
+export const openRun = (h?: Home): Run | undefined => openRuns(h)[0];

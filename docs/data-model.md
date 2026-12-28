@@ -44,6 +44,7 @@ Implemented in `contracts/migrations`:
 | `0050_weight_said` | `moment_weight`: how much an occasion matters by the word of a person |
 | `0051_known_there` | `known_there`: which person of Immich somebody named by hand is, in each library; `face_given`: faces given to them there, or waiting for it |
 | `0052_under_way` | `trip.open_until`: until when a trip counts as still going on; `live`: its album grows with it; `wrote_at`, `wrote_open`: when it was written about last, and whether that was before its end |
+| `0053_credits` | `money`: who manages, who gets mails, what comes each month; `credit`: each amount given, by whom and why; `request`: what waits for a yes; `payer` on runs, jobs and calls: whose credits they use |
 
 `moment` belongs to one owner, `trip` to a group (`members`). `answer` holds one row per moment and model, and
 `person` for a correction, which always wins. Ids are hashes of the owner or group and the first photo, so a

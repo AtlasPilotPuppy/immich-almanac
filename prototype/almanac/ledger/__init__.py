@@ -7,10 +7,14 @@ from uuid import UUID
 import psycopg
 from psycopg.types.json import Jsonb
 
+from almanac import credits
 from almanac.jobs import NotReady
 
 _BUDGET_LOCK = 0x616C6D62
 LIMIT = "the spending limit of this run is reached"
+CREDITS = "the credits of whoever started this are used up"
+BUDGET = "the budget of this server is used up"
+UNDER_WAY = "10 minutes"  # a call that is older is not coming back
 
 
 class BudgetExceeded(RuntimeError):
@@ -79,21 +83,35 @@ class Ledger:
 
     def reserve(self, budget: float, estimate: float, *, cache_key: str, tier: str, model: str,
                 owner_ids: list[UUID], work: int | None = None, job: int | None = None) -> int:
-        """Book the worst-case cost before calling, so parallel workers cannot overshoot. work: the run it belongs to, with a limit of its own."""
+        """Book the worst-case cost before calling, so parallel workers cannot overshoot. work: the run it belongs to, with a limit of its own;
+        else job says who pays. Close to a limit it waits until the calls under way are back: they cost less than was booked for them."""
         with self.conn.transaction():
             self.conn.execute("SELECT pg_advisory_xact_lock(%s)", (_BUDGET_LOCK,))
-            if self.spent() + estimate > budget:
-                raise BudgetExceeded(f"budget {budget:.2f} USD would be exceeded")
+            payer = left = None
             if work is not None:
-                state, left = self.conn.execute("SELECT state, limit_usd - (SELECT COALESCE(sum(cost_usd),0) FROM almanac.model_call WHERE work_id = w.id) FROM almanac.work w WHERE id=%s", (work,)).fetchone()
+                state, left, payer, itself = self.conn.execute("SELECT state, limit_usd - (SELECT COALESCE(sum(cost_usd),0) FROM almanac.model_call WHERE work_id = w.id), payer, asked_by IS NULL FROM almanac.work w WHERE id=%s", (work,)).fetchone()
                 if state != "sending":
                     raise NotReady("this run is not being sent now")
-                if left is not None and estimate > left:
-                    raise BudgetExceeded(LIMIT)
+                if itself:  # what people were given stays for them
+                    budget -= credits.aside(self.conn)
+            elif job is not None:
+                payer = (self.conn.execute("SELECT payer FROM almanac.job WHERE id=%s", (job,)).fetchone() or (None,))[0]
+            free = payer is not None and credits.manages(self.conn, payer)
+
+            def over(why, mine, value):
+                if self.conn.execute(f"SELECT 1 FROM almanac.model_call WHERE status='reserved' AND created_at > now() - interval '{UNDER_WAY}' AND {mine} LIMIT 1", value).fetchone():
+                    raise NotReady("the calls under way come back first")
+                raise BudgetExceeded(why)
+            if self.spent() + estimate > budget:
+                over(BUDGET, "true", ())
+            if left is not None and estimate > left:
+                over(LIMIT, "work_id=%s", (work,))
+            if payer is not None and not free and estimate > credits.balance(self.conn, payer):
+                over(CREDITS, "payer=%s", (payer,))
             return self.conn.execute(
-                "INSERT INTO almanac.model_call (cache_key, tier, model, owner_ids, status, cost_usd, work_id, job_id) "
-                "VALUES (%s,%s,%s,%s,'reserved',%s,%s,%s) RETURNING id",
-                (cache_key, tier, model, owner_ids, estimate, work, job)).fetchone()[0]
+                "INSERT INTO almanac.model_call (cache_key, tier, model, owner_ids, status, cost_usd, work_id, job_id, payer, uncounted) "
+                "VALUES (%s,%s,%s,%s,'reserved',%s,%s,%s,%s,%s) RETURNING id",
+                (cache_key, tier, model, owner_ids, estimate, work, job, payer, free)).fetchone()[0]
 
     def settle(self, call_id: int, status: str, cost: float | None = None, response: dict | None = None,
                input_tokens: int | None = None, output_tokens: int | None = None, cached: int = 0, problem: str | None = None) -> None:

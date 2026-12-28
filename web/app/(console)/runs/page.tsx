@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowRight, ChevronDown, CircleHelp, Loader2 } from "lucide-react";
+import { ArrowRight, ChevronDown, CircleHelp, Loader2, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -14,7 +14,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Pick } from "@/components/bits";
 import { PriceTable, RunCard, StateBadge } from "@/components/run";
-import { openRun, post, tell, useApi, useHome, type Home, type Person, type Price, type Step } from "@/lib/api";
+import { Left } from "@/components/credits";
+import { openRuns, post, tell, useApi, useHome, type Home, type Person, type Price, type Step } from "@/lib/api";
 import { RUN } from "@/lib/explain";
 import { always, count, from, inside, num, span, STEP, usd, when } from "@/lib/format";
 
@@ -28,7 +29,7 @@ function How() {
 }
 
 function Planner({ home, crowd }: { home: Home; crowd: Person[] }) {
-  const { mutate } = useHome(), who = (a: string, b: string | null) => crowd.filter((c) => c.cloud && inside(c.years, a, b)).map((c) => c.id);
+  const { mutate } = useHome(), who = (a: string, b: string | null) => crowd.filter((c) => c.cloud && home.choose.includes(c.id) && inside(c.years, a, b)).map((c) => c.id);
   const [period, setPeriod] = useState("recent"), [since, setSince] = useState(home.recent), [until, setUntil] = useState<string | null>(null);
   const [people, setPeople] = useState(() => who(home.recent, null)), [steps, setSteps] = useState<Step[]>(home.scoring ? ["score", "label", "write"] : ["label", "write"]), [look, setLook] = useState(home.look_first);
   const [price, setPrice] = useState<{ of: string; is: Price | string } | null>(null), [busy, setBusy] = useState(false);
@@ -42,7 +43,7 @@ function Planner({ home, crowd }: { home: Home; crowd: Person[] }) {
   const choose = (p: string) => { setPeriod(p); const [a, b] = p === "recent" ? [home.recent, null] : p === "old" ? ["1970-01-01", home.recent] : [since, until]; setSince(a); setUntil(b); setPeople(who(a, b)); };
   const flip = <T,>(l: T[], x: T, on: boolean) => (on ? [...l, x] : l.filter((y) => y !== x));
   const others = people.filter((i) => i !== home.user && !crowd.find((c) => c.id === home.user)?.partners.includes(i)).length, is = price?.of === scope ? price.is : null;
-  const some = crowd.filter((c) => c.images > 0);
+  const some = crowd.filter((c) => c.images > 0 && home.choose.includes(c.id));
   return (
     <div className="grid items-start gap-4 md:gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,26rem)]">
       <div className="grid gap-4 md:gap-6">
@@ -59,20 +60,27 @@ function Planner({ home, crowd }: { home: Home; crowd: Person[] }) {
       </div>
       <Card className="lg:sticky lg:top-20"><CardHeader><CardTitle>What it costs</CardTitle><CardDescription>{span(since || home.recent, until)} · {count(people.length, "person", "people")}</CardDescription></CardHeader>
         <CardContent className="grid gap-3">{!whole ? <p className="text-sm text-warn">{people.length ? "Choose at least one step." : "Choose at least one person."}</p> : is === null ? <><Skeleton className="h-8" /><Skeleton className="h-8" /><Skeleton className="h-8" /></> : typeof is === "string" ? <p className="text-sm text-destructive">{is}</p> : !is.rows.length ? <p className="text-sm">There is nothing left to do for these people and this period.</p> : <><PriceTable price={is} />
-          <p className="text-xs text-muted-foreground">{is.unsorted ? `A first estimate: ${num(is.unsorted)} of these ${num(is.images)} images are in libraries that are not sorted yet.` : `${num(is.images)} images, ${count(is.trips, "trip")}. Sorting looks for photos that are alike first, so the exact price is a little lower.`} {usd(Math.max(0, home.budget - home.spent))} is left in the budget. Sending by tomorrow is not built yet; its price is shown to compare. Open a line to see what it does.</p></>}</CardContent>
+          <p className="text-xs text-muted-foreground">{is.unsorted ? `A first estimate: ${num(is.unsorted)} of these ${num(is.images)} images are in libraries that are not sorted yet.` : `${num(is.images)} images, ${count(is.trips, "trip")}. Sorting looks for photos that are alike first, so the exact price is a little lower.`} <Left p={home.money} /> Sending by tomorrow is not built yet; its price is shown to compare. Open a line to see what it does.</p></>}</CardContent>
         <CardFooter className="grid gap-2"><Button size="lg" disabled={!whole || busy} onClick={async () => { setBusy(true); const h = await tell<Home>("run", { do: "new", scope: JSON.parse(scope) }); setBusy(false); if (h) { await mutate(h, false); scrollTo(0, 0); } }}>{busy && <Loader2 className="animate-spin" />}Sort and show the exact price<ArrowRight /></Button><p className="text-center text-xs text-muted-foreground">Free. Nothing is sent yet.</p></CardFooter></Card>
     </div>
   );
 }
 
+function More({ children }: { children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return open ? children : <Button variant="outline" className="justify-self-start" onClick={() => setOpen(true)}><Plus />Plan another run</Button>;
+}
+
 export default function Runs() {
-  const { data: home } = useHome(), { data: crowd } = useApi<Person[]>("people"), run = openRun(home);
-  if (!home || (!run && !crowd)) return <div className="grid gap-4"><Skeleton className="h-32" /><Skeleton className="h-80" /></div>;
-  const old = home.runs.filter((r) => r !== run);
+  const { data: home } = useHome(), { data: crowd } = useApi<Person[]>("people"), runs = openRuns(home);
+  if (!home || !crowd) return <div className="grid gap-4"><Skeleton className="h-32" /><Skeleton className="h-80" /></div>;
+  const old = home.runs.filter((r) => r.may && !runs.includes(r)), early = runs.some((r) => r.by === home.user && ["sorting", "ready", "asked"].includes(r.state)), others = home.runs.filter((r) => !r.may);
   return (
     <div className="grid gap-4 md:gap-6">
       <How />
-      {run ? <RunCard run={run} home={home} /> : <Planner home={home} crowd={crowd!} />}
+      {others.length > 0 && <p className="text-sm text-muted-foreground">{others.some((r) => r.state === "sending") ? "Somebody else’s run is being sent now. " : ""}{others.some((r) => r.state === "line") ? `${count(others.filter((r) => r.state === "line").length, "run")} of others in line. ` : ""}Yours waits for its turn and then starts by itself.</p>}
+      {runs.map((r) => <RunCard key={r.id} run={r} home={home} />)}
+      {!early && (runs.length ? <More><Planner home={home} crowd={crowd} /></More> : <Planner home={home} crowd={crowd} />)}
       {old.length > 0 && <Card><CardHeader><CardTitle>Earlier runs</CardTitle></CardHeader><CardContent><Table><TableHeader><TableRow><TableHead>Started</TableHead><TableHead>Period</TableHead><TableHead>How it ended</TableHead>{["People", "Done", "Failed", "Spent"].map((h) => <TableHead key={h} className="text-right">{h}</TableHead>)}</TableRow></TableHeader>
         <TableBody>{old.map((r) => <TableRow key={r.id}><TableCell>{when(r.asked_at)}</TableCell><TableCell>{span(r.since, r.until)}</TableCell><TableCell><StateBadge run={r} /> {r.problem}</TableCell>{[num(r.people.length), num(r.steps.reduce((a, s) => a + s.done, 0)), num(r.steps.reduce((a, s) => a + s.failed, 0)), usd(r.spent)].map((v, i) => <TableCell key={i} className="text-right tabular-nums">{v}</TableCell>)}</TableRow>)}</TableBody></Table></CardContent></Card>}
     </div>

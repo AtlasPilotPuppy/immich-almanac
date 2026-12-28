@@ -117,7 +117,7 @@ def lay_out(pipe, user: UUID, photos: list[tuple[UUID, UUID]], told: list[str], 
     craft = ask.technical(pipe, said, {i: p.kind for i, p in known.items()})
     same = {i: s for o in set(owner.values()) for s in pipe.library(o).shots() for i in s}
     barred = _stopped(conn, None if standing else user)
-    folder, queue, n = settings.data_dir / "score", Queue(conn, pipe.work), 0
+    folder, queue, n = settings.data_dir / "score", Queue(conn, pipe.work, pipe.payer), 0
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     def small(path):

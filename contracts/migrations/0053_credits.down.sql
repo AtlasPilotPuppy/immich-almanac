@@ -1,0 +1,10 @@
+UPDATE almanac.job SET state='dead', last_error='stopped on the page' WHERE state='queued' AND work_id IN (SELECT id FROM almanac.work WHERE state NOT IN ('done','stopped'));
+UPDATE almanac.work SET state='stopped', ended_at=now() WHERE state NOT IN ('done','stopped');
+DROP INDEX almanac.work_one_is_sent;
+ALTER TABLE almanac.work DROP CONSTRAINT work_state_check;
+ALTER TABLE almanac.work ADD CONSTRAINT work_state_check CHECK (state IN ('sorting','ready','sending','paused','done','stopped'));
+CREATE UNIQUE INDEX work_one_at_a_time ON almanac.work ((true)) WHERE state IN ('sorting','ready','sending','paused');
+ALTER TABLE almanac.work DROP COLUMN payer, DROP COLUMN only_of, DROP COLUMN lined_at, DROP COLUMN front;
+ALTER TABLE almanac.model_call DROP COLUMN payer, DROP COLUMN uncounted;
+ALTER TABLE almanac.job DROP COLUMN payer;
+DROP TABLE almanac.notice, almanac.credit, almanac.request, almanac.money;

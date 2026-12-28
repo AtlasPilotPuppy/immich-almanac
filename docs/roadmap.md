@@ -61,6 +61,11 @@ also at home (`Profile.closeness`). Next:
 - Make the Immich key at sign-in, with the person's yes, instead of asking them to paste one.
 - Learn from the prints and photos people take in and out.
 
+## Later: credits
+Built: credits, managers, requests and mails (see [the console](console.md#credits)). Still open:
+- Ask first before the texts of a trip with several people are written again. So far the page only says that everybody on it sees the new ones.
+- Settings that only a manager may change should be off for everybody else. So far the server refuses them after "Save".
+
 ## Later: photos of which Immich has lost the file
 Built: photos without a readable small copy are left out of albums and sheets and come back by themselves; the price says how many; a trip that
 cannot be prepared is passed over and named. Still open:

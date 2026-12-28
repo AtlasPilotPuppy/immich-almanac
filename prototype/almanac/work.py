@@ -1,12 +1,15 @@
-"""A piece of work an admin asks for on the page: which trips, of whom, which steps, and how much it may cost.
+"""A piece of work somebody asks for on the page: which trips, of whom, which steps, and how much it may cost.
 
     sorting   the runner sorts the libraries. Free, nothing leaves the server
-    ready     the price is on the page. Nothing is sent before an admin says so
+    ready     the price is on the page. Nothing is sent before whoever asked says so
+    asked     they do not have enough credits, and a manager was asked (almanac.credits)
+    line      it waits for its turn
     sending   the worker may take its jobs, up to the limit in USD
-    paused    by an admin, or because the limit is reached
+    look      it waits for people to look at contact sheets, while another run is sent
+    paused    by a person, or because the limit, the credits or the budget are used up
     done, stopped
 
-One at a time. The page only writes here; `tick`, called by the runner (almanac.watch), does the rest. The worker takes a job that belongs
+One is sent at a time. The page only writes here; `tick`, called by the runner (almanac.watch), does the rest. The worker takes a job that belongs
 to a piece of work only while that is being sent, and the ledger holds every call to its limit."""
 from __future__ import annotations
 
@@ -19,16 +22,18 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from almanac import captions, compose, costs, instance, lend, profile
+from almanac import captions, compose, costs, credits, instance, lend, profile
 from almanac.publish import albums
 
-from almanac.ledger import LIMIT, Ledger
+from almanac.ledger import BUDGET, CREDITS, LIMIT, Ledger
 from almanac.moments import describe
 from almanac.quality import score
 
 EPOCH = date(1970, 1, 1)
 STEPS = ("score", "label", "write")
-OPEN = ("sorting", "ready", "sending", "paused")
+EARLY = ("sorting", "ready", "asked")
+OPEN = (*EARLY, "line", "sending", "look", "paused")
+_LINE = 0x616C6D6C
 KINDS = {"score": ("score",), "label": ("detect",), "write": ("caption", "weigh")}
 MANY = 20   # so many failures, and more than successes: something is wrong, so the run pauses
 FAILS = 5   # so many trips that cannot be prepared, and more than a tenth: the run pauses too
@@ -37,13 +42,54 @@ CHECK = 60  # seconds between two looks at whether what waits may still be sent
 SHARES = {"score": 0.117, "label": 0.0113, "occasion": 0.0113, "photo_top": 0.0038, "photo": 0.0034, "album_top": 0.0017, "album": 0.0013}
 
 
-def current(conn) -> dict | None:
-    return conn.cursor(row_factory=dict_row).execute("SELECT * FROM almanac.work WHERE state = ANY(%s)", (list(OPEN),)).fetchone()
+def get(conn, wid: int) -> dict | None:
+    return conn.cursor(row_factory=dict_row).execute("SELECT * FROM almanac.work WHERE id=%s", (wid,)).fetchone()
 
 
-def sending(conn) -> int | None:
-    row = conn.execute("SELECT id FROM almanac.work WHERE state='sending'").fetchone()
+def opened(conn, *states: str) -> list[dict]:
+    return conn.cursor(row_factory=dict_row).execute("SELECT * FROM almanac.work WHERE state = ANY(%s) ORDER BY id", (list(states or OPEN),)).fetchall()
+
+
+def busy(conn) -> bool:
+    """The runner has something to do for a run, now or as soon as its turn comes."""
+    return bool(opened(conn, "sorting", "line", "sending"))
+
+
+def looks(conn, user: UUID) -> int | None:
+    """The run that waits for somebody to look at sheets, if this person's photos are part of it: it takes along, and pays for, what they allow."""
+    row = conn.execute("SELECT id FROM almanac.work WHERE state IN ('sending','look','line') AND look AND %s = ANY(people) ORDER BY state <> 'sending', id LIMIT 1", (user,)).fetchone()
     return row[0] if row else None
+
+
+# --- the line ---------------------------------------------------------------------------------------------------
+
+FIRST = "ORDER BY asked_by IS NULL, front DESC NULLS LAST, lined_at, id"  # what the server began by itself comes last
+
+
+def _turn(conn) -> None:
+    """The next in line is sent when nothing else is. A person does not wait for work that goes on by itself: that steps back into the line."""
+    with conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (_LINE,))
+        first = conn.execute(f"SELECT id, asked_by IS NULL FROM almanac.work WHERE state='line' {FIRST} LIMIT 1").fetchone()
+        now = conn.execute("SELECT id, asked_by IS NULL FROM almanac.work WHERE state='sending'").fetchone()
+        if not first or now and (first[1] or not now[1]):
+            return
+        if now:
+            conn.execute("UPDATE almanac.work SET state='line' WHERE id=%s", (now[0],))
+        conn.execute("UPDATE almanac.work SET state='sending', went_at=COALESCE(went_at, now()) WHERE id=%s", (first[0],))
+
+
+def _start(conn, wid: int, *states: str) -> bool:
+    done = conn.execute("UPDATE almanac.work SET state='line', lined_at=now(), starts_at=NULL, problem=NULL WHERE id=%s AND state = ANY(%s)", (wid, list(states))).rowcount
+    _turn(conn)
+    return done > 0
+
+
+def place(conn, wid: int) -> int:
+    """How many go before this one, with the one that is being sent."""
+    ids = [i for i, in conn.execute(f"SELECT id FROM almanac.work WHERE state='line' {FIRST}")]
+    person = conn.execute("SELECT 1 FROM almanac.work WHERE state='sending' AND asked_by IS NOT NULL").fetchone()
+    return (ids.index(wid) if wid in ids else 0) + bool(person)
 
 
 def spent(conn, wid: int) -> float:
@@ -52,8 +98,15 @@ def spent(conn, wid: int) -> float:
 
 # --- what an admin asks for ------------------------------------------------------------------------------------
 
-def scope(pipe, body: dict) -> dict:
-    """What came from the page, checked."""
+def may_choose(pipe, user: UUID) -> set[UUID]:
+    """Whose photos somebody may spend money on: managers everybody's, others their own and, on trips they were on, those of people whose trip
+    photos are added for the others anyway."""
+    known = set(pipe.db.user_names())
+    return known if credits.manages(pipe.conn, user) else known & {user, *lend.adding(pipe.conn, pipe.settings)}
+
+
+def scope(pipe, body: dict, user: UUID | None = None) -> dict:
+    """What came from the page, checked. user: who asks."""
     since, until = (date.fromisoformat(body[k]) if body.get(k) else None for k in ("since", "until"))
     known = set(pipe.db.user_names())
     people = sorted({UUID(str(x)) for x in body["people"]})
@@ -62,26 +115,31 @@ def scope(pipe, body: dict) -> dict:
         raise ValueError("the period ends before it begins")
     if not people or not set(people) <= known:
         raise ValueError("choose at least one person")
+    small = user is not None and not credits.manages(pipe.conn, user)
+    if small and not set(people) <= may_choose(pipe, user):
+        raise ValueError("only a manager can choose these people")
+    if small and since < pipe.settings.date_floor:
+        raise ValueError(f"photos before {pipe.settings.date_floor.isoformat()} are not sorted yet: a manager decides how far back this goes")
     if len(steps) != len(set(body["steps"])) or body.get("way", "now") not in ("now", "later") or type(body.get("look")) is not bool:
         raise ValueError("unknown choice")
-    return {"since": since, "until": until, "people": people, "steps": steps, "way": body.get("way", "now"), "look": body["look"]}
+    return {"since": since, "until": until, "people": people, "steps": steps, "way": body.get("way", "now"), "look": body["look"], "only_of": user if small else None}
 
 
 def new(pipe, by: UUID | None, body: dict) -> int:
-    what = scope(pipe, body)
+    what = scope(pipe, body, by)
     if what["way"] != "now":
         raise ValueError("sending by tomorrow is not built yet")
     with pipe.conn.transaction():
-        if current(pipe.conn):
-            raise ValueError("there is an open run already: finish or stop it first")
+        if any(r["asked_by"] == by for r in opened(pipe.conn, *EARLY)):
+            raise ValueError("you have a run that has not begun yet: start or cancel it first")
         if what["since"] < pipe.settings.date_floor:
             instance.put(pipe.conn, by, since=what["since"].isoformat())
-        return pipe.conn.execute("INSERT INTO almanac.work (asked_by, since, until, people, steps, way, look) VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id",
-                                 (by, *(what[k] for k in ("since", "until", "people", "steps", "way", "look")))).fetchone()[0]
+        return pipe.conn.execute("INSERT INTO almanac.work (asked_by, payer, since, until, people, steps, way, look, only_of) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                                 (by, by, *(what[k] for k in ("since", "until", "people", "steps", "way", "look", "only_of")))).fetchone()[0]
 
 
 def go(pipe, wid: int, limit: float, told: list[str], at: str | None = None) -> None:
-    """An admin's yes: to these providers, up to this much. at: not before this moment."""
+    """The yes: to these providers, up to this much. at: not before this moment."""
     when = datetime.fromisoformat(at) if at else None
     if when and (when.tzinfo is None or not when < datetime.now(when.tzinfo) + timedelta(days=30)):
         raise ValueError("a time within the next 30 days")
@@ -89,10 +147,55 @@ def go(pipe, wid: int, limit: float, told: list[str], at: str | None = None) -> 
     if set(to(pipe, run)) != set(told):
         raise ValueError("who gets the pictures has changed: please load the page again")
     _limit(pipe, run, limit)
+    _afford(pipe.conn, run, limit)
     if when:
         pipe.conn.execute("UPDATE almanac.work SET starts_at=%s, told=%s, problem=NULL WHERE id=%s AND state='ready'", (when, sorted(told), wid))
         return
-    pipe.conn.execute("UPDATE almanac.work SET state='sending', went_at=now(), starts_at=NULL, told=%s, problem=NULL WHERE id=%s AND state='ready'", (sorted(told), wid))
+    pipe.conn.execute("UPDATE almanac.work SET told=%s WHERE id=%s AND state='ready'", (sorted(told), wid))
+    _start(pipe.conn, wid, "ready")
+
+
+def _afford(conn, run: dict, limit) -> None:
+    if run["payer"] and limit is not None:
+        credits.afford(conn, run["payer"], round(limit - spent(conn, run["id"]), 2))
+
+
+def ask(pipe, wid: int, limit, told: list[str], note=None) -> None:
+    """More than whoever asked has: a manager is asked. For a run that has not begun, or one that is paused because the credits ran out."""
+    run = _of(pipe.conn, wid, "ready", "asked", "paused")
+    if set(to(pipe, run)) != set(told):
+        raise ValueError("who gets the pictures has changed: please load the page again")
+    _limit(pipe, run, limit)
+    usd = round(limit - spent(pipe.conn, wid), 2)
+    with pipe.conn.transaction():
+        credits.ask(pipe.conn, run["asked_by"], f"run:{wid}", usd, {"limit": limit}, note)
+        pipe.conn.execute("UPDATE almanac.work SET told=%s, starts_at=NULL, state=CASE WHEN state='ready' THEN 'asked' ELSE state END WHERE id=%s", (sorted(told), wid))
+
+
+def answered(pipe, wid: int, yes: bool) -> str | None:
+    """After a manager's word: it takes its place in the line, or goes back to whoever asked. Returns why it could not begin."""
+    run = get(pipe.conn, wid)
+    if not run or run["state"] not in ("asked", "paused"):
+        return "the run has ended meanwhile" if yes else None
+    why = None
+    if yes and set(to(pipe, run)) != set(run["told"]):
+        why = "who gets the pictures has changed: please start it again"
+    elif yes and (mine := credits.left(pipe.conn, run["payer"])) is not None:  # a manager may have given less than was asked for
+        most = round(spent(pipe.conn, wid) + int(mine * 100) / 100, 2)
+        if mine < 0.01:
+            why = credits.SHORT
+        elif float(run["limit_usd"]) > most:
+            pipe.conn.execute("UPDATE almanac.work SET limit_usd=%s WHERE id=%s", (most, wid))
+    if yes and not why:
+        _again(pipe.conn, wid)
+        _start(pipe.conn, wid, "asked", "paused")
+    else:
+        pipe.conn.execute("UPDATE almanac.work SET state='ready', problem=%s WHERE id=%s AND state='asked'", (why, wid))
+    return why
+
+
+def _again(conn, wid: int) -> None:
+    conn.execute("UPDATE almanac.job SET run_after=now(), last_error=NULL WHERE work_id=%s AND state='queued'", (wid,))
 
 
 def _limit(pipe, run: dict, limit) -> None:
@@ -104,39 +207,47 @@ def _limit(pipe, run: dict, limit) -> None:
 
 
 def change(pipe, wid: int, do: str, limit=None) -> None:
-    """pause, resume (with a new limit if there is one), stop, retry what failed, or go on without the sheets nobody has looked at."""
+    """pause, resume (with a new limit if there is one), stop, retry what failed, go on without the sheets nobody has looked at, or to the front of the line."""
     c = pipe.conn
     if do == "pause":
-        _of(c, wid, "sending")
-        c.execute("UPDATE almanac.work SET state='paused', problem=NULL WHERE id=%s AND state='sending'", (wid,))
+        _of(c, wid, "sending", "line", "look")
+        c.execute("UPDATE almanac.work SET state='paused', problem=NULL WHERE id=%s AND state IN ('sending','line','look')", (wid,))
+        _turn(c)
     elif do == "resume":
         run = _of(c, wid, "paused")
         if limit is not None:
             _limit(pipe, run, limit)
-        c.execute("UPDATE almanac.job SET run_after=now(), last_error=NULL WHERE work_id=%s AND state='queued'", (wid,))
+            _afford(c, run, limit)
+        _again(c, wid)
+        c.execute("UPDATE almanac.request SET state='withdrawn', answered_at=now() WHERE key=%s AND state='open'", (f"run:{wid}",))
         if run["problem"] == "most answers failed":
             _note(c, run, insist=True)
-        c.execute("UPDATE almanac.work SET state='sending', problem=NULL WHERE id=%s AND state='paused'", (wid,))
+        _start(c, wid, "paused")
     elif do == "retry":
-        _of(c, wid, "sending", "paused")
+        _of(c, wid, "sending", "line", "look", "paused")
         c.execute("UPDATE almanac.job SET state='queued', attempts=0, run_after=now(), last_error=NULL WHERE work_id=%s AND state='dead'", (wid,))
     elif do == "go on":
-        run = _of(c, wid, "sending")
-        _note(c, run, unlooked=True)
+        _note(c, _of(c, wid, "sending", "line", "look"), unlooked=True)
+    elif do == "front":
+        _of(c, wid, "line")
+        c.execute("UPDATE almanac.work SET front=now() WHERE id=%s", (wid,))
+        _turn(c)
     elif do == "stop":
         _of(c, wid, *OPEN)
         with c.transaction():
             c.execute("UPDATE almanac.work SET state='stopped', ended_at=now() WHERE id=%s", (wid,))
+            c.execute("UPDATE almanac.request SET state='withdrawn', answered_at=now() WHERE key=%s AND state='open'", (f"run:{wid}",))
             left = c.execute("UPDATE almanac.job SET state='dead', last_error='stopped on the page' WHERE work_id=%s AND state='queued' RETURNING kind, payload", (wid,)).fetchall()
             score.drop(pipe, [UUID(p["photo"]) for kind, p in left if kind == "score"])
             _unlook(c, [m for m, in c.execute("SELECT DISTINCT payload->>'moment' FROM almanac.job WHERE work_id=%s AND kind='detect' AND state <> 'done'", (wid,))])
+        _turn(c)
     else:
         raise ValueError("unknown action")
 
 
 def _of(conn, wid: int, *states: str) -> dict:
-    run = current(conn)
-    if not run or run["id"] != wid or run["state"] not in states:
+    run = get(conn, wid)
+    if not run or run["state"] not in states:
         raise ValueError("this run has moved on: please look again")
     return run
 
@@ -163,7 +274,8 @@ def to(pipe, run: dict) -> list[str]:
 def roots(conn, run: dict) -> list[str]:
     """The trips it is about, newest first, also those whose album is made: those that began in the period, with somebody of these people on them."""
     return [t for t, in conn.execute("SELECT id FROM almanac.trip WHERE parent IS NULL AND source <> 'album' AND status <> 'refused' AND members && %s::uuid[] AND first_day >= %s "
-                                     "AND (%s::date IS NULL OR first_day < %s) ORDER BY first_day DESC, id", (run["people"], run["since"], run["until"], run["until"]))]
+                                     "AND (%s::date IS NULL OR first_day < %s) AND (%s::uuid IS NULL OR %s = ANY(members)) ORDER BY first_day DESC, id",
+                                     (run["people"], run["since"], run["until"], run["until"], run.get("only_of"), run.get("only_of")))]
 
 
 def under_way(conn, trips: list[str]) -> set[str]:
@@ -237,12 +349,25 @@ def price(pipe, run: dict, exact: bool = False) -> dict:
 
 def tick(pipe, report=lambda *_: None) -> bool:
     """One step on. False: there is nothing to do until somebody or something else has moved."""
-    run = current(pipe.conn)
-    if not run:
+    c = pipe.conn
+    if not (runs := opened(c)):
         return False
-    pipe.settings = instance.over(pipe.settings, pipe.conn)
+    pipe.settings = instance.over(pipe.settings, c)
+    idle = not busy(c)
+    for run in [r for r in runs if r["state"] == "look"]:  # somebody looked, or nobody else needs the line
+        if idle or run["done"].get("unlooked") or waits(c, run["id"], "label") or not _unlooked(pipe, run):
+            _start(c, run["id"], "look")
+    _turn(c)
+    # What is sent first, then sorting for another, which is quick when nothing changed.
+    for state, step in (("sending", _send), ("sorting", _sort), ("ready", _due)):
+        if any(_step(pipe, run, step, report) for run in opened(c, state)):
+            return True
+    return False
+
+
+def _step(pipe, run: dict, step, report) -> bool:
     try:
-        return {"sorting": _sort, "ready": _due, "sending": _send}.get(run["state"], lambda *_: False)(pipe, run, report)
+        return step(pipe, run, report)
     except (psycopg.OperationalError, psycopg.InterfaceError):
         raise
     except Exception as e:  # told on the page, and tried again when an admin says so
@@ -278,7 +403,9 @@ def _due(pipe, run, report) -> bool:
     if set(to(pipe, run)) != set(run["told"] or ()) and run["starts_at"]:
         pipe.conn.execute("UPDATE almanac.work SET starts_at=NULL, problem='who gets the pictures has changed: please start it again' WHERE id=%s AND state='ready'", (run["id"],))
         return False
-    return pipe.conn.execute("UPDATE almanac.work SET state='sending', went_at=now() WHERE id=%s AND state='ready' AND starts_at <= now()", (run["id"],)).rowcount > 0
+    if not pipe.conn.execute("SELECT 1 FROM almanac.work WHERE id=%s AND state='ready' AND starts_at <= now()", (run["id"],)).fetchone():
+        return False
+    return _start(pipe.conn, run["id"], "ready")
 
 
 def _check(pipe, run) -> None:
@@ -299,8 +426,8 @@ def _check(pipe, run) -> None:
 
 def _send(pipe, run, report) -> bool:
     c, who, wid = pipe.conn, run["people"], run["id"]
-    if c.execute("SELECT 1 FROM almanac.job WHERE work_id=%s AND state='queued' AND last_error LIKE %s LIMIT 1", (wid, LIMIT + "%")).fetchone():
-        c.execute("UPDATE almanac.work SET state='paused', problem=%s WHERE id=%s AND state='sending'", (LIMIT, wid))
+    if ends := c.execute("SELECT last_error FROM almanac.job WHERE work_id=%s AND state='queued' AND last_error = ANY(%s) LIMIT 1", (wid, [LIMIT, CREDITS, BUDGET])).fetchone():
+        c.execute("UPDATE almanac.work SET state='paused', problem=%s WHERE id=%s AND state='sending'", (ends[0], wid))
         return False
     failed, fine = c.execute("SELECT count(*) FILTER (WHERE state='dead'), count(*) FILTER (WHERE state='done') FROM almanac.job WHERE work_id=%s", (wid,)).fetchone()
     if failed >= MANY and failed > fine and not run["done"].get("insist"):
@@ -318,6 +445,9 @@ def _send(pipe, run, report) -> bool:
         if waits(c, wid, step):
             return False
         if step == "label" and run["look"] and not run["done"].get("unlooked") and _unlooked(pipe, run):
+            if opened(c, "line"):  # the others do not wait for somebody's eyes
+                c.execute("UPDATE almanac.work SET state='look' WHERE id=%s AND state='sending'", (wid,))
+                return True
             return False
         if step == "score":
             for u in who:
@@ -433,7 +563,7 @@ def by_itself(pipe, owners) -> int | None:
     """A run of its own for what is new, if an admin switched that on, enough is waiting, and this month's money lasts. The cheap steps come as
     often as there are enough photos, the writing as often as an admin chose."""
     s, c = pipe.settings, pipe.conn
-    if not s.auto or current(c) or not owners:
+    if not s.auto or not owners or busy(c) or any(r["asked_by"] is None for r in opened(c)):
         return None
     since = date.fromisoformat(s.auto["since"])
     trips = roots(c, {"people": sorted(owners), "since": since, "until": None})
@@ -442,7 +572,7 @@ def by_itself(pipe, owners) -> int | None:
     if not steps:
         return None
     used = float(c.execute("SELECT COALESCE(sum(m.cost_usd),0) FROM almanac.model_call m JOIN almanac.work w ON w.id = m.work_id WHERE w.asked_by IS NULL AND m.created_at > now() - interval '30 days'").fetchone()[0])
-    left = min(s.auto["usd"] - used, s.budget_usd - Ledger(c).spent())
+    left = min(s.auto["usd"] - used, s.budget_usd - Ledger(c).spent() - credits.aside(c))  # what people were given stays for them
     if left < 0.01:
         return None
     run = {"since": since, "until": None, "people": sorted(owners), "steps": steps}
@@ -452,11 +582,11 @@ def by_itself(pipe, owners) -> int | None:
                      (run["since"], run["people"], run["steps"], not s.auto["unseen"], s.auto["to"], round(left - 0.005, 2))).fetchone()[0]
 
 
-def _skipped(conn, bad: dict) -> list[dict]:
+def _skipped(conn, bad: dict, user: UUID | None = None) -> list[dict]:
     """The trips a run passed over, by the name that needs no writer."""
     out = []
-    for t, title, kind, facts, first, last in conn.execute("SELECT id, title, kind, facts, first_day, last_day FROM almanac.trip WHERE id = ANY(%s) ORDER BY first_day DESC", (list(bad),)):
-        name = title or describe.title(describe.facts(facts["stops"], [], facts["people"], facts["home"], kind, facts.get("land"), facts.get("start")))
+    for t, title, kind, facts, first, last, there in conn.execute("SELECT id, title, kind, facts, first_day, last_day, %s::uuid IS NULL OR %s = ANY(members) FROM almanac.trip WHERE id = ANY(%s) ORDER BY first_day DESC", (user, user, list(bad))):
+        name = "A trip of others" if not there else title or describe.title(describe.facts(facts["stops"], [], facts["people"], facts["home"], kind, facts.get("land"), facts.get("start")))
         out.append({"trip": t, "title": f"{name}, {describe.when((first - EPOCH).days, (last - EPOCH).days)}", "why": bad[t]})
     return out
 
@@ -467,10 +597,18 @@ def alive(conn, name: str, about: dict | None = None) -> None:
     conn.execute("INSERT INTO almanac.alive (name, about) VALUES (%s,%s) ON CONFLICT (name) DO UPDATE SET at=now(), about=CASE WHEN %s THEN excluded.about ELSE alive.about END", (name, Jsonb(about or {}), about is not None))
 
 
-def shown(pipe, limit: int = 10) -> list[dict]:
-    """The open run and those before it, newest first, each with how far it is."""
-    c, out = pipe.conn, []
-    for r in c.cursor(row_factory=dict_row).execute("SELECT * FROM almanac.work ORDER BY id DESC LIMIT %s", (limit,)).fetchall():
+def shown(pipe, limit: int = 10, user: UUID | None = None) -> list[dict]:
+    """The open runs and those before them, newest first, each with how far it is. user: whose page it is. Of the runs of others somebody who does
+    not manage sees only that they are there; and nobody the title of a trip they were not on."""
+    c, out, names = pipe.conn, [], pipe.db.user_names()
+    all_ = user is None or credits.manages(c, user)
+    for r in c.cursor(row_factory=dict_row).execute("SELECT * FROM (SELECT *, state = ANY(%s) AS here, row_number() OVER (PARTITION BY state = ANY(%s) ORDER BY id DESC) AS n FROM almanac.work WHERE %s OR asked_by = %s OR state = ANY(%s)) x "
+                                                    "WHERE here OR n <= %s ORDER BY id DESC", (list(OPEN), list(OPEN), all_, user, list(OPEN), limit)).fetchall():
+        mine = all_ or r["asked_by"] == user
+        about = {"id": r["id"], "by": str(r["asked_by"]) if r["asked_by"] else None, "who": names.get(r["asked_by"]), "state": r["state"], "may": mine, "place": place(c, r["id"]) if r["state"] == "line" else None}
+        if not mine:
+            out.append(about)
+            continue
         jobs, paid = {}, dict(c.execute("SELECT CASE tier WHEN 'score' THEN 'score' WHEN 'detect' THEN 'label' ELSE 'write' END, sum(cost_usd) FROM almanac.model_call WHERE work_id=%s GROUP BY 1", (r["id"],)).fetchall())
         for kind, state, n in c.execute("SELECT kind, state, count(*) FROM almanac.job WHERE work_id=%s GROUP BY 1, 2", (r["id"],)):
             step = next(s for s, kinds in KINDS.items() if kind in kinds)
@@ -484,8 +622,10 @@ def shown(pipe, limit: int = 10) -> list[dict]:
             steps.append({"step": s, "laid": bool(laid), "done": j.get("done", 0), "failed": j.get("dead", 0) if r["state"] != "stopped" else 0, "of": open_ + ended, "usd": float(paid.get(s, 0)),
                           "minutes": round(open_ * took / ended / 60) if r["state"] == "sending" and ended > 20 and open_ else None})
         error = c.execute("SELECT last_error FROM almanac.job WHERE work_id=%s AND last_error IS NOT NULL AND state IN ('queued','dead') ORDER BY state='dead' DESC, id DESC LIMIT 1", (r["id"],)).fetchone() if r["state"] in OPEN else None
-        look = _unlooked(pipe, r) if r["state"] == "sending" and r["look"] and "label" in r["done"].get("laid", {}) and not r["done"].get("unlooked") else 0
-        out.append({"id": r["id"], "by": str(r["asked_by"]) if r["asked_by"] else None, "since": r["since"].isoformat(), "until": r["until"] and r["until"].isoformat(), "people": [str(x) for x in r["people"]],
-                    "steps": steps, "look": r["look"], "state": r["state"], "problem": r["problem"], "error": error and error[0], "limit": r["limit_usd"] and float(r["limit_usd"]), "spent": spent(c, r["id"]), "to_look": look, "skipped": _skipped(c, r["done"].get("skipped") or {}),
+        look = _unlooked(pipe, r) if r["state"] in ("sending", "line", "look") and r["look"] and "label" in r["done"].get("laid", {}) and not r["done"].get("unlooked") else 0
+        asked = c.execute("SELECT id, usd, note, asked_at FROM almanac.request WHERE key=%s AND state='open'", (f"run:{r['id']}",)).fetchone()
+        said = c.execute("SELECT answer FROM (SELECT * FROM almanac.request WHERE key=%s ORDER BY id DESC LIMIT 1) x WHERE state='declined'", (f"run:{r['id']}",)).fetchone() if r["state"] in ("ready", "paused") else None
+        out.append({**about, "asked": asked and {"id": asked[0], "usd": float(asked[1]), "note": asked[2], "at": asked[3].isoformat()}, "declined": said and (said[0] or ""), "since": r["since"].isoformat(), "until": r["until"] and r["until"].isoformat(), "people": [str(x) for x in r["people"]],
+                    "steps": steps, "look": r["look"], "problem": r["problem"], "error": error and error[0], "limit": r["limit_usd"] and float(r["limit_usd"]), "spent": spent(c, r["id"]), "to_look": look, "skipped": _skipped(c, r["done"].get("skipped") or {}, user),
                     **{k: r["done"].get(k) for k in ("price", "sorted", "to_sort", "sorting")}, **{k: r[k] and r[k].isoformat() for k in ("asked_at", "went_at", "ended_at", "starts_at")}})
     return out

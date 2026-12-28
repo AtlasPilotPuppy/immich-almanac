@@ -6,7 +6,7 @@ from collections import defaultdict
 from uuid import UUID
 
 WHAT = {"score": "Score photos", "detect": "Label occasions", "caption": "Write captions", "weigh": "Weigh the occasions of a trip", "publish": "Make or change albums", "lend": "Make shared albums",
-        "stack": "Stack similar photos", "note": "Write scores into Immich", "name": "Write names into Immich", "face": "Tell Immich who somebody is", "mail": "Send a link to a guest"}
+        "stack": "Stack similar photos", "note": "Write scores into Immich", "name": "Write names into Immich", "face": "Tell Immich who somebody is", "mail": "Send mails"}
 FREE = {"publish", "lend", "stack", "note", "name", "face", "mail"}  # costs nothing, so anybody here may try it again
 ENDED = ("stopped on the page", "set aside: runs lay these out again")  # a person's choice, no failure
 
@@ -22,8 +22,12 @@ def _why(state: str, error: str | None, run: str | None) -> tuple[str, str]:
         return "person", "Its run is paused."
     if "key" in e:
         return "key", e[:1].upper() + e[1:] + "."
+    if "credits" in e:
+        return "money", "The credits of whoever asked for it are used up. A manager can give more."
     if "budget" in e or "limit" in e:
         return "money", "The budget is used up."
+    if run in ("line", "look", "asked"):
+        return "time", "Its run waits for its turn."
     if "checked once more" in e:
         return "time", "Who may see these photos is looked at once more first. That happens by itself within a minute or two."
     if "first" in e:

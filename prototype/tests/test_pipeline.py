@@ -34,6 +34,8 @@ class World:
         self.a, self.b, self.c, self.stranger = (make.user() for _ in range(4))
         for x, y in ((self.a, self.b), (self.b, self.a), (self.a, self.c)):
             conn.execute('INSERT INTO public.partner ("sharedById","sharedWithId","inTimeline") VALUES (%s,%s,true)', (x, y))
+        for u in (self.a, self.b, self.c, self.stranger):  # money is the matter of test_credits
+            conn.execute("INSERT INTO almanac.money (user_id, manages) VALUES (%s, true)", (u,))
         Image.new("RGB", (250, 250), "green").save(folder / "small.jpg")
         for owner, state in ((self.a, "Home"), (self.b, "Home")):
             for d in range(30):

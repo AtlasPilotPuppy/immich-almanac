@@ -73,6 +73,7 @@ class Pipeline:
         self.tagger = Tagger(settings.ml_url, settings.data_dir / "text-vectors")
         self._index, self._region, self._libraries = index, None, {}
         self.work: int | None = None  # the run that jobs laid out from here belong to
+        self.payer: UUID | None = None  # else whose credits they use: who is on the page now
 
     @property
     def region(self):
@@ -853,7 +854,7 @@ class Pipeline:
                                         "AND owner_id = ANY(%s) AND upload <> 'refused' RETURNING owner_id", (sha, by, told, by, told, by, told, told, m, sha, list(owners))).fetchone()
                 if row:
                     route = self.route(row[0])
-                    sent += Queue(self.conn, self.work).enqueue("detect", f"{m}:{sha[:16]}:{route}", {"moment": m, "sha": sha, "route": route}, again=True)
+                    sent += Queue(self.conn, self.work, self.payer).enqueue("detect", f"{m}:{sha[:16]}:{route}", {"moment": m, "sha": sha, "route": route}, again=True)
         return sent
 
     # On the days of somebody's trips only: the others change neither an album nor what is sent now. Also when there is an album already, which

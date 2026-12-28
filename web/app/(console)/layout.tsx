@@ -2,24 +2,24 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useTheme } from "next-themes";
-import { BookImage, CircleDollarSign, EyeOff, Gauge, Images, LayoutDashboard, ListTodo, LogOut, Luggage, Map as MapIcon, MoonStar, Play, Route, ScanEye, ScanFace, Settings, SlidersHorizontal, Stethoscope, Sun, Tags, TextQuote, UserRound, Users } from "lucide-react";
+import { BookImage, CircleDollarSign, EyeOff, Gauge, HandCoins, Images, LayoutDashboard, ListTodo, LogOut, Luggage, Map as MapIcon, MoonStar, Play, Route, ScanEye, ScanFace, Settings, SlidersHorizontal, Stethoscope, Sun, Tags, TextQuote, UserRound, Users } from "lucide-react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Separator } from "@/components/ui/separator";
-import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarRail, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
+import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarRail, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { leave, openRun, tell, useHome } from "@/lib/api";
 import { usd } from "@/lib/format";
 
 const PAGES = [
-  { group: "Work", items: [{ to: "/", name: "Overview", icon: LayoutDashboard }, { to: "/runs", name: "Runs", icon: Play }, { to: "/queue", name: "Queue", icon: ListTodo }, { to: "/costs", name: "Costs", icon: CircleDollarSign }, { to: "/people", name: "People", icon: Users }] },
+  { group: "Work", items: [{ to: "/", name: "Overview", icon: LayoutDashboard }, { to: "/runs", name: "Runs", icon: Play }, { to: "/queue", name: "Queue", icon: ListTodo }, { to: "/costs", name: "Costs", icon: CircleDollarSign }, { to: "/requests", name: "Requests", icon: HandCoins }, { to: "/people", name: "People", icon: Users }] },
   { group: "Photos", items: [{ to: "/rate", name: "Rate photos", icon: SlidersHorizontal }, { to: "/trips", name: "Trips", icon: Luggage }, { to: "/faces", name: "Faces", icon: ScanFace }, { to: "/map", name: "Map", icon: MapIcon }, { to: "/when", name: "Who, when, where", icon: Route }, { to: "/captions", name: "Captions", icon: TextQuote }, { to: "/look", name: "Quick look", icon: ScanEye }, { to: "/held", name: "Held back", icon: EyeOff }, { to: "/tags", name: "Tags", icon: Tags }] },
   { group: "Setup", items: [{ to: "/settings", name: "Settings", icon: Settings }, { to: "/you", name: "About you", icon: UserRound }, { to: "/check", name: "Library check", icon: Stethoscope }] },
 ];
-const STATE = { sorting: "Sorting", ready: "Waiting for your yes", sending: "Running", paused: "Paused", done: "", stopped: "" };
+const STATE = { sorting: "Sorting", ready: "Waiting for your yes", asked: "Waiting for approval", line: "In line", sending: "Running", look: "Waiting for a look", paused: "Paused", done: "", stopped: "" };
 
 function Nav() {
-  const path = usePathname(), { setOpenMobile } = useSidebar();
+  const path = usePathname(), { setOpenMobile } = useSidebar(), { data: home } = useHome();
   return PAGES.map((g) => (
     <SidebarGroup key={g.group}>
       <SidebarGroupLabel>{g.group}</SidebarGroupLabel>
@@ -29,6 +29,7 @@ function Nav() {
             <SidebarMenuButton asChild isActive={path === to || (to === "/faces" && path === "/person")} tooltip={name}>
               <Link href={to} aria-current={path === to ? "page" : undefined} onClick={() => setOpenMobile(false)}><Icon /><span>{name}</span></Link>
             </SidebarMenuButton>
+            {to === "/requests" && !!home?.money.requests && <SidebarMenuBadge>{home.money.requests}</SidebarMenuBadge>}
           </SidebarMenuItem>
         ))}
       </SidebarMenu></SidebarGroupContent>
@@ -61,7 +62,8 @@ export default function Shell({ children }: { children: React.ReactNode }) {
           <SidebarTrigger /><Separator orientation="vertical" className="mx-1 data-vertical:h-4 data-vertical:self-center" /><h1 className="truncate font-medium">{title}</h1>
           <div className="ml-auto flex items-center gap-2">
             {run && path !== "/runs" && <Button asChild variant="outline" size="sm"><Link href="/runs"><span className={`size-2 rounded-full ${run.state === "sending" || run.state === "sorting" ? "animate-pulse bg-primary" : "bg-warn"}`} />{STATE[run.state]}</Link></Button>}
-            {home && <Button asChild variant="ghost" size="sm" className="hidden sm:inline-flex"><Link href="/costs"><Gauge />{usd(Math.max(0, home.budget - home.spent))} left</Link></Button>}
+            {home?.money.manager && home.money.requests > 0 && path !== "/requests" && <Button asChild variant="outline" size="sm"><Link href="/requests" aria-label={`${home.money.requests} requests`}><HandCoins />{home.money.requests}<span className="hidden sm:inline">{home.money.requests === 1 ? "request" : "requests"}</span></Link></Button>}
+            {home && <Button asChild variant="ghost" size="sm" className={home.money.manager ? "hidden sm:inline-flex" : ""}><Link href="/costs"><Gauge />{usd(home.money.left)}<span className="hidden sm:inline">{home.money.manager ? "left" : "of credits"}</span></Link></Button>}
             <Button variant="ghost" size="icon" aria-label="Light or dark" onClick={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}><Sun className="dark:hidden" /><MoonStar className="hidden dark:block" /></Button>
           </div>
         </header>

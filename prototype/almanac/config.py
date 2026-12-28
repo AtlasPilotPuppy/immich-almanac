@@ -111,6 +111,7 @@ class Settings:
     db_write: bool = False             # where a key is missing or may not: names, tags and stars go straight into Immich's database, with a login that can do nothing else
     least: int | None = None           # new photos of all people together that a run by itself needs; None: worked out from the prices
     longest: int = 14                  # days after which fewer are sent too
+    budget_monthly: float = 0.0        # what every month adds to the budget; set on the page
     auto: dict | None = None           # {"usd" a month, "to" providers, "unseen" sheets may go, "since"}: new photos are worked on without asking. None: only runs started on the page cost money
     score_all: dict | None = None      # {"to", "what"}: score new trip photos of all who did not choose otherwise
     weather_dir: Path | None = None    # open weather records, see almanac.context

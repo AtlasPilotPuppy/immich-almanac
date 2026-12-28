@@ -106,7 +106,7 @@ from a secrets manager only the worker holds them. The runner has neither.
 the runner can also read Immich's whole upload folder, though they use small copies only. Treat both like Immich itself.
 
 The web page listens on 127.0.0.1 unless told otherwise. The first person lets others in, and they sign in with their Immich login: see
-[the console](console.md). It does not refuse plain HTTP, so putting it behind HTTPS is up to you: people type their Immich password. Everybody let in may do the same, starting a paid run within the budget included.
+[the console](console.md). It does not refuse plain HTTP, so putting it behind HTTPS is up to you: people type their Immich password. Everybody let in may start paid work within their credits; more needs a manager's yes, and only managers change the budget.
 
 ## Untrusted content
 OCR text, filenames and descriptions are data. Model output is validated against a schema, and

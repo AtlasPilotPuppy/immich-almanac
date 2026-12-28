@@ -23,7 +23,7 @@ from uuid import UUID
 
 import psycopg
 
-from almanac import captions, choose, compose, costs, graph, guests, instance, known, late, left, lend, linked, live, people, person, profile, readers, tagged, tags, taxonomy, vault, where, work, worth
+from almanac import captions, choose, compose, costs, credits, graph, guests, instance, known, late, left, lend, linked, live, people, person, profile, readers, tagged, tags, taxonomy, vault, where, work, worth
 from almanac.jobs import Queue
 from almanac.ledger import Ledger
 from almanac.pipeline import Pipeline
@@ -220,32 +220,36 @@ class Site:
         paid = {(t, m): float(x) for t, m, x in self.pipe.conn.execute("SELECT tier, model, avg(cost_usd) FROM almanac.model_call WHERE status='ok' AND cost_usd > 0 GROUP BY 1, 2").fetchall()}
         return round(sum(paid.get((k, self.pipe.settings.models[m].id)) or self.pipe.settings.models[m].cost(2500, 200) for k, _, m in left), 3)
 
-    def writing(self, trip: str, do: str) -> dict:
+    def writing(self, trip: str, do: str, note=None) -> dict:
         """The words about one trip, when somebody wants them now. do: "price" lays out what is missing, which is free; "go" has it written, within
-        the budget; "state" only says how much is on its way."""
+        their credits; "ask" asks a manager for them; "state" only says how much is on its way."""
         c = self.pipe.conn
         row = c.execute("SELECT members, wrote_at, wrote_open, (SELECT count(*) FROM almanac.job j JOIN almanac.caption k ON k.id = j.payload->>'caption' WHERE j.kind='caption' AND j.state IN ('queued','running') AND k.trip_id = t.id) "
                         "FROM almanac.trip t WHERE id=%s AND parent IS NULL AND source <> 'album' AND status <> 'refused'", (trip,)).fetchone()
-        if not row or not self._tagged(trip)[1] or do not in ("state", "price", "go"):
+        if not row or not self._tagged(trip)[1] or do not in ("state", "price", "go", "ask"):
             raise ValueError("not a trip of yours")
         members, at, early, waits = row
-        out = {"at": at and at.isoformat(), "early": early, "waits": waits}
+        asked = c.execute("SELECT id, usd::float FROM almanac.request WHERE user_id=%s AND key=%s AND state='open'", (self.user, f"write:{trip}")).fetchone()
+        out = {"at": at and at.isoformat(), "early": early, "waits": waits, "asked": asked and {"id": asked[0], "usd": asked[1]}}
         if do == "state":
             return out
         composer, (voice, prompt) = compose.Composer(self.pipe), compose.writer(self.pipe, members)
         composer.compose(trip)
-        if do == "go":
-            composer.ask(trip, voice, prompt)
-            return self.writing(trip, "state")
         left = composer.missing(trip, voice, prompt)
-        return {**out, "missing": len(left), "usd": self._cost(left), "left": round(max(0.0, self.pipe.settings.budget_usd - Ledger(c).spent()), 2), "unlabelled": work.unlabelled(self.pipe, [trip], members)}
+        if do in ("go", "ask"):
+            if self._pays(f"write:{trip}", self._cost(left), {"trip": trip, "do": "go"}, len(left), "writing", do == "ask", note):
+                composer.ask(trip, voice, prompt)
+            return self.writing(trip, "state")
+        return {**out, "missing": len(left), "usd": self._cost(left), **self._purse(self._cost(left)), "unlabelled": work.unlabelled(self.pipe, [trip], members)}
 
     def write(self, trip: str, voice: str) -> dict:
         """Ask for a whole trip in one voice. The worker does it, within the budget."""
         known = profile.voices(profile.load(self.pipe.conn, self.user))
         if trip not in {r[1] for r in self._written() if self.user in r[10]} or voice not in known:
             raise ValueError("not a trip or a writer of yours")
-        return {"queued": compose.Composer(self.pipe).ask(trip, voice, known[voice]["prompt"]), **self.captions()}
+        composer = compose.Composer(self.pipe)
+        credits.afford(self.pipe.conn, self.user, credits.need(self._cost(composer.missing(trip, voice, known[voice]["prompt"]))))
+        return {"queued": composer.ask(trip, voice, known[voice]["prompt"]), **self.captions()}
 
     def judge(self, cid: str, which: int, verdict=None, better=None) -> dict:
         """which: the place of the text as shown. better: use this one."""
@@ -493,6 +497,29 @@ class Site:
         return next(iter(self.pipe.db.owners_of([asset])), None) if any(self._tagged(t)[1] for t in trips) else None
 
     def post(self, path: str, body: dict) -> dict:
+        """What this person does on their page. Whatever costs money because of it is theirs to pay."""
+        self.pipe.payer = self.user
+        try:
+            return self._post(path, body)
+        finally:
+            self.pipe.payer = self.pipe.work = None
+
+    def _pays(self, key: str, usd: float, body: dict, n: int, path: str, ask_: bool, note=None) -> bool:
+        """Whether it may begin now. ask_: a manager is asked instead, and does it with a yes."""
+        want = credits.need(usd)
+        if ask_:
+            credits.ask(self.pipe.conn, self.user, key, want, {"path": path, "body": body, "n": n}, note)
+            return False
+        credits.afford(self.pipe.conn, self.user, want)
+        return True
+
+    def _purse(self, usd: float) -> dict:
+        """What is left for this person, and whether that is enough for something with this price."""
+        c = self.pipe.conn
+        mine, all_ = credits.left(c, self.user), max(0.0, self.pipe.settings.budget_usd - Ledger(c).spent())
+        return {"left": round(all_ if mine is None else min(all_, mine), 2), "short": mine is not None and mine < credits.need(usd), "need": credits.need(usd)}
+
+    def _post(self, path: str, body: dict) -> dict:
         if path == "tags":
             see, change, members = self._tagged(str(body["trip"]))
             if not see:
@@ -522,7 +549,10 @@ class Site:
                 return {"stopped": score.stop(self.pipe, self.user, trip), **self.progress()}
             if body.get("what") != ask.WHAT:
                 raise ValueError("what is sent has changed: please load the page again")
-            return {"queued": score.lay_out(self.pipe, self.user, score.waiting(self.pipe, self.user, [trip]), [str(x) for x in body.get("to") or ()], body["what"]), **self.progress()}
+            photos, to_ = score.waiting(self.pipe, self.user, [trip]), [str(x) for x in body.get("to") or ()]
+            if not self._pays(f"score:{trip}", len(photos) * score.usd(self.pipe.settings), {"trip": trip, "to": to_, "what": body["what"]}, len(photos), "score", body.get("ask") is True, body.get("note")):
+                return {"asked": True, **self.progress()}
+            return {"queued": score.lay_out(self.pipe, self.user, photos, to_, body["what"]), **self.progress()}
         if path == "pick":
             asset = UUID(str(body["photo"]))
             if not (owner := self._tag_photo(asset) or self._of_others(asset)):
@@ -670,6 +700,8 @@ class Site:
             if body.get("album_owner", "most") not in (*instance.RULES, *map(str, self.pipe.db.user_names())):
                 raise ValueError("choose somebody who has an account in Immich")
             now = instance.shown(self.pipe.settings)
+            if any(body.get(k, now[k]) != now[k] for k in ("every_hours", "least", "longest", "keys", "write_every")) and not credits.manages(self.pipe.conn, self.user):
+                raise ValueError("only a manager changes what costs money")
             if any(body.get(k, now[k]) != now[k] for k in instance.OPENS) and not self.pipe.db.is_admin(self.user):
                 raise ValueError("only an admin of Immich changes who sees and sends what")
             instance.save(self.pipe.conn, self.pipe.settings, self.user, body, lambda to, what: to == score.to(self.pipe.settings) and what == ask.WHAT)
@@ -697,7 +729,10 @@ class Site:
                 raise ValueError("who gets the pictures has changed: please load the page again")
             can = self.pipe.viewable(self.user, list(allow))  # what could not be looked at cannot be allowed
             allow = {m: sha for m, sha in allow.items() if m in can}
-            self.pipe.work = work.sending(self.pipe.conn)  # a run that waits for this look takes them along
+            self.pipe.work = work.looks(self.pipe.conn, self.user)  # a run that waits for this look takes them along
+            if allow and self.pipe.work is None:
+                s = self.pipe.settings
+                credits.afford(self.pipe.conn, self.user, credits.need(len(allow) * s.usd_per_set(self.pipe.route(self.user) or s.default_route)) if s.default_route else 0)
             return {"queued": self.pipe.look(self.may_send(), allow, refuse, by=self.user, told=told), **self.progress()}
         if path == "held" and (tid := body.get("trip")):
             if not any(self.user in g.members and self._may(g, str(tid), "save") for g in self.groups):
@@ -743,7 +778,7 @@ class Site:
             profile.save(self.pipe.conn, self.user, p)
             return self.captions()
         if path == "writing":
-            return self.writing(str(body["trip"]), str(body.get("do") or "state"))
+            return self.writing(str(body["trip"]), str(body.get("do") or "state"), body.get("note"))
         if path == "live":
             tid = str(body["trip"])
             if not any(self._may(g, tid, "save") for g in self.groups if self.user in g.members):
@@ -793,7 +828,14 @@ class People:
 
     def admin(self, user: UUID) -> Admin:
         with self.office_lock:
-            return self._made.setdefault(("office", user), Admin(self.office, user, self.recent, self.access, self.office_lock))
+            return self._made.setdefault(("office", user), Admin(self.office, user, self.recent, self.access, self.office_lock, self.carry))
+
+    def carry(self, user: UUID, path: str, body: dict) -> None:
+        """What somebody asked for and a manager approved, done as that person: with their eyes and their credits."""
+        if not self.access.may(user):
+            raise ValueError("they may not use this page any more")
+        with self.lock:
+            self.site(user).post(path, body)
 
 
 SHOWN = ("journeys", "state", "progress", "trips", "sets", "captions", "quality", "stacks")
@@ -924,7 +966,7 @@ def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str
                 return self.reply(200, got[0], got[1]) if got else self.reply(404)
             if rest in SHOWN:
                 self.answer(lambda: getattr(people.site(user), rest)(), people.lock)
-            elif rest in ("home", "people", "counted", "reach", "usage", "queue"):
+            elif rest in ("home", "people", "counted", "reach", "usage", "queue", "money"):
                 self.answer(lambda: getattr(people.admin(user), rest)(), people.office_lock)
             elif rest.endswith(".jpg"):
                 with people.lock:
@@ -966,7 +1008,7 @@ def server(people: People, host: str = "127.0.0.1", port: int = 8766, token: str
                 return self.reply(400, data=b"This could not be read.")
             except psycopg.Error:
                 return self.reply(503, data=b"The database did not answer. Please try again.")
-            if path in ("run", "price", "spending", "start", "access", "again"):
+            if path in ("run", "price", "spending", "start", "access", "again", "credits"):
                 self.answer(lambda: people.admin(user).post(path, json.loads(body)), people.office_lock)
             elif path in SAID:
                 self.answer(lambda: people.site(user).post(path, json.loads(body)), people.lock)
