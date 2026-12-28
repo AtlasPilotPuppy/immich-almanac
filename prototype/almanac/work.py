@@ -555,6 +555,7 @@ def _write(pipe, run, trips) -> int:
     n, composer, bad, going = 0, compose.Composer(pipe), {}, under_way(pipe.conn, trips)
     if run["asked_by"] is None and pipe.settings.write_every == "over":
         trips = [t for t in trips if t not in going]
+    pipe.mend(trips)
     for t in trips:
         if not _going(pipe.conn, run, "sending"):
             break

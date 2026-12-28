@@ -1,4 +1,5 @@
 """The stages against a real (schema-only) Immich database, with synthetic people and pictures."""
+import hashlib
 import json
 from uuid import uuid4
 from collections import Counter
@@ -989,3 +990,24 @@ def test_a_second_sort_writes_only_what_is_different(world):
     world.pipe.build(group, 0)
     now = rows()
     assert now[a] != changed[a] and {k: v for k, v in now.items() if k != a} == {k: v for k, v in changed.items() if k != a}
+
+
+def test_a_sheet_that_is_another_than_the_allowed_one_is_drawn_again(world):  # noqa: F811
+    c, pipe = world.conn, world.pipe
+    world.consent(world.a, world.b)
+    pipe.build(world.group(), 20)
+    trip, = c.execute("SELECT id FROM almanac.trip LIMIT 1").fetchone()
+    ids = [m for m, in c.execute("SELECT id FROM almanac.moment WHERE sheet_sha IS NOT NULL AND cardinality(tiles) > 0 ORDER BY id LIMIT 3")]
+    assert len(ids) == 3
+    c.execute("UPDATE almanac.moment SET upload='allowed', sheet_sha='old', allowed_sha='old', looked_by=NULL WHERE id = ANY(%s)", (ids,))
+    c.execute("UPDATE almanac.moment SET looked_by=%s WHERE id=%s", (world.a, ids[1]))
+    c.execute("UPDATE almanac.moment_asset SET left_out='maybe private' WHERE moment_id=%s AND asset_id = (SELECT tiles[1] FROM almanac.moment WHERE id=%s)", (ids[2], ids[2]))
+    for n, m in enumerate(ids):
+        c.execute("INSERT INTO almanac.caption (id, trip_id, part_id, kind, position, moments, photos, owners, builds_on, card, people, sha, stopped) "
+                  "VALUES (%s,%s,%s,'occasion',%s,%s,'{}','{}','{}','{}','{}','old','redrawn')", (f"{n:016x}", trip, trip, n, [m]))
+    assert pipe.mend([trip]) == 2 and pipe.mend(["another"]) == 0
+    look = lambda m: c.execute("SELECT upload, sheet_sha, allowed_sha FROM almanac.moment WHERE id=%s", (m,)).fetchone()
+    file = lambda m: hashlib.sha256((pipe.sheets / f"{m}.jpg").read_bytes()).hexdigest()
+    assert look(ids[0]) == ("allowed", file(ids[0]), file(ids[0])), "nobody looked at the sheet: the go-ahead was for the photos"
+    assert look(ids[1]) == ("waiting", file(ids[1]), None), "whoever looked is asked again"
+    assert look(ids[2]) == ("allowed", "old", "old"), "with a photo that is held back now nothing is drawn"

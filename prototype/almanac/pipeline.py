@@ -890,6 +890,21 @@ class Pipeline:
                             [(sha, tiles[m], sha, m, sha, tiles[m], sha) for m, sha in made.items()])
         return len(made)
 
+    def mend(self, trips: list[str]) -> int:
+        """Sheets whose file is another than the one that was allowed, so no text can be written from it. Drawn once more from the photos the sheet had, and only
+        if all of those still count. A go-ahead nobody looked at the sheet for is about these photos, so it stays. Who did look is asked again."""
+        rows = {m: (sha, tiles, by) for m, sha, tiles, by in self.conn.execute(
+            "SELECT m.id, m.sheet_sha, m.tiles, m.looked_by FROM almanac.moment m WHERE m.upload='allowed' AND m.allowed_sha = m.sheet_sha AND cardinality(m.tiles) > 0 "
+            "AND EXISTS (SELECT 1 FROM almanac.caption c WHERE c.trip_id = ANY(%s) AND c.stopped='redrawn' AND c.moments = ARRAY[m.id]) "
+            "AND m.tiles <@ ARRAY(SELECT a.asset_id FROM almanac.moment_asset a WHERE a.moment_id = m.id AND a.left_out IS NULL)", (trips,))}
+        made = self._draw([(m, self.db.thumbnails(tiles), 4) for m, (_, tiles, _) in rows.items()])
+        for m, new in made.items():
+            old, _, by = rows[m]
+            if new != old:
+                self.conn.execute("UPDATE almanac.moment SET sheet_sha=%s, allowed_sha=%s, upload=%s WHERE id=%s AND upload='allowed' AND sheet_sha=%s AND allowed_sha=%s",
+                                  (new, None if by else new, "waiting" if by else "allowed", m, old, old))
+        return len(made)
+
     # --- a person's answers -------------------------------------------------------------------------------------
 
     def cloud_allowed(self, owner: UUID) -> bool:
