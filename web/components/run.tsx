@@ -64,10 +64,13 @@ export function RunCard({ run: r, home }: { run: Run; home: Home }) {
   const photos = tally("score", "photos"), sheets = tally("label", "contact sheets"), what = [photos && `${num(photos)} single photos`, sheets && `${num(sheets)} contact sheets`].filter(Boolean) as string[];
   return (
     <Card>
-      <CardHeader><CardTitle className="flex items-center gap-2 text-lg">{(r.state === "sending" || r.state === "sorting") && <Loader2 className="size-4 animate-spin text-primary" />}{STATES[r.state]}</CardTitle>
+      <CardHeader><CardTitle className="flex items-center gap-2 text-lg">{r.still ? <TriangleAlert className="size-4 text-warn" /> : (r.state === "sending" || r.state === "sorting") && <Loader2 className="size-4 animate-spin text-primary" />}{r.still ? "Standing still" : STATES[r.state]}</CardTitle>
         <CardDescription>{span(r.since, r.until)} · {count(r.people.length, "person", "people")}{!r.by ? " · started by itself" : mine ? "" : ` · started by ${r.who ?? "somebody"}`}</CardDescription>
         {r.limit !== null && <CardAction className="text-right"><div className="text-2xl font-semibold tabular-nums">{usd(r.spent)}</div><div className="text-xs text-muted-foreground">of at most {usd(r.limit)}</div></CardAction>}</CardHeader>
       <CardContent className="grid gap-4">
+        {r.still && <div role="status" className="grid gap-1 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm"><b className="font-medium">Nothing has moved since {new Date(r.still.since).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" })}</b>
+          <p>{count(r.still.waiting, "step")} {r.still.waiting === 1 ? "waits" : "wait"}{r.still.why ? `: ${r.still.why}` : ""}. Waiting costs nothing, and what is done is kept.</p>
+          <p className="text-muted-foreground">{down ? "Start the runner and the worker, and it goes on." : "If this does not pass, stop the run: the next one does what is left."} No other run is sent by itself until then.</p></div>}
         {r.state === "sorting" && <><Progress value={(100 * (r.sorted ?? 0)) / (r.to_sort || 1)} aria-label="Libraries sorted" />
           <p>{r.to_sort ? `${r.sorted ?? 0} of ${count(r.to_sort, "library", "libraries")} done${r.sorting ? `. Now: ${r.sorting}` : ""}. A large library takes some minutes.` : "Looking for what has changed…"}</p>
           <p className="text-sm text-muted-foreground">Free. Nothing leaves the server. Afterwards you see the exact price, and nothing is sent before you say so.</p></>}
@@ -85,7 +88,7 @@ export function RunCard({ run: r, home }: { run: Run; home: Home }) {
           {boss && mine && q.usd <= left && q.usd > left - (home.money.aside ?? 0) && <Warn>{usd(home.money.aside ?? 0)} of the {usd(left)} left in the budget was given to others. With this run there is not enough for all of it.</Warn>}
           {!boss && r.state === "ready" && need > left && <Warn>You have {usd(left)} of credits. For this run a manager has to say yes.</Warn>}</> : <p>There is nothing left to do for these people and this period.</p>)}
         {!early && <div className="grid gap-4">{r.steps.map((s) => { const n = s.done + s.failed, full = s.laid && n >= s.of; return (
-          <div key={s.step}><div className="mb-1.5 flex items-center gap-2 text-sm">{full ? <CheckCircle2 className="size-4 text-good" /> : s.laid ? <Loader2 className={`size-4 text-primary ${r.state === "sending" ? "animate-spin" : ""}`} /> : <CircleDashed className="size-4 text-muted-foreground" />}<b className="font-medium">{STEP[s.step]}</b>
+          <div key={s.step}><div className="mb-1.5 flex items-center gap-2 text-sm">{full ? <CheckCircle2 className="size-4 text-good" /> : s.laid ? <Loader2 className={`size-4 text-primary ${r.state === "sending" && !r.still ? "animate-spin" : ""}`} /> : <CircleDashed className="size-4 text-muted-foreground" />}<b className="font-medium">{STEP[s.step]}</b>
             <span className="text-muted-foreground">{!s.laid ? (r.state === "sending" && s.of ? `${num(s.done)} done, still lining up the rest (${num(s.of)} so far)` : "Not started yet") : s.of ? `${num(n)} of ${num(s.of)}${s.minutes ? `, about ${count(Math.max(1, s.minutes), "minute")} left` : ""}` : "Nothing to do"}</span><span className="ml-auto tabular-nums">{s.usd ? usd(s.usd) : ""}</span></div>
             <Progress value={s.laid ? (s.of ? (100 * n) / s.of : 100) : 0} aria-label={STEP[s.step]} />
             {s.failed > 0 && <div className="mt-2 flex items-center gap-2"><Warn>{num(s.failed)} failed.</Warn><Button size="sm" variant="outline" onClick={() => act({ do: "retry" })}><RotateCcw />Try them again</Button></div>}</div>); })}</div>}
@@ -93,7 +96,7 @@ export function RunCard({ run: r, home }: { run: Run; home: Home }) {
         {r.skipped.length > 0 && <div className="grid gap-1 rounded-lg border p-3"><Warn>{count(r.skipped.length, "trip")} could not be prepared and {r.skipped.length > 1 ? "were" : "was"} passed over. The next run tries again.</Warn>
           <ul className="ml-6 grid gap-1 text-sm text-muted-foreground">{r.skipped.map((t) => <li key={t.trip}><b className="font-medium text-foreground">{t.title}</b>: {t.why}</li>)}</ul></div>}
         {r.state === "paused" && (r.problem ? <Warn>Paused because {r.problem}.{r.error && !/limit|credits|budget/.test(r.problem) ? ` Last problem: ${r.error}.` : ""}{/limit|credits|budget/.test(r.problem) ? "" : " Nothing is lost: “Go on” tries again from there."}</Warn> : <p className="text-sm text-muted-foreground">Paused by a person. Nothing is sent.</p>)}
-        {r.state === "sending" && r.error && <p className="text-sm text-muted-foreground">Some wait a moment: {/checked once more/.test(r.error) ? "who may see these photos is checked once more first. This happens by itself" : r.error}.</p>}
+        {r.state === "sending" && !r.still && r.error && <p className="text-sm text-muted-foreground">Some wait a moment: {/checked once more/.test(r.error) ? "who may see these photos is checked once more first. This happens by itself" : r.error}.</p>}
         {r.asked && <Waiting asked={r.asked} back={() => void mutate()} />}
         {down && <Warn>The runner or the worker is not running, so nothing moves until they are started. See the overview.</Warn>}
       </CardContent>

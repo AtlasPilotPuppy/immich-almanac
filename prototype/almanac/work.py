@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from uuid import UUID
 
 import psycopg
@@ -37,6 +37,8 @@ _LINE = 0x616C6D6C
 KINDS = {"score": ("score",), "label": ("detect",), "write": ("caption", "weigh")}
 MANY = 20   # so many failures, and more than successes: something is wrong, so the run pauses
 FAILS = 5   # so many trips that cannot be prepared, and more than a tenth: the run pauses too
+AGAIN = 2   # so often a run writes anew what was changed under its hands, by itself
+STILL = 900 # seconds without an answer, although something waits: the run stands still, and says so
 CHECK = 60  # seconds between two looks at whether what waits may still be sent
 # How many there are for each image, where no library is sorted yet to count in: measured on two, see docs/costs.md.
 SHARES = {"score": 0.117, "label": 0.0113, "occasion": 0.0113, "photo_top": 0.0038, "photo": 0.0034, "album_top": 0.0017, "album": 0.0013}
@@ -465,6 +467,12 @@ def _send(pipe, run, report) -> bool:
         if step == "score":
             for u in who:
                 score.use(pipe, u)
+    if "write" in laid and run["done"].get("again", 0) < AGAIN and (left := _unwritten(c, run)):
+        pipe.work = wid
+        n = _write(pipe, run, left)
+        _note(c, run, again=run["done"].get("again", 0) + 1)
+        report("write again", n)
+        return True
     # The occasions have been weighed now, and the big ones come first in albums and prints. Free.
     new = [t for t, in c.execute("SELECT t.id FROM almanac.trip t WHERE t.status <> 'refused' AND EXISTS (SELECT 1 FROM almanac.job j WHERE j.work_id=%s AND j.kind='weigh' AND j.state='done' "
                                  "AND j.payload->>'trip' IN (t.id, t.parent))", (wid,))]
@@ -543,8 +551,53 @@ def _write(pipe, run, trips) -> int:
                 raise
         alive(pipe.conn, "runner")
         _check(pipe, run)  # texts that are lined up already are written meanwhile
-    _note(pipe.conn, run, skipped=bad)
+    _note(pipe.conn, run, skipped={**{t: why for t, why in (run["done"].get("skipped") or {}).items() if t not in trips}, **bad})
     return n
+
+
+def _unwritten(conn, run: dict) -> list[str]:
+    """Trips of which this run gave a text up because its photos, picture or settings changed meanwhile. Laid out anew, with only what may be sent now, it can be written.
+    Not if a provider may not have it: that stays so until somebody says yes."""
+    return [t for t, in conn.execute("SELECT DISTINCT c.trip_id FROM almanac.job j JOIN almanac.caption c ON c.id = j.payload->>'caption' WHERE j.work_id=%s AND j.kind='caption' "
+                                     "AND c.stopped IS NOT NULL AND c.stopped <> 'provider' ORDER BY 1", (run["id"],))]
+
+
+def still(conn, run: dict) -> dict | None:
+    """Since when a run that is being sent has had no answer, and what its jobs say they wait for. None while it moves, or has nothing to wait for."""
+    if run["state"] != "sending":
+        return None
+    waiting, busy_, last = conn.execute("SELECT count(*) FILTER (WHERE state='queued'), count(*) FILTER (WHERE state='running' AND lease_until > now()), "
+                                        "(SELECT max(created_at) FROM almanac.model_call WHERE work_id=%s) FROM almanac.job WHERE work_id=%s", (run["id"], run["id"])).fetchone()
+    laid = [datetime.fromtimestamp(x["at"], timezone.utc) for x in run["done"].get("laid", {}).values()]
+    since = max((x for x in (last, run["went_at"], run["lined_at"], *laid) if x), default=None)
+    if not since or not waiting or busy_ or (datetime.now(timezone.utc) - since).total_seconds() < STILL:
+        return None
+    why = conn.execute("SELECT last_error FROM almanac.job WHERE work_id=%s AND state='queued' GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 1", (run["id"],)).fetchone()[0]
+    return {"since": since.isoformat(), "waiting": waiting, "why": why}
+
+
+def stuck(conn) -> bool:
+    """The only thing the runner has to do for a run is to wait for one that stands still."""
+    return not opened(conn, "sorting") and any(still(conn, r) for r in opened(conn, "sending"))
+
+
+def tell(conn) -> None:
+    """One mail when a run stands still, stopped at a problem, or waits for somebody's eyes: to managers and to whoever started it, if they want mails."""
+    for run in opened(conn, "sending", "paused", "look"):
+        if quiet := still(conn, run):
+            key, subject = f"still:{run['id']}:{quiet['since']}", "a run stands still"
+            say = f"It has had no answer since {STILL // 60} minutes or longer, and {quiet['waiting']} steps wait" + (f": {quiet['why']}." if quiet["why"] else ".")
+        elif run["state"] == "paused" and run["problem"] and run["problem"] != BUDGET:  # that the budget is used up is a mail of its own
+            key, subject, say = f"paused:{run['id']}:{run['lined_at'] or run['went_at']}", "a run is paused", f"It paused because {run['problem']}. It goes on when somebody presses “Go on”."
+        elif run["state"] == "look":
+            key, subject, say = f"look:{run['id']}:{run['lined_at'] or run['went_at']}", "a run waits for you", "Somebody has to look at contact sheets before they are sent."
+        else:
+            continue
+        if conn.execute("INSERT INTO almanac.notice (key) VALUES (%s) ON CONFLICT DO NOTHING", (key,)).rowcount:
+            done, of = conn.execute("SELECT count(*) FILTER (WHERE state IN ('done','dead')), count(*) FROM almanac.job WHERE work_id=%s", (run["id"],)).fetchone()
+            for u in credits.wants(conn, run["asked_by"]):
+                credits.mail(conn, u, key, f"Almanac: {subject}", f"The run for photos since {run['since']:%d.%m.%Y}: {done} of {of} steps are done, for ${spent(conn, run['id']):.2f}.\n{say}\n\n"
+                             "What is done is kept. Look under Runs in Almanac. You can switch these mails off under People.")
 
 
 def _lost(conn, run: dict) -> int:
@@ -557,7 +610,9 @@ def _lost(conn, run: dict) -> int:
 def _news(conn, trips: list[str]) -> bool:
     """Whether there is something to write about that was not there the last time: labels since then, or a trip that is over now."""
     return conn.execute("SELECT 1 FROM almanac.trip t WHERE id = ANY(%s) AND (wrote_open AND open_until >= current_date IS NOT TRUE OR EXISTS (SELECT 1 FROM almanac.trip_moment x "
-                        "JOIN almanac.answer a USING (moment_id) WHERE x.trip_id = t.id AND NOT x.late AND a.created_at > COALESCE(t.wrote_at, '-infinity'))) LIMIT 1", (trips,)).fetchone() is not None
+                        "JOIN almanac.answer a USING (moment_id) WHERE x.trip_id = t.id AND NOT x.late AND a.created_at > COALESCE(t.wrote_at, '-infinity')) "
+                        # What a run could not finish comes again, a day later.
+                        "OR t.wrote_at < now() - interval '23 hours' AND EXISTS (SELECT 1 FROM almanac.caption c WHERE c.trip_id = t.id AND c.stopped IN ('redrawn','occasions'))) LIMIT 1", (trips,)).fetchone() is not None
 
 
 def _writes(pipe, trips: list[str], more: bool) -> bool:
@@ -638,7 +693,7 @@ def shown(pipe, limit: int = 10, user: UUID | None = None) -> list[dict]:
         look = _unlooked(pipe, r) if r["state"] in ("sending", "line", "look") and r["look"] and "label" in r["done"].get("laid", {}) and not r["done"].get("unlooked") else 0
         asked = c.execute("SELECT id, usd, note, asked_at FROM almanac.request WHERE key=%s AND state='open'", (f"run:{r['id']}",)).fetchone()
         said = c.execute("SELECT answer FROM (SELECT * FROM almanac.request WHERE key=%s ORDER BY id DESC LIMIT 1) x WHERE state='declined'", (f"run:{r['id']}",)).fetchone() if r["state"] in ("ready", "paused") else None
-        out.append({**about, "asked": asked and {"id": asked[0], "usd": float(asked[1]), "note": asked[2], "at": asked[3].isoformat()}, "declined": said and (said[0] or ""), "since": r["since"].isoformat(), "until": r["until"] and r["until"].isoformat(), "people": [str(x) for x in r["people"]],
+        out.append({**about, "still": still(c, r), "asked": asked and {"id": asked[0], "usd": float(asked[1]), "note": asked[2], "at": asked[3].isoformat()}, "declined": said and (said[0] or ""), "since": r["since"].isoformat(), "until": r["until"] and r["until"].isoformat(), "people": [str(x) for x in r["people"]],
                     "steps": steps, "look": r["look"], "problem": r["problem"], "error": error and error[0], "limit": r["limit_usd"] and float(r["limit_usd"]), "spent": spent(c, r["id"]), "to_look": look, "skipped": _skipped(c, r["done"].get("skipped") or {}, user),
                     **{k: r["done"].get(k) for k in ("price", "sorted", "to_sort", "sorting")}, **{k: r[k] and r[k].isoformat() for k in ("asked_at", "went_at", "ended_at", "starts_at")}})
     return out

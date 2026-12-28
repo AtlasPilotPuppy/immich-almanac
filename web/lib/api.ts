@@ -11,6 +11,8 @@ export type Price = {
 export type Run = {
   id: number; by: string | null; who: string | null; may: boolean; place: number | null; asked: { id: number; usd: number; note: string | null; at: string } | null; declined: string | null; since: string; until: string | null; people: string[]; look: boolean;
   state: "sorting" | "ready" | "asked" | "line" | "sending" | "look" | "paused" | "done" | "stopped"; problem: string | null; error: string | null;
+  /** Nothing has come back for a while, although something waits. */
+  still?: { since: string; waiting: number; why: string | null } | null;
   limit: number | null; spent: number; to_look: number; skipped: { trip: string; title: string; why: string }[]; price: Price | null; sorted?: number; to_sort?: number; sorting?: string | null;
   asked_at: string; went_at: string | null; starts_at: string | null; ended_at: string | null;
   steps: { step: Step; laid: boolean; done: number; failed: number; of: number; usd: number; minutes: number | null }[];

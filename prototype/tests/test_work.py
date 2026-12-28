@@ -156,6 +156,56 @@ def test_only_the_people_and_the_days_that_were_asked_for(world, admin):  # noqa
     assert len(model.asked) == asked  # a no holds, whatever an admin asks for
 
 
+def test_what_changed_under_a_run_is_written_by_the_same_run(world, admin):  # noqa: F811
+    c, model = world.conn, All()
+    begun(world, admin)
+    broken = []
+
+    class Meanwhile(All):
+        def complete(self, m, request):  # the first text is asked for: the picture of another one is drawn anew now
+            if request.tier == "occasion" and not broken:
+                broken.extend(i for i, in c.execute("UPDATE almanac.caption SET sha=repeat('0',64) WHERE id = (SELECT payload->>'caption' FROM almanac.job j JOIN almanac.caption x ON x.id = payload->>'caption' "
+                                                    "WHERE j.kind='caption' AND j.state='queued' AND x.kind='occasion' ORDER BY 1 LIMIT 1) RETURNING id"))
+            return super().complete(m, request)
+    turn(world, Meanwhile())
+    run = admin.home()["runs"][0]
+    assert broken and run["state"] == "done" and run["still"] is None
+    assert not c.execute("SELECT 1 FROM almanac.caption WHERE stopped IS NOT NULL").fetchall()
+    assert c.execute("SELECT count(*) FROM almanac.caption x WHERE NOT EXISTS (SELECT 1 FROM almanac.caption_text t WHERE t.caption_id = x.id)").fetchone()[0] == 0
+    assert work.get(c, run["id"])["done"]["again"] == 1
+
+
+def test_a_run_that_can_never_finish_a_text_ends_all_the_same(world, admin, monkeypatch):  # noqa: F811
+    begun(world, admin)
+    real = worker.stopped
+    monkeypatch.setattr(worker, "stopped", lambda conn, settings, moments, *a: "redrawn" if len(a) and conn.execute("SELECT 1 FROM almanac.job WHERE kind='caption' AND state='running'").fetchone() else real(conn, settings, moments, *a))
+    turn(world, All())
+    run = admin.home()["runs"][0]
+    assert run["state"] == "done" and work.get(world.conn, run["id"])["done"]["again"] == work.AGAIN
+
+
+def test_a_run_that_stands_still_says_so_once(world, admin):  # noqa: F811
+    c = world.conn
+    run = begun(world, admin)
+    for _ in range(3):
+        work.tick(world.pipe)
+    mails = lambda: [p["subject"] for p, in c.execute("SELECT payload FROM almanac.job WHERE kind='mail' ORDER BY id")]
+    work.tell(c)
+    assert c.execute("SELECT 1 FROM almanac.job WHERE work_id=%s AND state='queued'", (run["id"],)).fetchone() and admin.home()["runs"][0]["still"] is None and not mails()
+    c.execute("UPDATE almanac.job SET last_error='nobody comes' WHERE work_id=%s", (run["id"],))
+    c.execute("UPDATE almanac.work SET went_at=now()-interval '1 hour', lined_at=now()-interval '1 hour', done=jsonb_set(done, '{laid}', (SELECT jsonb_object_agg(k, v || '{\"at\": 0}') FROM jsonb_each(done->'laid') x(k, v))) WHERE id=%s", (run["id"],))
+    still = admin.home()["runs"][0]["still"]
+    assert still["why"] == "nobody comes" and still["waiting"] and work.stuck(c), "new photos are sorted all the same"
+    work.tell(c), work.tell(c)
+    assert mails() == ["Almanac: a run stands still"]
+    c.execute("UPDATE almanac.work SET state='paused', problem='the disk is full'")
+    work.tell(c)
+    assert mails()[1:] == ["Almanac: a run is paused"] and admin.home()["runs"][0]["still"] is None
+    c.execute("UPDATE almanac.work SET problem=NULL, lined_at=now()")
+    work.tell(c)
+    assert len(mails()) == 2, "somebody paused it: they know"
+
+
 def test_nothing_starts_by_itself_unless_an_admin_said_so(world, admin, monkeypatch):  # noqa: F811
     monkeypatch.setattr(watch, "Pipeline", lambda *_: world.pipe)
     monkeypatch.setattr(world.pipe, "anew", lambda: world.pipe)

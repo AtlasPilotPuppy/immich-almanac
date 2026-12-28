@@ -174,7 +174,14 @@ def _to(conn) -> list[UUID]:
     return [u for u, in conn.execute("SELECT user_id FROM almanac.money m WHERE mails AND (immich OR manages) AND (keeper OR EXISTS (SELECT 1 FROM almanac.access a WHERE a.user_id = m.user_id)) ORDER BY user_id")]
 
 
-def _mail(conn, user: UUID, key: str, subject: str, body: str) -> None:
+def wants(conn, also: UUID | None) -> list[UUID]:
+    """Those managers, and somebody whom it is about, unless they want no mails."""
+    if also is None or also in (them := _to(conn)):
+        return _to(conn)
+    return them + [u for u, in conn.execute("SELECT user_id FROM almanac.money WHERE user_id=%s AND mails", (also,))]
+
+
+def mail(conn, user: UUID, key: str, subject: str, body: str) -> None:
     Queue(conn).enqueue("mail", f"{key}:{user}", {"owner": str(user), "subject": subject, "body": body}, again=True)
 
 
@@ -187,18 +194,18 @@ def tell(conn, names: dict[UUID, str], budget: float, spent: float) -> None:
     if fresh and not conn.execute("SELECT 1 FROM almanac.request WHERE mailed_at > now() - make_interval(secs => %s)", (HOUR,)).fetchone():
         lines = [f"- {names.get(r['user_id'], 'Somebody')}: ${r['usd']} for {ABOUT[r['key'].partition(':')[0]]}" + (f". “{r['note']}”" if r["note"] else "") for r in requests(conn, state="open")]
         for u in _to(conn):
-            _mail(conn, u, f"asked:{fresh[0]['id']}", f"Almanac: {len(lines)} request{'s' * (len(lines) > 1)} for credits", "\n".join([*lines, "", "Approve or decline under Requests in Almanac. You can switch these mails off under People."]))
+            mail(conn, u, f"asked:{fresh[0]['id']}", f"Almanac: {len(lines)} request{'s' * (len(lines) > 1)} for credits", "\n".join([*lines, "", "Approve or decline under Requests in Almanac. You can switch these mails off under People."]))
         conn.execute("UPDATE almanac.request SET mailed_at=now() WHERE id = ANY(%s)", ([r["id"] for r in fresh],))
     for r in conn.cursor(row_factory=dict_row).execute("SELECT r.* FROM almanac.request r JOIN almanac.money m USING (user_id) WHERE state IN ('approved','declined') AND answered_at > now() - interval '1 day' AND m.mails "
                                                        "AND NOT EXISTS (SELECT 1 FROM almanac.notice WHERE key = 'answer:' || r.id)").fetchall():
         if conn.execute("INSERT INTO almanac.notice (key) VALUES (%s) ON CONFLICT DO NOTHING", (f"answer:{r['id']}",)).rowcount:
             yes, what = r["state"] == "approved", ABOUT[r["key"].partition(":")[0]]
-            _mail(conn, r["user_id"], f"answer:{r['id']}", f"Almanac: your request was {r['state']}", "\n".join(filter(None, [f"{names.get(r['answered_by'], 'A manager')} {'approved' if yes else 'declined'} your request for {what}.",
+            mail(conn, r["user_id"], f"answer:{r['id']}", f"Almanac: your request was {r['state']}", "\n".join(filter(None, [f"{names.get(r['answered_by'], 'A manager')} {'approved' if yes else 'declined'} your request for {what}.",
                   r["answer"] and f"“{r['answer']}”", yes and r["problem"] and f"It could not begin: {r['problem']}. The credits are yours, so you can start it again."])))
     if budget > 0:
         for part, say in ((1.0, "is used up. Nothing more is sent to a model until a manager raises it"), (NEARLY, f"is used up to {round(100 * spent / budget)}%")):
             if spent >= part * budget - 0.01 * (part == 1):
                 if conn.execute("INSERT INTO almanac.notice (key) VALUES (%s) ON CONFLICT DO NOTHING", (f"budget:{part}:{budget:.2f}",)).rowcount:
                     for u in _to(conn):
-                        _mail(conn, u, f"budget:{part}:{budget:.2f}", "Almanac: the budget", f"The budget of ${budget:.2f} {say}.\n")
+                        mail(conn, u, f"budget:{part}:{budget:.2f}", "Almanac: the budget", f"The budget of ${budget:.2f} {say}.\n")
                 break

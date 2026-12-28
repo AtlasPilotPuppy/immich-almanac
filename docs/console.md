@@ -67,7 +67,7 @@ Whoever starts something that asks a model pays for it with their credits (`alma
 - **Given and not spent** stands next to what is left in the budget, with a warning when it is more. Credits promise nothing beyond the budget. The budget can grow by an amount each month too.
 - **Whose photos?** With credits one can work on one's own photos and on those of people whose trip photos are added for others anyway, on trips one was on. A person's no to the cloud stands above everything.
 - **Everything is written down**: who gave what, when and why. Each person sees their own list, managers all.
-- **Mails** go to managers about new requests (at most one an hour) and when 80% and 100% of the budget are used, and to whoever asked, with the answer. Each can be switched off per person. They
+- **Mails** go to managers about new requests (at most one an hour), when 80% and 100% of the budget are used, and when a run stands still, pauses at a problem or waits for a look (also to whoever started it), and to whoever asked, with the answer. Each can be switched off per person. They
   need the mail settings of Immich, and a key of the person they go to.
 
 ## Cheap steps often, dear steps seldom

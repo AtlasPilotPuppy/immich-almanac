@@ -154,6 +154,7 @@ def money(pipe) -> None:
     for key in credits.expire(c):
         if key.startswith("run:"):
             work.answered(pipe, int(key[4:]), False)
+    work.tell(c)
     credits.tell(c, pipe.db.user_names(), pipe.settings.budget_usd, Ledger(c).spent())
 
 
@@ -232,8 +233,8 @@ def run(settings, db, conn, every: int | None = None, once: bool = False, connec
         busy = work.tick(pipe, print) or straight(pipe, dsn)
         over = lambda last, seconds: last is None or time.monotonic() - last > (every or seconds)
         pay = bool(pipe.settings.auto) and over(worked, pipe.settings.every_hours * 3600) and not any(r["asked_by"] is None for r in work.opened(conn))
-        # Sorting is free and does not wait for the paid work, nor for a run that waits for a person.
-        if not work.busy(conn) and (over(built, pipe.settings.look_every * 60) or pay):
+        # Sorting is free and does not wait for the paid work, nor for a run that waits for a person or stands still.
+        if (not work.busy(conn) or work.stuck(conn)) and (over(built, pipe.settings.look_every * 60) or pay):
             pipe, built = pipe.anew(), time.monotonic()  # a new one each time: it remembers libraries
             news += bool(build(pipe))
             if pay:
