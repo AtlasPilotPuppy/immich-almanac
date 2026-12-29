@@ -77,7 +77,7 @@ def _go(pipe, i: UUID) -> None:
                             "WHERE g.id=%s ORDER BY c.id DESC LIMIT 1", (i,)).fetchone()
     partners = set(pipe.db.partners())
     more = [str(u) for u in row[0] if u != row[1] and (row[1], u) not in partners] if row else []
-    Queue(pipe.conn).enqueue("mail", str(i), {"link": str(i), "with": more}, again=True)
+    Queue(pipe.conn).enqueue("mail", str(i), {"link": str(i), "with": more}, again=True, rerun=True)
 
 
 def allow(pipe, trip: str, how: str | None = None, link: UUID | None = None, upload: bool = False) -> None:
@@ -157,7 +157,7 @@ def invite(pipe, user: UUID, trip: str, contacts_: list[UUID], upload: bool, sen
 
 def end(pipe, i: UUID) -> None:
     pipe.conn.execute("UPDATE almanac.guest_link SET state='ended' WHERE id=%s", (i,))
-    Queue(pipe.conn).enqueue("mail", str(i), {"link": str(i)}, again=True)
+    Queue(pipe.conn).enqueue("mail", str(i), {"link": str(i)}, again=True, rerun=True)
 
 
 def test(pipe, user: UUID) -> None:
@@ -359,28 +359,31 @@ def do(conn, settings, key_of, payload: dict) -> None:
     how = (how and how[0] or "look") if upload and instance.over(settings, conn).guest_upload else "no"
     if state == "ended":
         if made:
-            _end(conn, ImmichAPI(settings.immich_url, key_of(made[1]) or _none()), i, link)
+            _end(conn, ImmichAPI(settings.immich_url, key_of(made[1]) or _none()), i, link, made[2]["album_id"])
         conn.execute("UPDATE almanac.guest_link SET link_id=NULL, sealed=NULL, inbox_link=NULL, inbox_sealed=NULL WHERE id=%s", (i,))
         return
     if not made:
         raise NotReady("the album is made first")
-    if lend.refusing(conn, trip):
-        raise NotReady("somebody with photos in this album said no to sharing them")
     api, album = ImmichAPI(settings.immich_url, key_of(made[1]) or _none()), made[2]["album_id"]
-    if not link:
-        link, sealed = _make(conn, settings, api, i, name, album, how == "straight")
+    # What is to be closed comes first, whatever else has to wait.
     try:
-        _open(api, album, link, how == "straight")
+        if link and how != "straight":
+            _open(api, album, link, False)
     except NotReady:
-        if how == "straight":
-            raise
-        # Without the right to change a link it has to go, or they could still add photos. The guest needs the new one, and gets it when somebody sends it.
-        # Noted down first: if this is cut off here, the old one is found by its name the next time, and goes then.
+        # Without the right to change a link it has to go, or they could still add photos. The guest needs another one, and gets it when somebody sends it.
+        # Noted down first: if this is cut off here, the old one is found by its mark the next time, and goes then.
         conn.execute("UPDATE almanac.guest_link SET link_id=NULL, sealed=NULL, replaced_at=CASE WHEN body IS NULL OR sent_at IS NOT NULL THEN now() END, "
                      "subject=CASE WHEN sent_at IS NULL THEN subject END, body=CASE WHEN sent_at IS NULL THEN body END, sent_at=NULL WHERE id=%s", (i,))
         _gone(api.delete_link, link)
-        link, sealed = _make(conn, settings, api, i, name, album, False)
-    inbox = _inbox(conn, settings, api, i, name, trip, how == "look", payload.get("with") or [])
+        link = None
+    if how != "look":
+        _inbox(conn, settings, api, i, name, trip, False, [])
+    if lend.refusing(conn, trip):
+        raise NotReady("somebody with photos in this album said no to sharing them")
+    if not link:
+        link, sealed = _make(conn, settings, api, i, name, album, how == "straight")
+    _open(api, album, link, how == "straight")
+    inbox = _inbox(conn, settings, api, i, name, trip, True, payload.get("with") or []) if how == "look" else None
     if body and not sent:
         if not (account := post()):
             raise NotReady("no mail account is set up yet")
@@ -393,11 +396,26 @@ def do(conn, settings, key_of, payload: dict) -> None:
                 raise
 
 
+def _ours(api, album: str, i: UUID) -> list[dict]:
+    """The links to this album that were made for this guest, also one that was cut off before it was noted here, or under an earlier name."""
+    try:
+        return [x for x in api.links(album) if (x.get("description") or "").startswith("Almanac: ") and x["description"].endswith(f"({i})")]
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code in (400, 404):  # the album is gone, and its links with it
+            return []
+        raise
+
+
 def _make(conn, settings, api, i: UUID, name: str, album: str, upload: bool) -> tuple[str, bytes]:
     """A guest's link to the album, and its address, encrypted."""
-    mark = f"Almanac: {name} ({i})"
-    try:  # cut off halfway, it may be there already
-        there = next((x for x in api.links(album) if x.get("description") == mark), None) or api.create_link(album, mark, upload)
+    there = None
+    for x in _ours(api, album, i):  # cut off halfway, it may be there already
+        if there is None and bool(x.get("allowUpload")) == upload:
+            there = x
+        else:
+            _gone(api.delete_link, x["id"])
+    try:
+        there = there or api.create_link(album, f"Almanac: {name} ({i})", upload)
     except httpx.HTTPStatusError as e:
         if e.response.status_code == 403:
             raise NotReady(NO_LINKS) from None
@@ -419,10 +437,10 @@ def _gone(call, *args) -> None:
             raise
 
 
-def _end(conn, api, i: UUID, link: str | None) -> None:
-    """Both links go. The album in which their photos waited goes only if it is empty: whoever looks through them later still finds them there."""
+def _end(conn, api, i: UUID, link: str | None, album: str) -> None:
+    """Both links go, and any other that was made for them. The album in which their photos waited goes only if it is empty: whoever looks through them later still finds them there."""
     inbox, add = conn.execute("SELECT inbox_id::text, inbox_link::text FROM almanac.guest_link WHERE id=%s", (i,)).fetchone()
-    for x in filter(None, (link, add)):
+    for x in dict.fromkeys(filter(None, (link, add, *(x["id"] for a in (album, inbox) if a for x in _ours(api, a, i))))):
         _gone(api.delete_link, x)
     if inbox and any(x["id"] == inbox for x in api.my_albums()) and not api.album_assets(inbox):
         _gone(api.delete_album, inbox)

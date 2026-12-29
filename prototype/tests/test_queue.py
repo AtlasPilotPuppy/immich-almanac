@@ -87,3 +87,20 @@ def test_only_what_waits_for_a_key_goes_straight_into_the_database(world, monkey
 def test_only_tags_of_ours():
     with pytest.raises(ValueError):
         direct.Direct(None, uuid4()).tags(["Holidays"])
+
+
+def test_what_is_asked_for_while_it_is_done_is_done_once_more(world):  # noqa: F811
+    q = Queue(world.conn)
+    ask = lambda **more: q.enqueue("mail", "x", {"n": 2}, again=True, **more)
+    q.enqueue("mail", "x", {"n": 1})
+    job = q.claim("mail")
+    assert not ask(), "only for those that may be done twice"
+    assert ask(rerun=True) and q.claim("mail") is None, "but not at the same time"
+    assert q.complete(job)
+    job = q.claim("mail")
+    assert job.payload == {"n": 2} and job.attempts == 1 and q.complete(job) and q.claim("mail") is None
+    # The last attempt failed, but somebody asked again meanwhile.
+    ask()
+    world.conn.execute("UPDATE almanac.job SET max_attempts=1")
+    job = q.claim("mail")
+    assert ask(rerun=True) and q.fail(job, "x", 0) and q.counts("mail") == {"queued": 1}

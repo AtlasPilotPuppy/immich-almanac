@@ -30,13 +30,14 @@ class Queue:
         """work: the run that new jobs belong to. They are handed out only while it is being sent. payer: whose credits they use outside a run."""
         self.conn, self.work, self.payer = conn, work, payer
 
-    def enqueue(self, kind: str, key: str, payload: dict | None = None, priority: int = 0, again: bool = False) -> bool:
-        """again: a person asked once more, so a finished or dead job runs again. One that waits outside this run joins it, and whoever asks last pays."""
+    def enqueue(self, kind: str, key: str, payload: dict | None = None, priority: int = 0, again: bool = False, rerun: bool = False) -> bool:
+        """again: a person asked once more, so a finished or dead job runs again. One that waits outside this run joins it, and whoever asks last pays.
+        rerun: also one that is being done right now, once more after that: it may have read what counts before it was changed. Only for jobs that may be done twice."""
         cur = self.conn.execute(
             "INSERT INTO almanac.job AS j (kind, key, payload, priority, work_id, payer) VALUES (%s,%s,%s,%s,%s,%s) "
-            "ON CONFLICT (kind, key) DO UPDATE SET state='queued', attempts=0, run_after=now(), last_error=NULL, payload=excluded.payload, work_id=excluded.work_id, payer=excluded.payer "
+            "ON CONFLICT (kind, key) DO UPDATE SET state=CASE WHEN j.state='running' THEN 'running' ELSE 'queued' END, rerun=j.state='running', attempts=CASE WHEN j.state='running' THEN j.attempts ELSE 0 END, run_after=now(), last_error=NULL, payload=excluded.payload, work_id=excluded.work_id, payer=excluded.payer "
             "WHERE %s AND (j.state IN ('done','dead') OR j.state='queued' AND j.work_id IS DISTINCT FROM excluded.work_id AND excluded.work_id IS NOT NULL "
-            "OR j.state='queued' AND j.work_id IS NULL AND excluded.payer IS NOT NULL AND j.payer IS DISTINCT FROM excluded.payer)", (kind, key, Jsonb(payload or {}), priority, self.work, self.payer, again))
+            "OR j.state='queued' AND j.work_id IS NULL AND excluded.payer IS NOT NULL AND j.payer IS DISTINCT FROM excluded.payer OR j.state='running' AND %s)", (kind, key, Jsonb(payload or {}), priority, self.work, self.payer, again, rerun))
         return cur.rowcount == 1
 
     def bury(self) -> int:
@@ -72,7 +73,7 @@ class Queue:
     def _finish(self, job: Job, sql: str, params: tuple = ()) -> bool:
         # The lease token stops a worker that lost its job from changing it.
         cur = self.conn.execute(
-            f"UPDATE almanac.job SET {sql}, lease_token=NULL, lease_until=NULL "
+            f"UPDATE almanac.job SET {sql}, rerun=false, lease_token=NULL, lease_until=NULL "
             "WHERE id=%s AND lease_token=%s AND state='running'", (*params, job.id, job.lease_token))
         return cur.rowcount == 1
 
@@ -83,11 +84,11 @@ class Queue:
                                  (lease_seconds, job.id, job.lease_token)).rowcount == 1
 
     def complete(self, job: Job) -> bool:
-        return self._finish(job, "state='done'")
+        return self._finish(job, "state=CASE WHEN rerun THEN 'queued' ELSE 'done' END, attempts=CASE WHEN rerun THEN 0 ELSE attempts END")
 
     def fail(self, job: Job, error: str, retry_in: float = 60) -> bool:
         return self._finish(
-            job, "state=CASE WHEN attempts >= max_attempts THEN 'dead' ELSE 'queued' END, "
+            job, "state=CASE WHEN attempts >= max_attempts AND NOT rerun THEN 'dead' ELSE 'queued' END, "
                  "last_error=%s, run_after=now() + make_interval(secs => %s)", (error[:2000], retry_in))
 
     def release(self, job: Job, reason: str, retry_in: float) -> bool:

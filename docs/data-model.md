@@ -51,6 +51,7 @@ Implemented in `contracts/migrations`:
 | `0057_guests_wait` | `trip.guests_add`: whether guests add photos to an album, after a look or at once; `guest_link.inbox_id` and its link: the album in Immich where theirs wait; `late_photo.guest`, `waits`: who sent a photo, and whether somebody still has to decide |
 | `0058_passed_over` | photos of trips a run does not send although nobody scored them, and why; `watched.passed`: what that was worked out from |
 | `0059_replaced_link` | `guest_link.replaced_at`: when a guest's link was deleted and made anew because Immich would not close it for uploads |
+| `0060_rerun` | `job.rerun`: asked for again while it was being done, so it is done once more after that |
 
 `moment` belongs to one owner, `trip` to a group (`members`). `answer` holds one row per moment and model, and
 `person` for a correction, which always wins. Ids are hashes of the owner or group and the first photo, so a

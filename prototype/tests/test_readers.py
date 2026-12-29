@@ -378,3 +378,67 @@ def test_what_the_server_forbids_holds_for_the_links_that_are_out(there, monkeyp
             ask(**open_)
     say(True), work()
     assert can() == [False], "that stays as it was said"
+
+
+def test_a_link_closes_whatever_else_waits_or_was_cut_off(there, monkeypatch):  # noqa: F811
+    world, guest, near, _ = there
+    conn, pipe, site = world.conn, world.pipe, Site(world.pipe, world.a)
+    api, album = published(world, world.a, near)
+    may = [True]
+
+    def open_link(self, link, upload):
+        if not may[0]:
+            raise httpx.HTTPStatusError("no", request=httpx.Request("PATCH", "http://x"), response=httpx.Response(403))
+        next(x for a in self.everything.values() for x in a.get("links", []) if x["id"] == link).update(allowUpload=upload)
+    monkeypatch.setattr(Immich, "open_link", open_link, raising=False)
+    monkeypatch.setattr(guests, "ImmichAPI", lambda *_: api)
+    pipe.settings = replace(pipe.settings, guest_upload=True)
+    ask = lambda **b: site.post("guests", {"trip": world.trip, **b})
+    ask(adds="straight")
+    row, = ask(contacts=[guests.keep(pipe, world.a, {"name": "Vera Q", "email": "v@example.org"})], upload=True)["guests"]
+    work = lambda: guests.do(conn, pipe.settings, lambda u: "key", {"link": row["id"]})
+    can = lambda: [x["allowUpload"] for x in api.links(album)]
+    work()
+    # Somebody on the trip says no to sharing: nothing new is opened, but closing goes on, with the right to change a link and without.
+    monkeypatch.setattr(lend, "refusing", lambda *_: [world.b])
+    ask(adds="no")
+    with pytest.raises(NotReady, match="said no"):
+        work()
+    assert can() == [False]
+    ask(adds="straight")
+    with pytest.raises(NotReady, match="said no"):
+        work()
+    assert can() == [False]
+    api.links(album)[0]["allowUpload"], may[0] = True, False
+    ask(adds="no")
+    with pytest.raises(NotReady, match="said no"):
+        work()
+    assert can() == []
+    monkeypatch.setattr(lend, "refusing", lambda *_: [])
+    # Cut off before the old one was deleted, and they have another name by now.
+    left = api.create_link(album, f"Almanac: Vera ({row['id']})", True)
+    other = api.create_link(album, "made by hand", True)
+    work()
+    assert left not in api.links(album) and sorted(can()) == [False, True]
+    api.create_link(album, f"Almanac: Vera ({row['id']})", True)
+    ask(end=row["id"]), work()
+    assert api.links(album) == [other], "one that somebody made in Immich stays"
+
+
+def test_ending_a_link_while_it_is_worked_on_is_not_lost(there, monkeypatch):  # noqa: F811
+    world, guest, near, _ = there
+    conn, pipe, site = world.conn, world.pipe, Site(world.pipe, world.a)
+    api, album = published(world, world.a, near)
+    monkeypatch.setattr(guests, "ImmichAPI", lambda *_: api)
+    ask = lambda **b: site.post("guests", {"trip": world.trip, **b})
+    row, = ask(contacts=[guests.keep(pipe, world.a, {"name": "Vera Q", "email": "v@example.org"})], upload=False)["guests"]
+    q = Queue(conn)
+    job, real = q.claim("mail"), api.create_link
+    monkeypatch.setattr(api, "create_link", lambda *a: (ask(end=row["id"]), real(*a))[1])  # just then somebody ends it
+    guests.do(conn, pipe.settings, lambda u: "key", job.payload)
+    q.complete(job)
+    assert api.links(album), "made a moment too late"
+    job = q.claim("mail")
+    guests.do(conn, pipe.settings, lambda u: "key", job.payload)
+    q.complete(job)
+    assert not api.links(album) and q.claim("mail") is None
