@@ -36,7 +36,7 @@ from almanac.web.tiles import Tiles
 VERSION = 1
 LISTED = 30  # seconds
 PAGE = 24  # trips or captions at a time
-TILE = ("id", "kind", "parent", "members", "source", "status", "dates", "first", "title", "photos", "chosen", "open", "wait", "behind", "near", "written", "flags", "immich")  # what a tile shows of a trip
+TILE = ("id", "kind", "parent", "members", "source", "status", "dates", "first", "title", "photos", "chosen", "open", "wait", "behind", "near", "placed", "written", "flags", "immich")  # what a tile shows of a trip
 
 
 def _apart(some: list, n: int | None) -> list:
@@ -160,7 +160,7 @@ class Site:
         """One page of trips. ask: view, find (words), by (the order), and skip and n."""
         every, tops, view, word = self._outline(), self._tops(), str(ask.get("view") or "open"), str(ask.get("find") or "").strip().lower()[:100]
         open_ = [t for t in tops if t["status"] == "proposed"]
-        views = {"open": [t for t in open_ if not t["album"] and not t["near"]], "near": [t for t in open_ if not t["album"] and t["near"]], "album": [t for t in open_ if t["album"]],
+        views = {"every": [t for t in tops if t["status"] != "refused"], "open": [t for t in open_ if not t["album"] and not t["near"]], "near": [t for t in open_ if not t["album"] and t["near"]], "album": [t for t in open_ if t["album"]],
                  "made": [t for t in every if t["status"] in ("approved", "published")], "done": [t for t in every if t["status"] == "refused"]}
         if view not in views:
             raise ValueError("unknown view")

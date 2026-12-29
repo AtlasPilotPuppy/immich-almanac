@@ -66,6 +66,7 @@ def test_visitors_are_those_who_are_seldom_there():
 def test_the_name_says_only_what_is_certain():
     f = {"towns": [(1, "Springfield")]}
     say = lambda why, people=(): describe.near(why, list(people), f, {})
+    assert describe.near({"many": 30}, [], {**f, "towns": []}, {}, placed=False) == "A big day", "where it was is not known"
     assert say({"birthday": ["mia"], "many": 30}) == "Mia’s birthday" and say({"kept": "Diwali"}) == "Diwali"
     assert say({"feast": "celebration/wedding", "many": 30}, ["Ann", "Bo"]) == "With Ann and Bo" and say({"many": 30}) == "A big day in Springfield"
     assert "mia" not in " ".join(describe.signs({"birthday": ["mia"], "many": 9}, {}, guest=True)).casefold()

@@ -1179,13 +1179,13 @@ class Pipeline:
         wrote, k, (good, prints, chosen, size, approved_by) = beside["wrote"], beside["special"], beside["counts"]
         n, auto, top = compose.keys(k, self.settings) if k else (0, 0, False)
         return {"keys": {"n": n, "auto": auto, "wish": k["wish"], "top": top, **{x: k[x] for x in ("days", "big", "feasts", "standout")}} if k else None, "chosen": chosen, "size": {"good": good, "auto": min(good, choose.size((last - first).days + 1, kind in ("chapter", "day"))), "wish": size}, "prints": prints, "immich": self._made(tid, viewer) if status == "published" else None, "owner": beside["owner"] if status == "proposed" else str(approved_by) if approved_by and status != "refused" else None, "behind": status == "published" and albums.behind(self.conn, tid), "wait": self._wait(tid) if status in ("approved", "published") else None, "written": wrote is not None, "flags": wrote["flags"] if wrote and title is None else [], "id": tid, "kind": kind, "parent": parent, "maybe": saved["maybe"], "titled": saved.get("titled", []), "first": str(first), "last": str(last), "members": [str(m) for m in members], "source": source, "status": status, "dates": dates, "weight": saved.get("weight"),
-                "title": title or f"{wrote['title'] if wrote else describe.near({**saved['near'], 'birthday': None} if guest else saved['near'], saved['people'], f, taxonomy.names({})) if saved.get('near') else describe.title(f)}, {dates}", "typed": title is not None,
+                "title": title or f"{wrote['title'] if wrote else describe.near({**saved['near'], 'birthday': None} if guest else saved['near'], saved['people'], f, taxonomy.names({}), bool(saved['stops'])) if saved.get('near') else describe.title(f)}, {dates}", "typed": title is not None,
                 "description": text if text is not None else wrote["description"] if wrote else (describe.description(f, own) + (ASK if source == "album" else "")).strip(),
                 # Whose photos came in through a shared album: their own keys add them, so they are asked into the album too.
                 "guests": beside["guests"],
                 "near": None if not saved.get("near") else describe.signs(saved["near"], taxonomy.names({}), guest), "ideas": describe.ideas(f), "looked_at": len(seen),
                 "activities": [describe.short(a, own) for a, _ in f["activities"][:8]],
-                "open": under_way, "live": live, "held": saved.get("held", 0), **{k: saved[k] for k in ("photos", "left_out", "by", "people", "album")}}
+                "placed": bool(saved["stops"]), "open": under_way, "live": live, "held": saved.get("held", 0), **{k: saved[k] for k in ("photos", "left_out", "by", "people", "album")}}
 
     def decide(self, tid: str, members, action: str, title=None, text=None, by: UUID | None = None, live: bool = False) -> bool:
         """live: the album grows by itself until the trip is over, see almanac.live. save, approve or refuse a proposal. Approving queues the album, in the account of whoever said yes. Words can still be saved after

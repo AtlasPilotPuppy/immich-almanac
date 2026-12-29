@@ -6,7 +6,7 @@ export type Trip = {
   id: string; kind: "trip" | "journey" | "chapter" | "day"; parent: string | null; beside: string | null; members: string[]; source: "own" | "partners" | "album";
   status: "proposed" | "approved" | "published" | "refused"; dates: string; first: string; last: string; title: string; typed: boolean; description: string; flags: string[];
   people: string[]; maybe: string[]; titled: string[]; ideas: [string, string][]; by: Record<string, number>; photos: number; left_out: number; held: number; looked_at: number; activities: string[];
-  near: string[] | null; chosen: number; prints: number; guests: Record<string, number>; size: { good: number; auto: number; wish: number | null }; owner: string | null; behind: boolean; wait: string | null; immich: string | null; open: boolean; live: boolean; album: { name: string; share: number } | null; keys: Keys | null; weight: number | null; written: boolean; cover: string[];
+  near: string[] | null; placed: boolean; chosen: number; prints: number; guests: Record<string, number>; size: { good: number; auto: number; wish: number | null }; owner: string | null; behind: boolean; wait: string | null; immich: string | null; open: boolean; live: boolean; album: { name: string; share: number } | null; keys: Keys | null; weight: number | null; written: boolean; cover: string[];
 };
 export type Sheet = { id: string; sha: string; owner: string; at: string; towns: string[]; allowed: boolean; trip: string | null };
 export type Group = { name: string | null; activities: Record<string, string> };
@@ -44,7 +44,7 @@ export type Faces = { named: Face[]; unnamed: Face[]; same: boolean };
 export const useFaces = () => useSWR<Faces, Error>("faces", () => post<Faces>("faces", {}), { revalidateOnFocus: false });
 
 /** What a tile shows of a trip. parts: how many it has. */
-export type Small = Pick<Trip, "id" | "kind" | "parent" | "members" | "source" | "status" | "dates" | "first" | "title" | "photos" | "chosen" | "open" | "wait" | "behind" | "near" | "written" | "flags" | "immich" | "cover"> & { parts: number };
+export type Small = Pick<Trip, "id" | "kind" | "parent" | "members" | "source" | "status" | "dates" | "first" | "title" | "photos" | "chosen" | "open" | "wait" | "behind" | "near" | "placed" | "written" | "flags" | "immich" | "cover"> & { parts: number };
 export type Part = Small & Pick<Trip, "description" | "weight">;
 /** One trip, with its parts and what it belongs to. trip: null if it is not here any more. wider: a smaller copy for everybody who was there. */
 export type Whole = { trip: Trip | null; up?: { id: string; title: string } | null; parts?: Part[]; wider?: Small[] };

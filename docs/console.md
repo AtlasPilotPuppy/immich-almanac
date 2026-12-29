@@ -114,7 +114,7 @@ The new pages are in `web/`: Next.js, exported as plain files, with shadcn/ui, R
 | Requests | what waits for a manager's yes, and what was answered; everybody else sees their own |
 | Rate photos | a slider for the quality, one for what a photo expresses, one for each detail |
 | From Immich | what people changed in Immich about albums made here: suggestions to take or ignore, and what counted by itself, to undo |
-| Trips | proposals for albums, big moments near home under a tab of their own: name, text, photos, prints, number of key pictures |
+| Trips | everything found, the latest first, and tabs for proposals to decide, big moments (near home, or without a known place), and albums: name, text, photos, prints, number of key pictures |
 | Captions | what was written, and who writes |
 | Quick look | contact sheets before they are sent |
 | Held back | what looks private, what somebody kept private (only for the owner, who may think again), and what is no memory: screenshots, documents, photos of a screen or of film |

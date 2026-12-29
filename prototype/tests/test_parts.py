@@ -48,6 +48,7 @@ def test_the_pages_of_trips_are_the_whole_list(world):  # noqa: F811
         assert dates == sorted(dates, reverse=True)
     assert [t["title"] for t in site.listed({"view": "done", "find": "LAKE 4"})["trips"]] == ["Lake 4"]
     assert site.listed({"find": "no such place"})["trips"] == []
+    assert first["counts"]["every"] == sum(t["status"] != "refused" for t in whole.values() if t["parent"] not in whole and t["beside"] not in whole)
     for wrong in ({"view": "all"}, {"by": "name"}, {"skip": "x"}):
         with pytest.raises(ValueError):
             site.listed(wrong)

@@ -129,14 +129,14 @@ def title(f):
     return way or name
 
 
-def near(why, people, f, names):
-    """Of a big moment at home: only what is certain, so not what it merely looks like."""
+def near(why, people, f, names, placed=True):
+    """Of a big moment at home: only what is certain, so not what it merely looks like. placed: whether any photo says where it was."""
     if why.get("birthday"):
         return f"{listed(n.title() for n in why['birthday'])}’s birthday"
     if why.get("kept"):
         return why["kept"]
     town = next((n for _, n in f["towns"]), None)
-    return f"With {listed(people[:3])}" if people else f"A big day in {town}" if town else "A big day at home"
+    return f"With {listed(people[:3])}" if people else f"A big day in {town}" if town else "A big day at home" if placed else "A big day"
 
 
 def signs(why, names, guest=False) -> list[str]:

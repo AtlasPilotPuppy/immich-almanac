@@ -51,7 +51,7 @@ function Tile({ t, me }: { t: Small; me: Me }) {
     <div className="relative grid"><Link href={`/trips?id=${t.id}`} onPointerEnter={soon} onFocus={soon} className="group overflow-hidden rounded-xl border bg-card outline-none transition-shadow hover:shadow-md focus-visible:ring-3 focus-visible:ring-ring">
       <Mosaic t={t} />
       <div className="grid gap-1 p-4"><h3 className="leading-snug font-medium">{t.title}</h3><p className="text-sm text-muted-foreground">{num(t.chosen)} of {count(t.photos, "photo")}{parts ? `, ${count(parts, "part")}` : ""}</p>
-        <div className="mt-1 flex flex-wrap gap-1.5">{t.open && <Badge>Still travelling</Badge>}{t.status !== "proposed" && <Badge variant="secondary">{t.wait ? "Waits for Immich" : STATUS[t.status]}</Badge>}{t.behind && <Badge variant="outline" className="text-warn">Changed since</Badge>}{KIND[t.kind] && <Badge variant="outline">{KIND[t.kind]}</Badge>}{t.near && <Badge variant="outline">Near home</Badge>}{others.length > 0 && <Badge variant="outline">{t.members.includes(me.user) ? "With" : "Only"} {list(others)}</Badge>}{t.written && <Badge variant="outline">Written</Badge>}{t.flags.length > 0 && <Badge variant="outline" className="text-warn">Please check</Badge>}</div></div>
+        <div className="mt-1 flex flex-wrap gap-1.5">{t.open && <Badge>Still travelling</Badge>}{t.status !== "proposed" && <Badge variant="secondary">{t.wait ? "Waits for Immich" : STATUS[t.status]}</Badge>}{t.behind && <Badge variant="outline" className="text-warn">Changed since</Badge>}{KIND[t.kind] && <Badge variant="outline">{KIND[t.kind]}</Badge>}{t.near && <Badge variant="outline">{t.placed ? "Near home" : "No place known"}</Badge>}{others.length > 0 && <Badge variant="outline">{t.members.includes(me.user) ? "With" : "Only"} {list(others)}</Badge>}{t.written && <Badge variant="outline">Written</Badge>}{t.flags.length > 0 && <Badge variant="outline" className="text-warn">Please check</Badge>}</div></div>
     </Link>
       {album && <Button asChild size="icon" variant="secondary" className="absolute top-2 right-2 size-9 opacity-90 shadow-sm"><a href={album} target="_blank" rel="noreferrer" aria-label={`Open the album “${t.title}” in Immich`} title="Open the album in Immich"><ExternalLink /></a></Button>}</div>
   );
@@ -115,7 +115,7 @@ function Detail({ t, me, up, parts, wider, put, reload }: { t: Trip; me: Me; up:
           <div className="grid grid-cols-6 gap-2">{t.cover.slice(1, 13).map((a) => <button key={a} type="button" onClick={() => setBig(a)} aria-label="Open large" className="overflow-hidden rounded-lg outline-none focus-visible:ring-3 focus-visible:ring-ring"><Photo src={pic(t, a)} alt="" className="block aspect-square w-full object-cover" /></button>)}</div></div>
         <Card><CardHeader><CardTitle>Album</CardTitle><CardDescription>{t.dates}{t.people.length ? `, with ${list(t.people)}` : ""}</CardDescription></CardHeader><CardContent className="grid gap-4">
           {t.open && <StillGoing />}
-          {t.near && <p className="text-sm text-muted-foreground">Found near home, because of: {list(t.near)}.</p>}
+          {t.near && <p className="text-sm text-muted-foreground">{t.placed ? "Found near home" : "No photo of it says where it was taken. Found"}, because of: {list(t.near)}.</p>}
           {alone && <p className="text-sm text-muted-foreground">{alone}</p>}
           <div className="grid gap-1.5"><Label htmlFor="name">Name</Label><Input id="name" value={name} maxLength={200} disabled={!edit} onChange={(e) => words.change({ name: e.target.value }, "name")} /></div>
           <div className="grid gap-1.5"><Label htmlFor="text">Description</Label><Textarea id="text" rows={4} value={text} maxLength={2000} disabled={!edit} onChange={(e) => words.change({ text: e.target.value }, "text")} />
@@ -151,7 +151,7 @@ function Detail({ t, me, up, parts, wider, put, reload }: { t: Trip; me: Me; up:
 }
 
 const SORTS: Record<string, [string, string, string]> = { new: ["Date", "Newest first", "Oldest first"], big: ["How special", "Most first", "Least first"], prints: ["Prints", "Most first", "Fewest first"], photos: ["Photos", "Most first", "Fewest first"] };
-const VIEWS = { open: "Trips to decide", near: "Moments near home", album: "In one of your albums already", made: "Your albums", done: "Not albums" };
+const VIEWS = { every: "Everything", open: "Trips to decide", near: "Big moments", album: "In one of your albums already", made: "Your albums", done: "Not albums" };
 type Page = { counts: Record<keyof typeof VIEWS, number>; of: number; next: number | null; trips: Small[] };
 
 function One({ id, me }: { id: string; me: Me }) {
@@ -170,7 +170,7 @@ function List({ me, ask, set }: { me: Me; ask: Asked; set: (a: Asked) => void })
   const pool = me.groups.find((g) => g.source === "partners"), n = waits?.sheets ?? 0, counts = pages?.[0]?.counts, shown = once(pages?.flatMap((p) => p.trips) ?? []);
   return (
     <div className="grid gap-4 md:gap-6">
-      <Intro>Trips and big moments near home found in your photos, each as a proposal for an album. Nothing is made in Immich until you say so.{pool && ` ${list(pool.members.map((m) => me.names[m]))} share everything, so a trip you took together uses the photos of both, and its album is shared.`}</Intro>
+      <Intro>Trips and big moments found in your photos, each as a proposal for an album. Nothing is made in Immich until you say so.{pool && ` ${list(pool.members.map((m) => me.names[m]))} share everything, so a trip you took together uses the photos of both, and its album is shared.`}</Intro>
       {n > 0 && <div className="flex flex-wrap items-center gap-3 rounded-lg border p-3 text-sm"><p className="min-w-52 flex-1">{count(n, "contact sheet")} wait for your look. Until then many titles come from dates and places only.</p><Button asChild size="sm" variant="outline"><Link href="/look">Quick look<ArrowRight /></Link></Button></div>}
       <div className="flex flex-wrap items-center gap-3"><Tabs value={view} onValueChange={(v) => set({ ...ask, view: v as Asked["view"] })}><TabsList className="h-auto! flex-wrap">{Object.entries(VIEWS).map(([k, name]) => <TabsTrigger key={k} value={k}>{name} <span className="text-muted-foreground tabular-nums">{counts?.[k as Asked["view"]] ?? ""}</span></TabsTrigger>)}</TabsList></Tabs>
         <div className="relative min-w-52 flex-1 sm:max-w-xs"><Search className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" /><Input type="search" value={find} maxLength={100} onChange={(e) => set({ ...ask, find: e.target.value })} placeholder="Place, person or activity" aria-label="Find a trip" className="pl-8" /></div><SortBy value={by} all={SORTS} set={(k) => set({ ...ask, by: k })} /></div>
@@ -181,7 +181,7 @@ function List({ me, ask, set }: { me: Me; ask: Asked; set: (a: Asked) => void })
 
 function Trips() {
   // What was looked for stays here while one of them is open.
-  const { data: me } = useMe(), id = useSearchParams().get("id"), [ask, set] = useState<Asked>({ view: "open", find: "", by: "new" });
+  const { data: me } = useMe(), id = useSearchParams().get("id"), [ask, set] = useState<Asked>({ view: "every", find: "", by: "new" });
   return !me ? <Loading tall /> : id ? <One key={id} id={id} me={me} /> : <List me={me} ask={ask} set={set} />;
 }
 
