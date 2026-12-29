@@ -82,7 +82,7 @@ def _go(pipe, i: UUID) -> None:
 
 def allow(pipe, trip: str, how: str | None = None, link: UUID | None = None, upload: bool = False) -> None:
     """Whether guests may add photos: how, for this album; or upload, for one of its links. Holds for the links that are out already, under the same address."""
-    if not pipe.settings.guest_upload:
+    if not pipe.settings.guest_upload and (upload if link else how != "no"):  # closing one is always possible
         raise ValueError("on this server guests may not add photos")
     if link is None and how not in ("no", "look", "straight"):
         raise ValueError("unknown choice")
@@ -93,6 +93,14 @@ def allow(pipe, trip: str, how: str | None = None, link: UUID | None = None, upl
             raise ValueError("not a link of this trip")
         for i, in pipe.conn.execute("SELECT id FROM almanac.guest_link WHERE trip_id=%s AND state <> 'ended' AND (%s::uuid IS NULL OR id=%s)", (trip, link, link)).fetchall():
             _go(pipe, i)
+
+
+def everywhere(pipe) -> int:
+    """The server's own setting was changed: every link that is out is brought to it, not only the next ones."""
+    links = [i for i, in pipe.conn.execute("SELECT id FROM almanac.guest_link WHERE state <> 'ended'").fetchall()]
+    for i in links:
+        _go(pipe, i)
+    return len(links)
 
 
 def letter(pipe, user: UUID, trip: str, upload: bool) -> dict:
@@ -139,7 +147,7 @@ def invite(pipe, user: UUID, trip: str, contacts_: list[UUID], upload: bool, sen
         n += 1
     for c in contacts_:
         row = pipe.conn.execute("INSERT INTO almanac.guest_link (trip_id, contact, name, email, upload, subject, body, said_by) SELECT %s, id, name, email, %s, %s, replace(%s, '{name}', split_part(name, ' ', 1)), %s FROM almanac.contact WHERE id=%s "
-                                "ON CONFLICT (trip_id, contact) WHERE state <> 'ended' DO UPDATE SET subject=excluded.subject, body=excluded.body, upload=excluded.upload, email=excluded.email, name=excluded.name, sent_at=NULL, said_by=excluded.said_by "
+                                "ON CONFLICT (trip_id, contact) WHERE state <> 'ended' DO UPDATE SET subject=excluded.subject, body=excluded.body, upload=excluded.upload, email=excluded.email, name=excluded.name, sent_at=NULL, replaced_at=NULL, said_by=excluded.said_by "
                                 "WHERE excluded.body IS NOT NULL RETURNING id", (trip, upload, subject, body, user, c)).fetchone()
         if row:
             _go(pipe, row[0])
@@ -172,8 +180,8 @@ def shown(pipe, user: UUID, trip: str) -> dict:
             "people": [{"id": str(u), "name": n, "of": u in members, "gets": u in members or u in now, "photos": there.get(u, 0), "said": said.get(u)} for u, n in sorted(names.items(), key=lambda x: x[1].casefold())],
             "seen": strangers, "contacts": kept, "letter": letter(pipe, user, trip, s.guest_upload),
             "guests": [{"id": str(i), "contact": k and str(k), "name": n, "email": e, "upload": up, "made": st == "made", "mail": b, "sent": at and at.isoformat(), "url": vault.unseal(s, sealed) if sealed else None, "add": vault.unseal(s, inbox) if inbox and up and mode(pipe, trip) == "look" else None,
-                        "came": came, "waits": waits, "problem": jobs.get(str(i))}
-                       for i, k, n, e, up, st, b, at, sealed, inbox, came, waits in c.execute("SELECT id, contact, name, email, upload, state, body IS NOT NULL, sent_at, sealed, inbox_sealed, (SELECT count(*) FROM almanac.late_photo p WHERE p.guest = guest_link.id), "
+                        "came": came, "waits": waits, "problem": jobs.get(str(i)), "replaced": anew and anew.isoformat()}
+                       for i, k, n, e, up, st, b, at, sealed, inbox, anew, came, waits in c.execute("SELECT id, contact, name, email, upload, state, body IS NOT NULL, sent_at, sealed, inbox_sealed, replaced_at, (SELECT count(*) FROM almanac.late_photo p WHERE p.guest = guest_link.id), "
                                                                                  "(SELECT count(*) FROM almanac.late_photo p WHERE p.guest = guest_link.id AND p.waits) FROM almanac.guest_link WHERE trip_id=%s AND state <> 'ended' ORDER BY at", (trip,))]}
 
 
@@ -360,20 +368,18 @@ def do(conn, settings, key_of, payload: dict) -> None:
         raise NotReady("somebody with photos in this album said no to sharing them")
     api, album = ImmichAPI(settings.immich_url, key_of(made[1]) or _none()), made[2]["album_id"]
     if not link:
-        mark = f"Almanac: {name} ({i})"
-        try:  # cut off halfway, it may be there already
-            there = next((x for x in api.links(album) if x.get("description") == mark), None) or api.create_link(album, mark, how == "straight")
-        except httpx.HTTPStatusError as e:
-            if e.response.status_code == 403:
-                raise NotReady(NO_LINKS) from None
+        link, sealed = _make(conn, settings, api, i, name, album, how == "straight")
+    try:
+        _open(api, album, link, how == "straight")
+    except NotReady:
+        if how == "straight":
             raise
-        base = api.address()
-        if not base:
-            raise NotReady("Immich does not say under which address it is reached from outside (its settings, Server, External domain); that comes first")
-        sealed = vault.seal(settings, f"{base}/share/{there['key']}")
-        conn.execute("UPDATE almanac.guest_link SET album_id=%s, link_id=%s, sealed=%s, state='made' WHERE id=%s AND state <> 'ended'", (album, there["id"], sealed, i))
-        link = there["id"]
-    _open(api, album, link, how == "straight")
+        # Without the right to change a link it has to go, or they could still add photos. The guest needs the new one, and gets it when somebody sends it.
+        # Noted down first: if this is cut off here, the old one is found by its name the next time, and goes then.
+        conn.execute("UPDATE almanac.guest_link SET link_id=NULL, sealed=NULL, replaced_at=CASE WHEN body IS NULL OR sent_at IS NOT NULL THEN now() END, "
+                     "subject=CASE WHEN sent_at IS NULL THEN subject END, body=CASE WHEN sent_at IS NULL THEN body END, sent_at=NULL WHERE id=%s", (i,))
+        _gone(api.delete_link, link)
+        link, sealed = _make(conn, settings, api, i, name, album, False)
     inbox = _inbox(conn, settings, api, i, name, trip, how == "look", payload.get("with") or [])
     if body and not sent:
         if not (account := post()):
@@ -385,6 +391,23 @@ def do(conn, settings, key_of, payload: dict) -> None:
             except mail.NotSent:
                 conn.execute("UPDATE almanac.guest_link SET sent_at=NULL WHERE id=%s", (i,))
                 raise
+
+
+def _make(conn, settings, api, i: UUID, name: str, album: str, upload: bool) -> tuple[str, bytes]:
+    """A guest's link to the album, and its address, encrypted."""
+    mark = f"Almanac: {name} ({i})"
+    try:  # cut off halfway, it may be there already
+        there = next((x for x in api.links(album) if x.get("description") == mark), None) or api.create_link(album, mark, upload)
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code == 403:
+            raise NotReady(NO_LINKS) from None
+        raise
+    base = api.address()
+    if not base:
+        raise NotReady("Immich does not say under which address it is reached from outside (its settings, Server, External domain); that comes first")
+    sealed = vault.seal(settings, f"{base}/share/{there['key']}")
+    conn.execute("UPDATE almanac.guest_link SET album_id=%s, link_id=%s, sealed=%s, state='made' WHERE id=%s AND state <> 'ended'", (album, there["id"], sealed, i))
+    return there["id"], sealed
 
 
 def _gone(call, *args) -> None:

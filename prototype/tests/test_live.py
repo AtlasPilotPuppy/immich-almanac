@@ -508,3 +508,15 @@ def test_a_trip_of_one_and_of_a_shared_album_are_looked_at_too(world):  # noqa: 
     own = world.conn.execute("SELECT id FROM almanac.trip WHERE source <> 'partners' AND %s = ANY(members)", (world.a,)).fetchall()
     for tid, in own:
         assert world.pipe.refresh(tid, world.a, [world.a]) is not None
+
+
+def test_only_photos_of_the_days_of_a_trip_are_let_into_its_album(world):  # noqa: F811
+    t = build(world)
+    c, (one, _) = world.conn, hold(world, t["id"], 2)
+    far = world.photo(world.a, 200, FAR, "Faraway", "Beyond")
+    world.pipe._libraries.clear()
+    world.pipe.build_moments(world.a)
+    c.execute("UPDATE almanac.moment_asset SET left_out='maybe private', why='Underwear', score=.1 WHERE asset_id=%s", (far,))
+    assert Site(world.pipe, world.a).post("review", {"trip": t["id"], "into": [str(one), str(far)]}) == {"done": 1, "into": 1}
+    assert [a for a, in c.execute("SELECT asset_id FROM almanac.photo_mark")] == [one]
+    assert c.execute("SELECT left_out FROM almanac.moment_asset WHERE asset_id=%s", (far,)).fetchone() == ("maybe private",)

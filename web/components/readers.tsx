@@ -22,7 +22,7 @@ export type Who = {
   gets: "there" | "ask" | "members"; status: string; upload: boolean; adds: Adds; mail: boolean; mail_to: "guests" | "all"; told: Record<string, string | null>; no: string[]; letter: Letter; seen: Seen[]; contacts: Contact[];
   people: { id: string; name: string; of: boolean; gets: boolean; photos: number; said: boolean | null }[];
   late: { by: string | null; n: number; told: boolean }[];
-  guests: { id: string; contact: string | null; name: string; email: string; upload: boolean; made: boolean; mail: boolean; sent: string | null; url: string | null; add: string | null; came: number; waits: number; problem: string | null }[];
+  guests: { id: string; contact: string | null; name: string; email: string; upload: boolean; made: boolean; mail: boolean; sent: string | null; replaced: string | null; url: string | null; add: string | null; came: number; waits: number; problem: string | null }[];
 };
 
 /** Somebody by their face. The picture comes from a trip this person was on. */

@@ -1029,6 +1029,11 @@ class Pipeline:
                AND m.owner_id = ANY(%(owners)s) AND (%(everywhere)s OR days.at IS NOT NULL)"""
     _PILE = f"CASE WHEN a.left_out IN ('screenshot','document') THEN '{OUT_FOR_GOOD}' WHEN a.left_out = 'kept private' THEN '{KEPT}' WHEN a.score <= {LIKELY} THEN '{FINE}' ELSE a.why END"
 
+    def of_days(self, trip: str, photos: list[UUID]) -> set[UUID]:
+        """Those of these photos taken on the days of this trip by somebody who was on it: what "held" shows for a trip."""
+        return {a for a, in self.conn.execute(f"{self._DAYS} SELECT a.asset_id FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id JOIN days ON days.at = m.owner_id::text || m.starts_at::date WHERE a.asset_id = ANY(%(photos)s)",
+                                              {"trip": trip, "photos": photos})}
+
     def held_where(self, user: UUID, owners: set[UUID]) -> dict:
         """What may be private: how many on the days of this person's trips, on their other days, and in libraries they have no word on."""
         mine = "m.owner_id = ANY(%(owners)s) AND (a.left_out = 'maybe private' OR m.owner_id = %(user)s)"

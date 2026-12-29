@@ -186,6 +186,19 @@ def test_guests_add_to_an_album_of_their_own_and_that_can_be_changed_any_time(th
     with pytest.raises(NotReady, match="sharedLink.update"):
         work()
     old.clear()
+    work()
+    was, = api.links(album)
+    assert was["allowUpload"]
+    old.append(1)
+    ask(adds="no"), work(), work()
+    new, = api.links(album)
+    assert new["id"] != was["id"] and not new["allowUpload"], "nor may the link to the album itself stay open"
+    row_, = ask()["guests"]
+    assert row_["replaced"] and row_["made"] and not row_["sent"] and not row_["mail"] and len(sent) == 1, "no mail goes by itself"
+    ask(contacts=[c], upload=False, letter={**letter, "body": letter["plain"]}), work()
+    assert len(sent) == 2 and not ask()["guests"][0]["replaced"]
+    old.clear()
+    ask(link=row["id"], upload=True)
     for bad in ({"adds": "all"}, {"link": str(uuid4()), "upload": True}):
         with pytest.raises(ValueError):
             ask(**bad)
@@ -330,3 +343,38 @@ def test_the_server_takes_everything_the_pages_ask_for():
     asked = {w for d in ("app", "components", "lib") for f in (pages / d).rglob("*.ts*") for w in re.findall(r'\b(?:tell|post)(?:<[^(]*>)?\("([a-z]+)"', f.read_text())}
     server = inspect.getsource(web) + inspect.getsource(web.Admin) + inspect.getsource(app)
     assert asked and not {w for w in asked if w not in web.SAID and f'"{w}"' not in server.replace(inspect.getsource(web.Site), "")}
+
+
+def test_what_the_server_forbids_holds_for_the_links_that_are_out(there, monkeypatch):  # noqa: F811
+    world, guest, near, _ = there
+    conn, pipe = world.conn, world.pipe
+    api, album = published(world, world.a, near)
+    monkeypatch.setattr(Immich, "open_link", lambda self, link, upload: next(x for a in self.everything.values() for x in a.get("links", []) if x["id"] == link).update(allowUpload=upload), raising=False)
+    monkeypatch.setattr(guests, "ImmichAPI", lambda *_: api)
+    monkeypatch.setattr(pipe.db, "is_admin", lambda u: True)
+    site = Site(pipe, world.a)
+    say = lambda on: site.post("everyone", {**{k: v for k, v in site.state()["everyone"].items() if k != "choices"}, "guest_upload": on})
+    jobs = lambda: conn.execute("SELECT count(*) FROM almanac.job WHERE kind='mail' AND state='queued'").fetchone()[0]
+
+    def work():
+        for payload, in conn.execute("UPDATE almanac.job SET state='done' WHERE kind='mail' AND state='queued' RETURNING payload").fetchall():
+            guests.do(conn, pipe.settings, lambda u: "key", payload)
+    can = lambda: [x["allowUpload"] for x in api.links(album)]
+    say(True)
+    c = guests.keep(pipe, world.a, {"name": "Vera Q", "email": "v@example.org"})
+    ask = lambda **b: site.post("guests", {"trip": world.trip, **b})
+    ask(adds="straight")
+    row, = ask(contacts=[c], upload=True)["guests"]
+    work()
+    assert can() == [True]
+    say(True)
+    assert not jobs(), "nothing was changed"
+    say(False), work()
+    assert can() == [False]
+    for closed in ({"link": row["id"], "upload": False}, {"adds": "no"}):
+        ask(**closed)
+    for open_ in ({"link": row["id"], "upload": True}, {"adds": "straight"}, {"adds": "look"}):
+        with pytest.raises(ValueError, match="on this server"):
+            ask(**open_)
+    say(True), work()
+    assert can() == [False], "that stays as it was said"

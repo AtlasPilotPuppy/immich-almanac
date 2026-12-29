@@ -138,6 +138,8 @@ The new pages are in `web/`: Next.js, exported as plain files, with shadcn/ui, R
   person, money or a key is needed, with the reason in words. The tab "Waiting" is there only while something waits.
 - **Guests may add photos**: for each album not at all, after a look (the default), or at once, and for each guest alone. It can be changed at any time, also for links that are out: the address stays. What they
   send after a look waits in an album of their own in Immich and under "From guests", with name and score. Anybody on the trip can take them in, one by one or all good ones at once.
+  Switched off for the whole server, it closes the links that are out too. Closing one needs the right `sharedLink.update` on the album owner's key. Without it the link is
+  deleted and another one made, which the page asks you to send.
 - **Photos that look the same lie in a pile**, under the best one or the first. An answer counts for the whole pile, and opening it allows one for each. Every order can be turned round.
 - **Look for new photos** on a trip sorts only the libraries of that trip, at once and for free.
 - **The overview counts every photo once**: sent, still to send with its price, done without a model, held back, not sorted yet. The number of images alone suggests a cost that never comes.

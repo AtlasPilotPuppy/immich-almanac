@@ -864,6 +864,8 @@ class Site:
             self.pipe.settings = instance.over(self.pipe.settings, self.pipe.conn)
             if (now["same_people"], now["join_faces"]) != (self.pipe.settings.same_people, self.pipe.settings.join_faces):
                 people.refresh(self.pipe)
+            if now["guest_upload"] != self.pipe.settings.guest_upload:
+                guests.everywhere(self.pipe)
             scores.queue(self.pipe.conn, self.pipe.settings)
             return self.state()
         if path == "costs":
@@ -902,6 +904,9 @@ class Site:
             if into and not any(self.user in g.members and self._may(g, trip, "save") for g in self.groups):
                 raise ValueError("not a trip of yours")
             seen = self.pipe.db.visible_to(self.user, [*fine, *keep, *into])
+            if into:  # another trip's photos are neither let through nor chosen here
+                there = self.pipe.of_days(trip, into)
+                into = [x for x in into if x in there]
             fine, keep, into = ([x for x in v if x in seen] for v in (fine, keep, into))
             with self.pipe.conn.transaction():
                 done = self.pipe.review(self.may_judge(), [str(x) for x in (*fine, *into)], [str(x) for x in keep], self.user)
