@@ -40,6 +40,7 @@ MANY = 20   # so many failures, and more than successes: something is wrong, so 
 FAILS = 5   # so many trips that cannot be prepared, and more than a tenth: the run pauses too
 AGAIN = 2   # so often a run writes anew what was changed under its hands, by itself
 STILL = 900 # seconds without an answer, although something waits: the run stands still, and says so
+KEYS = 0.6  # of the key pictures a trip may have, how many get a text, until ten trips here tell
 CHECK = 60  # seconds between two looks at whether what waits may still be sent
 # How many there are for each image, where no library is sorted yet to count in: measured on two, see docs/costs.md.
 SHARES = {"score": 0.117, "label": 0.0113, "occasion": 0.0113, "photo_top": 0.0038, "photo": 0.0034, "album_top": 0.0017, "album": 0.0013}
@@ -342,15 +343,28 @@ def price(pipe, run: dict, exact: bool = False) -> dict:
     n["label"] = len(unseen)
     texts = c.execute("SELECT c.trip_id, c.kind, c.sheets, c.moments FROM almanac.caption c WHERE c.trip_id = ANY(%s) AND EXISTS (SELECT 1 FROM almanac.caption_text t WHERE t.caption_id = c.id)", (trips,)).fetchall()
     # Texts from a sheet that was drawn anew since are written again.
-    stand = [x for x, stands in zip(texts, captions.standing(c, [x[2] for x in texts])) if stands]
+    stood = captions.standing(c, [x[2] for x in texts])
+    stand = [x for x, stands in zip(texts, stood) if stands]
     wrote = Counter((t, k) for t, k, *_ in stand)
-    n["occasion"] = len(sets - {m for _, k, _, moments in stand if k == "occasion" for m in moments})
-    parts = dict(c.execute("SELECT parent, count(*) FROM almanac.trip WHERE parent = ANY(%s) GROUP BY 1", (trips,)).fetchall())
     going = under_way(c, trips)  # key pictures and album texts wait until a trip is over
-    for t in set(trips) - going:
-        many, _, top = compose.keys(compose.special(c, t), s)
-        n["photo_top" if top else "photo"] += max(0, many - wrote.get((t, "photo"), 0))
-        n["album_top" if top else "album"] += max(0, parts.get(t, 0) + 1 - wrote.get((t, "album"), 0))
+    # A trip that was written about and has nothing new gets no more texts than were laid out for it, whatever it could have had.
+    open_ = _news(c, trips) | {t for (t, *_), stands in zip(texts, stood) if not stands}
+    laid = Counter({(t, k): x for t, k, x in c.execute("SELECT trip_id, kind, count(*) FROM almanac.caption WHERE trip_id = ANY(%s) GROUP BY 1, 2", (trips,))})
+    of = lambda some: {t for t, in c.execute("SELECT DISTINCT trip_id FROM almanac.trip_moment WHERE NOT late AND moment_id = ANY(%s) AND trip_id = ANY(%s)", (list(some), trips))}
+    open_ |= of(unseen) | {t for t in of(sets) if not laid[t, "occasion"]}  # not labelled yet, or it could not be prepared
+    told = {m for _, k, _, moments in stand if k == "occasion" for m in moments}
+    n["occasion"] = len({m for m, in c.execute("SELECT moment_id FROM almanac.trip_moment WHERE NOT late AND trip_id = ANY(%s)", (list(open_),))} & sets - told)
+    parts = dict(c.execute("SELECT parent, count(*) FROM almanac.trip WHERE parent = ANY(%s) GROUP BY 1", (trips,)).fetchall())
+    kinds = {t: compose.keys(compose.special(c, t), s) for t in set(trips) - going}
+    # Not every trip has as many pictures worth a text as it may have: what those written about so far had tells how many come.
+    past = [(laid[t, "photo"], many) for t, (many, auto, _) in kinds.items() if many == auto and many and t not in open_ and laid[t, "occasion"]]
+    share = sum(min(x) for x in past) / sum(many for _, many in past) if len(past) >= 10 else KEYS
+    for t, (many, auto, top) in kinds.items():
+        want = (many if many != auto else many * share, parts.get(t, 0) + 1) if t in open_ else (laid[t, "photo"], laid[t, "album"])
+        for k, x in zip(("photo", "album"), want):
+            n[f"{k}_top" if top else k] += max(0, x - wrote[t, k])
+    n["occasion"] += sum(max(0, laid[t, "occasion"] - wrote[t, "occasion"]) for t in set(trips) - open_)
+    n = {k: round(x) for k, x in n.items()}
     guess = _unsorted(pipe, run)
     more = {k: round(guess * SHARES[k]) for k in n}
     n, guessed = {k: v + more[k] for k, v in n.items()}, 0.0
@@ -648,12 +662,12 @@ def _lost(conn, run: dict) -> int:
                         "AND (%s::date IS NULL OR m.starts_at < %s)", (LOST, run["people"], run["since"], run["until"], run["until"])).fetchone()[0]
 
 
-def _news(conn, trips: list[str]) -> bool:
-    """Whether there is something to write about that was not there the last time: labels since then, or a trip that is over now."""
-    return conn.execute("SELECT 1 FROM almanac.trip t WHERE id = ANY(%s) AND (wrote_open AND open_until >= current_date IS NOT TRUE OR EXISTS (SELECT 1 FROM almanac.trip_moment x "
+def _news(conn, trips: list[str]) -> set[str]:
+    """Of these trips those with something to write about that was not there the last time: labels since then, or a trip that is over now."""
+    return {t for t, in conn.execute("SELECT t.id FROM almanac.trip t WHERE id = ANY(%s) AND (wrote_open AND open_until >= current_date IS NOT TRUE OR EXISTS (SELECT 1 FROM almanac.trip_moment x "
                         "JOIN almanac.answer a USING (moment_id) WHERE x.trip_id = t.id AND NOT x.late AND a.created_at > COALESCE(t.wrote_at, '-infinity')) "
                         # What a run could not finish comes again, a day later.
-                        "OR t.wrote_at < now() - interval '23 hours' AND EXISTS (SELECT 1 FROM almanac.caption c WHERE c.trip_id = t.id AND c.stopped IN ('redrawn','occasions'))) LIMIT 1", (trips,)).fetchone() is not None
+                        "OR t.wrote_at < now() - interval '23 hours' AND EXISTS (SELECT 1 FROM almanac.caption c WHERE c.trip_id = t.id AND c.stopped IN ('redrawn','occasions')))", (trips,))}
 
 
 def _writes(pipe, trips: list[str], more: bool) -> bool:
@@ -665,7 +679,7 @@ def _writes(pipe, trips: list[str], more: bool) -> bool:
                                               ({"day": 23, "week": 167}[often],)).fetchone():
         return False
     going = under_way(c, trips) if often == "over" else set()
-    return more or _news(c, [t for t in trips if t not in going])
+    return more or bool(_news(c, [t for t in trips if t not in going]))
 
 
 def by_itself(pipe, owners) -> int | None:

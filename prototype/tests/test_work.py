@@ -536,3 +536,13 @@ def test_what_is_still_to_write_follows_the_jobs_once_all_are_lined_up(world, ad
         world.conn.execute("INSERT INTO almanac.job (kind, key, payload, state, work_id) VALUES ('caption',%s,'{}','done',%s)", (f"x{i}", wid))
     a, b = work._ahead(world.conn, row(False), 5), work._ahead(world.conn, row(True), 5)
     assert (a["n"], a["of"]) == (30, 50) and abs(a["usd"] - 0.6) < 1e-9 and (b["n"], b["of"]) == (5, 25)
+
+
+def test_a_trip_that_was_written_about_is_not_in_the_price_any_more(world, admin):  # noqa: F811
+    first = begun(world, admin)
+    assert any(r["key"].startswith("photo") for r in first["price"]["rows"])
+    turn(world, All())
+    left = lambda: {r["key"]: r["n"] for r in work.price(world.pipe, {"since": world.settings.date_floor, "until": None, "people": watch.people(world.pipe), "steps": list(work.STEPS)})["rows"]}
+    assert not left(), "it may have had more key pictures, but none was worth a text"
+    world.conn.execute("UPDATE almanac.answer SET created_at = now() + interval '1 minute'")
+    assert not {k for k in left() if k.startswith(("score", "label", "occasion"))}, "new labels bring key pictures at the most"
