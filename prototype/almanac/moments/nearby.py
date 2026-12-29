@@ -18,6 +18,9 @@ SELDOM = 0.03     # of the days at home: somebody seen on fewer is a visitor
 VISITORS = 2
 EACH = 5          # photos each of two people took, for both to have thought it worth it
 MOSTLY = 0.3      # of the photos look like a celebration
+ALIKE = 0.85      # likeness of the photos of two days in a row, on average, for them to be one occasion
+APART = 45        # days without a photo after which an album goes on to something else
+OWN = 0.6         # of an album is of these days, for it to say that they belong together
 
 
 def usual(p, taken: set, owner, names: dict, chores=frozenset()) -> tuple[float, Counter, int]:
@@ -75,14 +78,56 @@ def _month_day(day: int) -> tuple[int, int]:
     return d.month, d.day
 
 
-def find(libraries: dict, taken: set, least: int, names: dict, looks: dict, birthdays: dict, albums=(), chores=frozenset()) -> list[Trip]:
-    """taken: (owner, day) that belong to a trip. least: signs that are needed. Two people share a moment if they took photos close to each other
+def gathered(libraries: dict, taken: set, used: set, albums=(), chores=frozenset()) -> list[Trip]:
+    """What belongs together among photos that say nothing about where they were taken. Two things tell: an album that somebody made of them, and for days in a
+    row that the photos look alike. Old photographs that were scanned (Photos.scans) come first: many share one date that somebody guessed, so that date is
+    no day, and the album is what they have. taken: (owner, day) that belong to a trip. used: photos of one."""
+    out = []
+    for o, p in libraries.items():
+        nowhere, day = np.isnan(p.own_place[:, 0]), defaultdict(list)
+        ids, scans, gone = p.rows["id"], p.scans, set(used)
+        fit = good(p, range(len(p)), chores)
+        shown = {ids[i] for i in fit}
+        free = [i for i in fit if ids[i] not in used and (ids[i] in scans or nowhere[i] and (o, int(p.day[i])) not in taken)]
+        sets = [(ix, len(all_ & shown)) for _, all_ in albums if len(ix := [i for i in free if ids[i] in all_]) >= EACH]
+        for ix, size in sorted(sets, key=lambda x: -len(x[0])):
+            ix, cuts = sorted(ix, key=lambda i: p.when[i]), [0]
+            cuts += [n for n in range(1, len(ix)) if p.day[ix[n]] - p.day[ix[n - 1]] > APART]
+            for a, b in zip(cuts, [*cuts[1:], len(ix)]):
+                part = [i for i in ix[a:b] if ids[i] not in gone]
+                old = sum(ids[i] in scans for i in part) * 2 > len(part)
+                if len(part) >= (EACH if old else FEW) and len(part) * 2 >= b - a and b - a >= OWN * size and p.day[part[-1]] - p.day[part[0]] <= APART:
+                    gone.update(ids[i] for i in part)
+                    out.append(_of(p, o, part, {"album": True, **({"scans": len(part)} if old else {"days": int(p.day[part[-1]] - p.day[part[0]]) + 1})}))
+        placed = {int(d) for d in p.day[~nowhere | ~np.isnan(p.place[:, 0])]}
+        for i in free:
+            if ids[i] not in gone and ids[i] not in scans and int(p.day[i]) not in placed:
+                day[int(p.day[i])].append(i)
+        busy = {d: ix for d, ix in day.items() if len(ix) >= FEW}
+        look, run = {d: m / np.linalg.norm(m) for d, ix in busy.items() if p.vecs is not None and np.linalg.norm(m := p.vecs[ix].mean(0)) > 0}, []
+        for d in [*sorted(look), None]:
+            if run and (d is None or d != run[-1] + 1 or float(look[d] @ look[run[-1]]) < ALIKE):
+                if len(run) > 1:
+                    out.append(_of(p, o, [i for i in np.flatnonzero((p.day >= run[0]) & (p.day <= run[-1])) if p.counts(i) and ids[i] not in gone and ids[i] not in scans], {"days": len(run)}))
+                run = []
+            if d is not None:
+                run.append(d)
+    return out
+
+
+def _of(p, owner, some, found) -> Trip:
+    a, b = int(p.day[some[0]]), int(p.day[some[-1]])
+    return Trip(a, b, {owner: (a, b)}, [(owner, int(i)) for i in some], found)
+
+
+def find(libraries: dict, taken: set, least: int, names: dict, looks: dict, birthdays: dict, albums=(), chores=frozenset(), used=frozenset()) -> list[Trip]:
+    """taken: (owner, day) that belong to a trip. used: photos that belong to something already. least: signs that are needed. Two people share a moment if they took photos close to each other
     within the hour."""
     know, by_day = {o: usual(p, taken, o, names, chores) for o, p in libraries.items()}, defaultdict(dict)
     for o, p in libraries.items():
         ix = defaultdict(list)
         for i in good(p, range(len(p)), chores):
-            if (o, int(p.day[i])) not in taken:
+            if (o, int(p.day[i])) not in taken and p.rows["id"][i] not in used:
                 ix[int(p.day[i])].append(i)
         for d, some in ix.items():
             by_day[d][o] = some
@@ -98,6 +143,6 @@ def find(libraries: dict, taken: set, least: int, names: dict, looks: dict, birt
             here = {o: them[o] for o in on}
             if sum(map(len, here.values())) < FEW or weight(found := signs(d, here, libraries, know, names, looks, birthdays, albums)) < least:
                 continue
-            photos = [(o, int(i)) for o in on for i in np.flatnonzero(libraries[o].day == d) if libraries[o].counts(i)]
+            photos = [(o, int(i)) for o in on for i in np.flatnonzero(libraries[o].day == d) if libraries[o].counts(i) and libraries[o].rows["id"][i] not in used]
             out.append(Trip(d, d, {o: (d, d) for o in on}, sorted(photos, key=lambda k: (libraries[k[0]].when[k[1]], str(k[0]), k[1])), found))
     return out

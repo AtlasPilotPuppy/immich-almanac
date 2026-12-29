@@ -156,6 +156,19 @@ def _clock(a, b) -> str:
     return f"{a:%A}, {a:%H:%M}" + ("" if same else f" to {b:%H:%M}")
 
 
+def _about(day) -> str:
+    return f"old photographs that somebody scanned, from about {day.year}: neither the month nor the day or the hour is known"
+
+
+def _nowhere(saved) -> str | None:
+    """What a big moment is when no photo of it says where it was: neither a trip nor a day at home may be claimed."""
+    near = (saved or {}).get("near")
+    if not near or saved.get("stops"):
+        return "an album of old photographs" if near and near.get("scans") else None
+    return "an album of old photographs" if near.get("scans") else "days in a row that belong together; no photo says where they were, so whether it was a trip is not known" if near.get("days", 0) > 1 \
+        else "a day of which no photo says where it was"
+
+
 def _part_of_day(h: int) -> str:
     return "night" if h < 5 else "morning" if h < 12 else "afternoon" if h < 17 else "evening" if h < 22 else "night"
 
@@ -237,14 +250,15 @@ class Composer:
         chapters = [p for p in parts if p[1] == "chapter"] or [p for p in parts if p[0] == root]
         chapter_of = lambda ms: next((p for p in chapters if in_part[p[0]] & ms), next(p for p in parts if p[0] == root))
         rows, cards, choices = [], {}, []
+        scans = bool(((next(p for p in parts if p[0] == root)[4] or {}).get("near") or {}).get("scans"))
         # From their own knowledge graphs, for those who keep one: towns they had been to before this trip.
         back = graph.visits(pipe, owners, members, min(s["start"] for s in sets), {t for s in sets for t in s["context"].get("towns", [])})
         for n, o in enumerate(groups):
             ms = {s["id"] for s in o}
             part = chapter_of(ms)
             photos, tiles = [a for s in o for a in s["photos"]], self._tiles(o)
-            card = self._card(o, photos, tiles, on, texts, shots, who, owners, level, own, names, birthdays)
-            near = [(label, groups[k]) for label, k in (("before", n - 1), ("after", n + 1)) if 0 <= k < len(groups)]
+            card = self._card(o, photos, tiles, on, texts, shots, who, owners, level, own, names, birthdays, scans)
+            near = [] if scans else [(label, groups[k]) for label, k in (("before", n - 1), ("after", n + 1)) if 0 <= k < len(groups)]
             card["measured"].append(self._where_in(parts, part, root, o, groups, facts))
             again = {t: v for t, v in back.items() if level in ("name", "coordinates") and any(t in s["context"].get("towns", []) for s in o)}
             card["matched"] += [f"{t.split(', ')[0]}: photos show {n} earlier visit{'s' if n > 1 else ''}, the last in {last}" for t, (n, last, *_) in again.items()]
@@ -252,10 +266,10 @@ class Composer:
             mine = next((e for e in feasts if n in e["parts"]), {"names": (), "parts": []})
             named = sorted({s["start"].date() for s in o} & days_said.keys())
             card["confirmed"] += [self._called(x) for x in sorted(mine["names"])] + [_day_was(d, days_said[d][0], who, self) for d in named]
-            rest = [groups[k] for k in mine["parts"] if k != n]
+            rest = [groups[k] for k in mine["parts"] if k != n and not scans]
             if rest:
                 card["matched"].append("one celebration with: " + "; ".join(f"{_clock(min(s['start'] for s in g), max(s['end'] for s in g))}, {self._gist(g, own, bool(mine['names']))}" for g in rest))
-            told = self._nearest_place(o, groups) if not any(s["towns"] for g in (o, *(g for _, g in near)) for s in g) else []
+            told = self._nearest_place(o, groups) if not scans and not any(s["towns"] for g in (o, *(g for _, g in near)) for s in g) else []
             card["hints"] += [f"where this was is not known; the nearest place that is, {g[0]['day']}: {next(t for s in g for t in s['towns'])}" for g in told]
             card["true"] = sorted({s["state"] for g in (o, *(g for _, g in near), *told) for s in g if s["state"] and s["towns"]})  # not told, so not sent
             cid = self._id(root, "occasion", sorted(ms))
@@ -448,14 +462,15 @@ class Composer:
             chosen += top + _even([a for a in s["tiles"] if a not in top], max(0, share - len(top)))
         return sorted(dict.fromkeys(chosen), key=order.get)
 
-    def _card(self, o, photos, tiles, on, texts, shots, who, owners, level, own, names, birthdays) -> dict:
+    def _card(self, o, photos, tiles, on, texts, shots, who, owners, level, own, names, birthdays, scans=False) -> dict:
+        """scans: old photographs under a date that somebody guessed. What follows from a day or an hour is not known then."""
         s, first, last = o[0], min(x["start"] for x in o), max(x["end"] for x in o)
-        measured, confirmed, matched, hints = [_clock(first, last)], [], [], []
-        utc = [t for x in o if x["utc"] for t in x["utc"]]
+        measured, confirmed, matched, hints = [_about(first) if scans else _clock(first, last)], [], [], []
+        utc = [] if scans else [t for x in o if x["utc"] for t in x["utc"]]
         placed = next((x for x in o if x["area"]), None)
         if placed and utc and level != "off":
             measured.append(context.daylight(min(utc), max(utc), *placed["area"]))
-        mine = sorted((shots[a] for a in photos if a in shots), key=lambda x: x["utc"])
+        mine = [] if scans else sorted((shots[a] for a in photos if a in shots), key=lambda x: x["utc"])
         if light := context.light([(x["iso"], x["f"], context.seconds(x["shutter"])) for x in mine]):
             measured.append(light)
         when = np.array([x["utc"].timestamp() for x in mine])
@@ -503,16 +518,16 @@ class Composer:
         if self.pipe.region and country:
             said = [t for x in o for t in x["seen"]] + [str(t) for t in confirmed]
             matched += [f"what {name} is, in general: {what}" for _, name, what in self.pipe.region.named(country, said)]
-            matched += self._kept_near(country, first.date())
-            hints += [f"in the calendar of {country}: {t}; whether it was celebrated is not known" for t in self.pipe.region.festivals(country, first.date())]
-        hints += [f"it is the birthday of {who[n]}" for n, month, day in sorted(birthdays) if n in seen and (month, day) == (first.month, first.day)]
-        if level != "off":
+            matched += [] if scans else self._kept_near(country, first.date())
+            hints += [] if scans else [f"in the calendar of {country}: {t}; whether it was celebrated is not known" for t in self.pipe.region.festivals(country, first.date())]
+        hints += [f"it is the birthday of {who[n]}" for n, month, day in sorted(birthdays) if not scans and n in seen and (month, day) == (first.month, first.day)]
+        if level != "off" and not scans:
             matched += [f"the day is {n}, and the local tagger, which knows no dates, sees it in the photos" for n in dict.fromkeys(d["name"] for x in o for d in x["context"].get("days", []) if d["likely"])]
-        if not country and (first.month, first.day) in HOLIDAYS:
+        if not country and not scans and (first.month, first.day) in HOLIDAYS:
             hints.append(HOLIDAYS[first.month, first.day])
         town = towns[0].split(",")[0] if towns else ""
         return {"measured": measured, "confirmed": list(dict.fromkeys(confirmed)), "matched": list(dict.fromkeys(matched)), "hints": list(dict.fromkeys(hints)),
-                "plain": ", ".join(x for x in (town, f"{first.day} {first:%B}", _part_of_day(first.hour)) if x)}
+                "plain": ", ".join(x for x in ((town, f"about {first.year}") if scans else (town, f"{first.day} {first:%B}", _part_of_day(first.hour))) if x)}
 
     def _kept_near(self, country, day) -> list[str]:
         """A festival a day or two away, when the photos of this day show at least two of its signs: families keep it when they are together."""
@@ -549,6 +564,9 @@ class Composer:
         day, first, last = o[0]["start"].date(), part[2], part[3]
         same = [g for g in groups if g[0]["start"].date() == day]
         n = (last - first).days + 1
+        whole = next((p[4] for p in parts if p[0] == root), None) if parts else None
+        if unknown := _nowhere(whole):
+            return f"of {unknown}" + (f"; day {(day - first).days + 1} of {n}" if n > 1 and not whole["near"].get("scans") else "")
         said = f"day {(day - first).days + 1} of {n} of " + ("the trip" if part[0] == root else "this part of a longer journey") if n > 1 else "a day at home or near it, not a trip" if parts and next((p[4] for p in parts if p[0] == root), {}).get("near") else "a trip of one day"
         return said + (f", occasion {same.index(o) + 1} of {len(same)} that day" if len(same) > 1 else "")
 
@@ -561,14 +579,15 @@ class Composer:
         matched.append(f"in this picture: {here}" if here else "no face was found in this picture")
         if words := context.signs(context.unsecret(texts.get(a, ())), self.known, self.signs and self.names):
             matched.append("readable in the picture: " + "; ".join(words))
-        if x and (light := context.light([(x["iso"], x["f"], context.seconds(x["shutter"]))])):
+        if x and not any(t.startswith("old photographs") for t in measured) and (light := context.light([(x["iso"], x["f"], context.seconds(x["shutter"]))])):
             measured.append(light)
         return {**base, "measured": measured, "matched": matched, "hints": []}
 
     def _album_card(self, kind, first, last, saved, inside, who, title, sets, moments, own, whole) -> dict:
         days = (last - first).days + 1
         said = {"journey": "a journey in several parts", "chapter": "one part of a longer journey", "day": "one big day of a longer journey"}.get(kind, "a day at home or near it, not a trip" if saved.get("near") else "a trip")
-        measured = [f"{said}, {days} day{'s' if days > 1 else ''}, in {first:%B}" + (f" and {last:%B}" if last.month != first.month else "")]
+        said = _nowhere(saved) or said
+        measured = [f"{said}, from about {first.year}"] if (saved.get("near") or {}).get("scans") else [f"{said}, {days} day{'s' if days > 1 else ''}, in {first:%B}" + (f" and {last:%B}" if last.month != first.month else "")]
         mine = [s for s in sets if s["id"] in moments]
         if any(a in self.prints for s in mine for a in s["photos"]):
             measured.append("somebody also copied old printed photographs: worth a sentence at most, never the title")

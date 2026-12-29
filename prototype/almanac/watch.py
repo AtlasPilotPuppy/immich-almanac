@@ -25,7 +25,7 @@ from almanac.quality import ask, score
 
 MENDS = 600      # seconds between two looks whether every contact sheet is there
 SORT_TURN = 600  # seconds of sorting while a run stands still
-RULES = "9:"  # another number sorts every library once more: what a photo needs to count has changed, or what is noted of a trip
+RULES = "10:"  # another number sorts every library once more: what a photo needs to count has changed, or what is noted of a trip
 NIGHT = timedelta(hours=3)  # the first look after this time of day sorts everything once more
 TURN = 5  # seconds until another choice of how often to look for RAW and finished pictures is noticed
 LOOK, STEP = 60, 3  # seconds between looks at what waits for the worker and at new scores; and at what the page asks for

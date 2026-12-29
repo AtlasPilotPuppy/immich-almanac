@@ -36,6 +36,7 @@ class Photos:
     sure: np.ndarray | None = None   # from their own camera; None: all are
     held: set = field(default_factory=set)  # photos of shots held back in any version, see almanac.similarity.raw
     prints: set = field(default_factory=set)  # photos taken of old printed photographs: true of the day, but they show another time
+    scans: set = field(default_factory=set)  # old photographs that were scanned and carry a date somebody gave them: it may be a guess
     behind: dict[str, str] = field(default_factory=dict)  # frame -> the better frame of the same picture, see almanac.similarity.frames
     marks: dict[str, dict] = field(default_factory=dict)  # photo -> what a person said of it, see almanac.tags
     guests: np.ndarray | None = None  # taken by somebody without an account, who added it through a link; see almanac.late
@@ -96,7 +97,7 @@ class Photos:
         own = self.own_place[keep]
         return Photos(rows, self.when[keep], own, fill(self.when[keep], own) if keep.any() else own, self.day[keep],
                       None if self.vecs is None else self.vecs[keep], self.left_out,
-                      None if self.guest is None else self.guest[keep], self.bases(), held=self.held, prints=self.prints, behind=self.behind, marks=self.marks)
+                      None if self.guest is None else self.guest[keep], self.bases(), held=self.held, prints=self.prints, scans=self.scans, behind=self.behind, marks=self.marks)
 
     def counts(self, i) -> bool:
         """Whether this photo says anything about where this person was and with whom."""

@@ -136,13 +136,17 @@ def near(why, people, f, names, placed=True):
     if why.get("kept"):
         return why["kept"]
     town = next((n for _, n in f["towns"]), None)
-    return f"With {listed(people[:3])}" if people else f"A big day in {town}" if town else "A big day at home" if placed else "A big day"
+    if why.get("scans") or why.get("days", 0) > 1:
+        return f"With {listed(people[:3])}" if people else "Old photographs" if why.get("scans") else "A few days in a row"
+    return f"With {listed(people[:3])}" if people else f"A big day in {town}" if town else "A big day at home" if placed and not why.get("days") else "A big day"
 
 
 def signs(why, names, guest=False) -> list[str]:
     """Why a day at home counts, in words. A guest is not told whose birthday it was."""
     out = [f"{listed(n.title() for n in why['birthday'])}’s birthday"] if why.get("birthday") and not guest else ["a birthday"] if why.get("birthday") else []
     out += [why["kept"]] if why.get("kept") else []
+    out += ["old photographs that were scanned"] if why.get("scans") else []
+    out += [f"{why['days']} days in a row with photos that look alike"] if why.get("days", 0) > 1 and not why.get("album") else []
     out += [f"looks like: {short(why['feast'])}"] if why.get("feast") else []
     out += [f"{why['company']} people"] if why.get("company") else []
     out += ["rare visitors"] if why.get("visitors") else []

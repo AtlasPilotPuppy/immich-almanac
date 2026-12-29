@@ -494,8 +494,8 @@ class Pipeline:
                             out.add((frozenset((o, other)), d))
         return out
 
-    def near_home(self, group: groups.Group, libraries: dict, taken: set) -> list:
-        """Big moments that were no trip, see almanac.moments.nearby."""
+    def near_home(self, group: groups.Group, libraries: dict, taken: set, used: set) -> list:
+        """Big moments that were no trip, and what belongs together where no place is known, see almanac.moments.nearby."""
         if not self.settings.near:
             return []
         names, looks, chores, owners = defaultdict(set), {}, set(), list(libraries)
@@ -515,7 +515,9 @@ class Pipeline:
         for n, d in self.db.birthdays(owners):
             birthdays[d.month, d.day].add(n.split()[0].casefold())
         albums = [(n, ids) for _, n, ids in self.named_albums(group.members)]
-        return nearby.find(libraries, taken, 4 - self.settings.near, names, looks, birthdays, albums, chores)
+        some = nearby.gathered(libraries, taken, used, albums, chores)
+        used = used | {libraries[o].rows["id"][i] for t in some for o, i in t.photos}
+        return some + nearby.find(libraries, taken, 4 - self.settings.near, names, looks, birthdays, albums, chores, used)
 
     def build_trips(self, group: groups.Group) -> int:
         libraries, others = self.pool(group)
@@ -526,7 +528,7 @@ class Pipeline:
             met = self.met(libraries)
             days_of = lambda some: {(o, int(libraries[o].day[i])) for t in some for o, i in t.photos if o in libraries}
             out = trips.day_trips(libraries, taken := days_of(found), met, others)
-            found = [t for t in trips.there(found, libraries, met, others) + out + self.near_home(group, libraries, taken | days_of(out))
+            found = [t for t in trips.there(found, libraries, met, others) + out + self.near_home(group, libraries, taken | days_of(out), {libraries[o].rows["id"][i] for t in found + out for o, i in t.photos if o in libraries})
                      if set(t.travellers) <= set(group.members) and (len(t.travellers) == 1) == (len(group.members) == 1)]
             libraries = {o: p for o, p in libraries.items() if o in group.contributors}
         lib = lambda o: libraries.get(o, others)
@@ -587,7 +589,7 @@ class Pipeline:
         for t in found:
             kept = trips.for_album(t.photos, lib)
             assets = [lib(o).rows["id"][i] for o, i in kept]
-            if len(kept) < (FEWEST if only is None else FEW) or any(  # an album is this trip already
+            if len(kept) < (nearby.EACH if t.signs.get("scans") else FEWEST if only is None else FEW) or any(  # an album is this trip already
                     len(ids & set(assets)) >= max(0.8 * len(ids), 0.5 * len(assets)) for ids in inside):
                 continue
             parts = [(part, k) for part in chapters.split(t.photos, lib) if len(k := trips.for_album(part, lib)) >= FEWEST]
@@ -1179,7 +1181,7 @@ class Pipeline:
         wrote, k, (good, prints, chosen, size, approved_by) = beside["wrote"], beside["special"], beside["counts"]
         n, auto, top = compose.keys(k, self.settings) if k else (0, 0, False)
         return {"keys": {"n": n, "auto": auto, "wish": k["wish"], "top": top, **{x: k[x] for x in ("days", "big", "feasts", "standout")}} if k else None, "chosen": chosen, "size": {"good": good, "auto": min(good, choose.size((last - first).days + 1, kind in ("chapter", "day"))), "wish": size}, "prints": prints, "immich": self._made(tid, viewer) if status == "published" else None, "owner": beside["owner"] if status == "proposed" else str(approved_by) if approved_by and status != "refused" else None, "behind": status == "published" and albums.behind(self.conn, tid), "wait": self._wait(tid) if status in ("approved", "published") else None, "written": wrote is not None, "flags": wrote["flags"] if wrote and title is None else [], "id": tid, "kind": kind, "parent": parent, "maybe": saved["maybe"], "titled": saved.get("titled", []), "first": str(first), "last": str(last), "members": [str(m) for m in members], "source": source, "status": status, "dates": dates, "weight": saved.get("weight"),
-                "title": title or f"{wrote['title'] if wrote else describe.near({**saved['near'], 'birthday': None} if guest else saved['near'], saved['people'], f, taxonomy.names({}), bool(saved['stops'])) if saved.get('near') else describe.title(f)}, {dates}", "typed": title is not None,
+                "title": title or f"{wrote['title'] if wrote else saved['album']['name'] if saved.get('album') and (saved.get('near') or {}).get('scans') else describe.near({**saved['near'], 'birthday': None} if guest else saved['near'], saved['people'], f, taxonomy.names({}), bool(saved['stops'])) if saved.get('near') else describe.title(f)}, {dates}", "typed": title is not None,
                 "description": text if text is not None else wrote["description"] if wrote else (describe.description(f, own) + (ASK if source == "album" else "")).strip(),
                 # Whose photos came in through a shared album: their own keys add them, so they are asked into the album too.
                 "guests": beside["guests"],

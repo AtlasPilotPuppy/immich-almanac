@@ -169,6 +169,18 @@ Dates and photo counts alone only show busy days, not why they belong together. 
 occasion label (wedding, festival, visit) or mostly the same recognised people beyond the household.
 Needs activity labels and faces, so it runs after detection. Use busy days only to rank what to offer.
 
+## Photos without a place
+
+Code: `gathered` in `moments/nearby.py`. Older cameras and scanners note no place, so no trip can be found from them. Two things tell what belongs together instead:
+
+- **An album somebody made.** At least 60% of its photos that may be shown are scans or have no place, within 45 days: at least 5 scans, or 10 other photos.
+  Scans come first, since many share one date that somebody guessed: the album is what they have, and what is left of that date is judged by itself.
+- **Days in a row that look alike.** At least 10 good photos on each, no place on any, and a likeness of 0.85 or more between the average pictures of one day and the next.
+
+Checked on photos with a place, with the place hidden (two libraries, 276 pairs of neighbouring busy days): 200 were of one trip, 61 both at home, 15 one of each. So such days
+belong together, but it is not known whether they were a trip, and neither the page nor the writer says so. Of scans the writer is told only the year:
+no hour, daylight, weather, festival or birthday that would follow from a guessed date.
+
 ## Big moments at home or near it
 `moments/nearby.py`. Days that belong to no trip and no day trip, with at least 10 good photos. One sign is not enough, because a busy day can be
 an ordinary one and the local tagger sees festivals where there are none. Signs are counted, all on the server:

@@ -29,6 +29,7 @@ def scans(rows) -> tuple[np.ndarray, np.ndarray]:
 
 
 _NAMED = re.compile(r"(?<!\d)((?:19|20)\d\d)[-_]?(0[1-9]|1[0-2])[-_]?(0[1-9]|[12]\d|3[01])(?!\d)")
+DIGITAL = 946684800  # 2000: what is dated before was hardly taken with a digital camera
 EARLIER, COPIED = 3, 50  # days a name may differ; files stamped with their copying time on one day
 
 
@@ -114,6 +115,7 @@ def sort_out(p) -> None:
     p.guest[misdated(r, p.day)] = MISDATED
     p.guest[dated] = None  # its name may say when it was scanned
     p.guest[scan] = SCANNED
+    p.scans = {r["id"][i] for i in np.flatnonzero(dated | (p.when < DIGITAL) & ~scan)}
     scan = p.guest != None  # noqa: E711  neither says anything about the day it is filed under
     if scan.any():
         p.own_place = p.own_place.copy()

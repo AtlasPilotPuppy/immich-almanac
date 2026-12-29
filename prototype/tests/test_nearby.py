@@ -3,6 +3,7 @@ from datetime import date
 
 import numpy as np
 
+from almanac import compose
 from almanac.moments import describe, nearby
 from almanac.moments.timeline import DAY, NIGHT, fill
 from almanac.moments.trips import Photos
@@ -76,3 +77,45 @@ def test_a_day_of_house_work_is_no_moment():
     a, b = person((50, 3, 25)), person((50, 3, 25), place=(40.01, -100.0))
     assert len(find({"a": a, "b": b})) == 1
     assert nearby.find({"a": a, "b": b}, set(), 2, {}, {}, {}, chores=set(on(a, 50) + on(b, 50))) == []
+
+
+def nowhere(*days, looks=None, scans=()):
+    """days: (day, photos). Nothing says where they were. looks: {day: direction in which its photos look}."""
+    p = person(*((d, 3, n) for d, n in days))
+    p.own_place = p.own_place.copy()
+    p.own_place[p.day >= 40] = np.nan
+    p.place = np.where(p.day[:, None] >= 40, np.nan, p.place)
+    at = np.array([(looks or {}).get(int(d), 0.0) for d in p.day])
+    p.vecs = np.stack([np.cos(at), np.sin(at)], 1).astype(np.float32)
+    p.scans = {a for d in scans for a in on(p, d)}
+    return p
+
+
+def test_days_in_a_row_without_a_place_belong_together_if_they_look_alike():
+    p = nowhere((50, 15), (51, 12), (52, 20), (53, 4), (60, 15), (61, 15), looks={52: 0.3, 61: 1.4})
+    trip, = nearby.gathered({"a": p}, set(), set())
+    assert (trip.first, trip.last, len(trip.photos), trip.signs) == (50, 52, 47, {"days": 3}), "day 53 has too few, and 61 looks like something else"
+    assert nearby.gathered({"a": p}, {("a", 51)}, set()) == [], "a day of a trip is not taken from it"
+    assert nearby.gathered({"a": person((50, 3, 15), (51, 3, 15))}, set(), set()) == [], "where a place is known, it decides"
+
+
+def test_an_album_of_old_scans_is_one_thing_and_what_is_left_of_that_date_another():
+    p = nowhere((50, 60), scans=[50])
+    ids = on(p, 50)
+    albums = [("School", set(ids[:20])), ("Wedding", set(ids[20:26])), ("The same", set(ids[1:19])), ("Everything", set(p.rows["id"]) | {f"x{n}" for n in range(200)})]
+    some = nearby.gathered({"a": p}, set(), set(), albums)
+    assert [(len(t.photos), t.signs) for t in some] == [(20, {"album": True, "scans": 20}), (6, {"album": True, "scans": 6})]
+    p.left_out = dict.fromkeys(ids[8:20], "maybe private")
+    assert [len(t.photos) for t in nearby.gathered({"a": p}, set(), set(), albums[:2])] == [8, 6], "what is held back does not count against an album"
+    p.left_out = {}
+    used = {ids_ for t in some for ids_ in (p.rows["id"][i] for _, i in t.photos)}
+    rest, = nearby.find({"a": p}, set(), 1, {}, {}, {}, used=used)
+    assert len(rest.photos) == 34 and not used & {p.rows["id"][i] for _, i in rest.photos}
+
+
+def test_nothing_is_claimed_about_where_or_when_if_it_is_not_known():
+    f = {"towns": []}
+    assert describe.near({"days": 3}, [], f, {}) == "A few days in a row" and describe.near({"scans": 9, "album": True}, [], f, {}) == "Old photographs"
+    assert describe.signs({"days": 3}, {}) == ["3 days in a row with photos that look alike"] and "scanned" in describe.signs({"scans": 9, "album": True}, {})[0]
+    assert "whether it was a trip is not known" in compose._nowhere({"near": {"days": 3}, "stops": []}) and compose._nowhere({"near": {"many": 30}, "stops": [1]}) is None
+    assert compose._nowhere({"near": {"scans": 9}, "stops": [1]}) == "an album of old photographs" and "1990" in compose._about(date(1990, 7, 1)) and "July" not in compose._about(date(1990, 7, 1))
