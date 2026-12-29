@@ -28,6 +28,7 @@ SORT_TURN = 600  # seconds of sorting while a run stands still
 RULES = "10:"  # another number sorts every library once more: what a photo needs to count has changed, or what is noted of a trip
 NIGHT = timedelta(hours=3)  # the first look after this time of day sorts everything once more
 TURN = 5  # seconds until another choice of how often to look for RAW and finished pictures is noticed
+REST = 120  # seconds after which libraries nobody needed are let go: between two sorts there is mostly nothing to do
 LOOK, STEP = 60, 3  # seconds between looks at what waits for the worker and at new scores; and at what the page asks for
 
 
@@ -296,4 +297,5 @@ def run(settings, db, conn, every: int | None = None, once: bool = False, connec
         if once and not busy:
             return
         if not busy:
+            pipe.rest(REST)
             stop.wait(STEP)

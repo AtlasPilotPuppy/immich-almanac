@@ -1095,11 +1095,19 @@ class People:
         with self._turn(self.lock, True):
             people.averages(self.pipe)
 
+    def rest(self) -> None:
+        """With nobody here for a while, what was read for them is let go. The next one waits a few seconds longer."""
+        while True:
+            time.sleep(60)
+            for pipe in {id(p): p for p in (self.pipe, self.office)}.values():
+                pipe.rest(AWAY)
+
     def picture(self, user: UUID, name: str) -> bytes | None:
         with self._turn(self.lock, True):
             return self.site(user).picture(name)
 
 
+AWAY = 1800  # seconds without anybody here until the page lets go of what it read for them
 LATE = 8  # seconds until a page shows what a program in the background wrote
 SLOW = ("trips", "trip", "titles", "waits", "journeys", "captions", "picks", "company", "readers", "person")  # answers worth keeping for a while
 PARTS = {"trips": "listed", "trip": "one", "captions": "written"}  # what is given in parts, and by whom

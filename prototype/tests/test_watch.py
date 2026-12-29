@@ -220,3 +220,30 @@ def test_waiting_sees_what_a_claim_would_get(world):  # noqa: F811
     c.execute("UPDATE almanac.job SET attempts=max_attempts WHERE kind='b'")
     assert q.waiting(["b"]) == [] and q.claim("b") is None
     assert q.bury() == 1 and q.bury() == 0
+
+
+def test_what_nobody_needs_is_let_go(world, monkeypatch):  # noqa: F811
+    pipe = world.pipe
+    pipe.build(world.group(), 10)
+    before = result(world)
+    assert pipe._libraries and not pipe.rest(60), "somebody just needed them"
+    now, freed = time.monotonic(), []
+    monkeypatch.setattr("almanac.pipeline.give_back", lambda: freed.append(1))
+    monkeypatch.setattr(pipe, "_used", now - 61)
+    pipe.looks = now, [("a", "face")]
+    assert not pipe.rest(60), "nor while somebody looks at faces"
+    pipe.looks = now - 61, [("a", "face")]
+    assert pipe.rest(60) and not pipe._libraries and pipe.looks == (0.0, None) and freed == [1]
+    assert not pipe.rest(0) and freed == [1], "nothing is left to let go of"
+    pipe.build(world.group(), 10)
+    assert result(world) == before and pipe._libraries, "read again, with the same result"
+
+
+def test_the_runner_rests_between_two_sorts(world, monkeypatch):  # noqa: F811
+    rested = []
+    monkeypatch.setattr(Pipeline, "rest", lambda self, after: rested.append(after))
+    stop = threading.Event()
+    monkeypatch.setattr(watch.threading, "Event", lambda: stop)
+    monkeypatch.setattr(stop, "wait", lambda seconds: stop.set())
+    watch.run(world.settings, world.pipe.db, world.conn)
+    assert rested == [watch.REST]

@@ -2,6 +2,8 @@
 run again or replaced alone. Nothing here calls a cloud model or writes to Immich: see almanac.worker."""
 from __future__ import annotations
 
+import ctypes
+import gc
 import hashlib
 import json
 import re
@@ -59,6 +61,15 @@ def _render(job):
         return None
 
 
+def give_back() -> None:
+    """Memory that is free again goes back to the server. By itself Python's C library keeps much of it for later."""
+    gc.collect()
+    try:
+        ctypes.CDLL(None).malloc_trim(0)
+    except (AttributeError, OSError):  # another C library, which does as it likes
+        pass
+
+
 class Pipeline:
     def __init__(self, settings: Settings, db: ImmichDB, conn: psycopg.Connection, index=None):
         self.settings, self.db, self.conn = instance.over(settings, conn), db, conn
@@ -71,6 +82,7 @@ class Pipeline:
         self.tagger = Tagger(settings.ml_url, settings.data_dir / "text-vectors")
         self._index, self._region, self._libraries, self.files = index, None, {}, Files()
         self._mine, self._gates, self._stamps, self.look_again = threading.local(), defaultdict(threading.RLock), {}, None
+        self._used = time.monotonic()  # when somebody last needed a library
 
     between = None  # called with (done, of) while photos are measured. May raise ask.GiveWay
 
@@ -79,6 +91,16 @@ class Pipeline:
         out = Pipeline(self.settings, self.db, self.conn, self._index)
         out._region, out.tagger, out.files = self._region, self.tagger, self.files
         return out
+
+    def rest(self, after: float) -> bool:
+        """Let go of libraries and faces nobody needed for so many seconds. A hundred thousand photos take about 400 MB, and reading them again a few seconds."""
+        at, faces = getattr(self, "looks", (0.0, None))
+        if not self._libraries and faces is None or time.monotonic() - max(self._used, at) < after:
+            return False
+        self._libraries.clear()  # who is working with one still has it
+        self.looks = 0.0, None
+        give_back()
+        return True
 
     # Of whoever is asking now: several people use the page at once.
     @property
@@ -158,6 +180,7 @@ class Pipeline:
     # --- photos and moments ---------------------------------------------------------------------------------
 
     def library(self, owner: UUID, vectors: bool = True) -> Photos:
+        self._used = time.monotonic()
         p = self._libraries.get(owner)
         if p is None or vectors and p.vecs is None:
             with self._gates[owner]:  # two who need it at once wait for the same one
@@ -1068,8 +1091,9 @@ class Pipeline:
             if keep:
                 self.conn.execute("DELETE FROM almanac.trip_asset USING almanac.trip t WHERE t.id = trip_id AND t.status <> 'refused' AND asset_id = ANY(%s::uuid[])", (keep,))
                 self.conn.execute("UPDATE almanac.trip SET cover=ARRAY(SELECT x FROM unnest(cover) x WHERE x <> ALL(%s::uuid[])) WHERE cover && %s::uuid[]", (keep, keep))
-        for o in owners & self._libraries.keys():
-            self._libraries[o].held = self.held_shots(o)
+        for o in owners:
+            if p := self._libraries.get(o):
+                p.held = self.held_shots(o, p)
         return len(done)
 
     def knows(self, user: UUID) -> set[str]:

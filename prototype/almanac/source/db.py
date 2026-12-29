@@ -315,12 +315,14 @@ class ImmichDB:
     def persons_changed(self) -> dict[tuple[UUID, UUID], datetime]:
         return {(o, p): at for o, p, at in self.conn.execute("""SELECT "ownerId", "personGroupId", "updatedAt" FROM public.person WHERE name <> ''""")}
 
-    def average_faces(self, least: int) -> list[tuple[UUID, UUID, str, int, list[float]]]:
-        """(owner, person, name or '', faces, the average of Immich's face vectors) of everybody seen at least so often."""
-        return self.conn.execute("""SELECT p."ownerId", p."personGroupId", p.name, count(*), avg(s.embedding)::real[]
+    def average_faces(self, least: int) -> list[tuple[UUID, UUID, str, int, np.ndarray]]:
+        """(owner, person, name or '', faces, the average of Immich's face vectors) of everybody seen at least so often. As numbers in
+        a row: a list of Python's own takes thirteen times the memory, and a server knows thousands of faces."""
+        with self.conn.cursor(binary=True) as cur:
+            return [(*r, _numbers(v)) for *r, v in cur.execute("""SELECT p."ownerId", p."personGroupId", p.name, count(*), avg(s.embedding)
             FROM public.person p JOIN public.asset_face f ON f."personGroupId" = p."personGroupId" AND f."ownerId" = p."ownerId" JOIN public.face_search s ON s."faceId" = f.id
             WHERE NOT p."isHidden" AND f."deletedAt" IS NULL AND f."assetDeletedAt" IS NULL AND f."isVisible" AND f."assetVisibility" = 'timeline'
-            GROUP BY 1, 2, 3 HAVING count(*) >= %s ORDER BY 1, 2""", (least,)).fetchall()
+            GROUP BY 1, 2, 3 HAVING count(*) >= %s ORDER BY 1, 2""", (least,))]
 
     def named_looks(self, more: list[UUID], others: bool = True) -> list[tuple]:
         """(owner, person, name or '', faces, average face, small picture) of these, and, with others, of everybody with a name in Immich."""

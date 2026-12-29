@@ -219,4 +219,5 @@ def serve(people: People, host: str = "127.0.0.1", port: int = 8766, ready=print
     page, listens = server(people, host, port, token, proxy=proxy)
     ready(f"http://{host}:{port}/{token + '/' if token else ''}", flush=True)
     threading.Thread(target=people.warm, daemon=True).start()
+    threading.Thread(target=people.rest, daemon=True).start()
     page.run(sockets=[listens])
