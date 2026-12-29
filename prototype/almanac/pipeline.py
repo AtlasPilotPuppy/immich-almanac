@@ -994,20 +994,23 @@ class Pipeline:
 
     # On the days of somebody's trips only: the others change neither an album nor what is sent now. Also when there is an album already, which
     # an update adds to, and on the days a trip that still goes on may yet have. What was kept private is listed only for its owner.
-    _HELD = """FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id
+    # The days of trips are listed once and joined: asked about every photo by itself, this took ten seconds and more on a large
+    # server. One key for person and day, as with two the planner may join by the person alone.
+    _DAYS = """WITH days AS MATERIALIZED (SELECT DISTINCT o::text || d::date AS at
+                   FROM almanac.trip t, unnest(t.members) o, generate_series(t.first_day, GREATEST(t.last_day, t.open_until), interval '1 day') d
+                   WHERE t.status <> 'refused' AND (%(trip)s::text IS NULL OR t.id = %(trip)s))"""
+    _HELD = """FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id LEFT JOIN days ON days.at = m.owner_id::text || m.starts_at::date
                WHERE (a.left_out IN ('maybe private','screenshot','document') OR a.left_out = 'kept private' AND m.owner_id = %(user)s)
-               AND m.owner_id = ANY(%(owners)s) AND (%(everywhere)s OR (m.owner_id, m.starts_at::date) IN (
-                   SELECT o, d::date FROM almanac.trip t, unnest(t.members) o, generate_series(t.first_day, GREATEST(t.last_day, t.open_until), interval '1 day') d
-                   WHERE t.status <> 'refused' AND (%(trip)s::text IS NULL OR t.id = %(trip)s)))"""  # the days once, not every trip for every photo
+               AND m.owner_id = ANY(%(owners)s) AND (%(everywhere)s OR days.at IS NOT NULL)"""
     _PILE = f"CASE WHEN a.left_out IN ('screenshot','document') THEN '{OUT_FOR_GOOD}' WHEN a.left_out = 'kept private' THEN '{KEPT}' WHEN a.score <= {LIKELY} THEN '{FINE}' ELSE a.why END"
 
     def held_where(self, user: UUID, owners: set[UUID]) -> dict:
         """What may be private: how many on the days of this person's trips, on their other days, and in libraries they have no word on."""
+        mine = "m.owner_id = ANY(%(owners)s) AND (a.left_out = 'maybe private' OR m.owner_id = %(user)s)"
         all_, mine, here = self.conn.execute(
-            "SELECT (SELECT count(DISTINCT asset_id) FROM almanac.moment_asset WHERE left_out IN ('maybe private','kept private')), "
-            f"(SELECT count(DISTINCT a.asset_id) {self._HELD.replace('%(everywhere)s', 'true')} AND a.left_out IN ('maybe private','kept private')), "
-            f"(SELECT count(DISTINCT a.asset_id) {self._HELD.replace('%(everywhere)s', 'false')} AND a.left_out IN ('maybe private','kept private'))",
-            {"owners": sorted(owners), "trip": None, "user": user}).fetchone()
+            f"""{self._DAYS} SELECT count(DISTINCT a.asset_id), count(DISTINCT a.asset_id) FILTER (WHERE {mine}), count(DISTINCT a.asset_id) FILTER (WHERE {mine} AND days.at IS NOT NULL)
+                FROM almanac.moment_asset a JOIN almanac.moment m ON m.id = a.moment_id LEFT JOIN days ON days.at = m.owner_id::text || m.starts_at::date
+                WHERE a.left_out IN ('maybe private','kept private')""", {"owners": sorted(owners), "trip": None, "user": user}).fetchone()
         return {"trips": here, "other": mine - here, "others": all_ - mine}
 
     def held(self, user: UUID, owners: set[UUID], pile: str | None = None, skip: int = 0, size: int = 120, order: str = "likely", trip: str | None = None, everywhere: bool = False) -> dict:
@@ -1015,7 +1018,7 @@ class Pipeline:
         of a pile, likely mistakes first, or by "time"; "~" behind it turns the order round. everywhere: also on days without a trip. trip: only those of its days that may be private or were
         kept so, each pile being one reason, and all of them without a pile. Without a trip an empty pile, or none, stands for the one to begin with. under: the first photo on this page that shows the same."""
         by = {"time": "m.starts_at, a.position", "time~": "m.starts_at DESC, a.position DESC", "likely~": "a.score DESC, m.starts_at, a.position"}.get(order, "a.score, m.starts_at, a.position")
-        rows = self.conn.execute(f"SELECT a.asset_id, a.why, {self._PILE}, a.moment_id, a.left_out = 'kept private' {self._HELD} ORDER BY {by}",
+        rows = self.conn.execute(f"{self._DAYS} SELECT a.asset_id, a.why, {self._PILE}, a.moment_id, a.left_out = 'kept private' {self._HELD} ORDER BY {by}",
                                  {"owners": sorted(owners), "trip": trip, "user": user, "everywhere": everywhere and not trip}).fetchall()
         likely = {r[0] for r in rows if r[2] == FINE}
         if trip:
