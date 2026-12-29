@@ -41,7 +41,9 @@ class Queue:
         return cur.rowcount == 1
 
     def bury(self) -> int:
-        """A job that keeps killing its worker must not be retried for ever."""
+        """A job that keeps killing its worker must not be retried for ever. One that somebody asked for again meanwhile starts afresh."""
+        self.conn.execute("UPDATE almanac.job SET state='queued', attempts=0, rerun=false, run_after=now(), lease_token=NULL, lease_until=NULL "
+                          "WHERE state='running' AND lease_until < now() AND attempts >= max_attempts AND rerun")
         return self.conn.execute("UPDATE almanac.job SET state='dead', last_error='lease expired on final attempt' "
                                  "WHERE state='running' AND lease_until < now() AND attempts >= max_attempts").rowcount
 
@@ -88,7 +90,7 @@ class Queue:
 
     def fail(self, job: Job, error: str, retry_in: float = 60) -> bool:
         return self._finish(
-            job, "state=CASE WHEN attempts >= max_attempts AND NOT rerun THEN 'dead' ELSE 'queued' END, "
+            job, "state=CASE WHEN attempts >= max_attempts AND NOT rerun THEN 'dead' ELSE 'queued' END, attempts=CASE WHEN rerun THEN 0 ELSE attempts END, "
                  "last_error=%s, run_after=now() + make_interval(secs => %s)", (error[:2000], retry_in))
 
     def release(self, job: Job, reason: str, retry_in: float) -> bool:

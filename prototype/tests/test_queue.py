@@ -104,3 +104,11 @@ def test_what_is_asked_for_while_it_is_done_is_done_once_more(world):  # noqa: F
     world.conn.execute("UPDATE almanac.job SET max_attempts=1")
     job = q.claim("mail")
     assert ask(rerun=True) and q.fail(job, "x", 0) and q.counts("mail") == {"queued": 1}
+    # The same when the worker died with it.
+    job = q.claim("mail")
+    assert job.attempts == 1 and ask(rerun=True)
+    world.conn.execute("UPDATE almanac.job SET lease_until=now() - interval '1 second'")
+    assert q.bury() == 0 and not q.complete(job), "it is no longer that worker's"
+    job = q.claim("mail")
+    world.conn.execute("UPDATE almanac.job SET lease_until=now() - interval '1 second'")
+    assert job and q.bury() == 1 and q.counts("mail") == {"dead": 1}, "nobody asked again"

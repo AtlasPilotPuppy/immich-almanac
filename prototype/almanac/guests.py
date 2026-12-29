@@ -376,6 +376,10 @@ def do(conn, settings, key_of, payload: dict) -> None:
                      "subject=CASE WHEN sent_at IS NULL THEN subject END, body=CASE WHEN sent_at IS NULL THEN body END, sent_at=NULL WHERE id=%s", (i,))
         _gone(api.delete_link, link)
         link = None
+    if not link and how != "straight":  # one that was to go when this was cut off
+        for x in _ours(api, album, i):
+            if x.get("allowUpload"):
+                _gone(api.delete_link, x["id"])
     if how != "look":
         _inbox(conn, settings, api, i, name, trip, False, [])
     if lend.refusing(conn, trip):

@@ -414,6 +414,10 @@ def test_a_link_closes_whatever_else_waits_or_was_cut_off(there, monkeypatch):  
     with pytest.raises(NotReady, match="said no"):
         work()
     assert can() == []
+    api.create_link(album, f"Almanac: Vera Q ({row['id']})", True)  # as if it had been cut off before the old one was deleted
+    with pytest.raises(NotReady, match="said no"):
+        work()
+    assert can() == []
     monkeypatch.setattr(lend, "refusing", lambda *_: [])
     # Cut off before the old one was deleted, and they have another name by now.
     left = api.create_link(album, f"Almanac: Vera ({row['id']})", True)
