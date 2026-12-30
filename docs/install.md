@@ -42,7 +42,7 @@ It sees no password hashes, mail addresses or API keys, but everybody's photos, 
 Names of sights, airfields, ski areas and dishes, for captions. Whole-world files, so nobody learns where you were.
 
 ```sh
-python3 -m venv .venv && .venv/bin/pip install -e prototype
+uv sync --all-packages --no-dev          # https://docs.astral.sh/uv
 .venv/bin/python -m almanac.places eval/data/places
 .venv/bin/python -m almanac.region eval/data/places
 ```

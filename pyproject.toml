@@ -1,0 +1,6 @@
+# The Python environment for working on Almanac: `uv sync --all-packages` makes .venv, with the versions of uv.lock. The program itself is in prototype/.
+[tool.uv]
+python-preference = "only-managed"  # a Python of its own, so that an upgrade of the system does not break it
+
+[tool.uv.workspace]
+members = ["prototype"]

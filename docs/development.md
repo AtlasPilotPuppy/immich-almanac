@@ -2,8 +2,7 @@
 
 ## Setup
 ```sh
-python3 -m venv .venv
-.venv/bin/pip install -e 'prototype[dev]'
+uv sync --all-packages                        # makes .venv with Python 3.12, see docs.astral.sh/uv
 .venv/bin/python -m pytest prototype          # integration tests skip without a database
 deploy/testbed/suite.sh                       # everything, over eight databases at once, about 90 seconds
 ```
