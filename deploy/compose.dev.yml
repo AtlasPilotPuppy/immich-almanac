@@ -1,0 +1,11 @@
+# The code and the pages of this folder instead of those in the image: a change counts after a restart. Only for working on Almanac:
+#   docker compose -f deploy/compose.yml -f deploy/compose.dev.yml up -d
+x-code: &code
+  - ../prototype:/almanac/prototype:ro
+  - ../contracts:/almanac/contracts:ro
+  - ../web/out:/almanac/web/out:ro
+services:
+  almanac-prepare: {volumes: *code}
+  almanac-page: {volumes: *code}
+  almanac-runner: {volumes: *code}
+  almanac-worker: {volumes: *code}

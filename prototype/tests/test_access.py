@@ -206,3 +206,7 @@ def test_where_somebody_comes_from():
     assert place("::ffff:10.0.0.2", ["::ffff:3.3.3.3"], ours) == place("10.0.0.2", ["3.3.3.3:5123"], ours) == "3.3.3.3"
     assert place("10.0.0.2", ["[2001:db8::1]:443"], ours) == place("2001:db8::2", [], ours) == "2001:db8::/64"
     assert place("10.0.0.2", ["nonsense"], ours) == "unknown"
+    for near in ("127.0.0.1", "172.28.0.9", "10.1.2.3", "::1", "fd00::2", "::ffff:10.0.0.2"):
+        assert place(near, ["1.1.1.1, 3.3.3.3"], "private") == "3.3.3.3"
+    assert place("9.9.9.9", ["3.3.3.3"], "private") == "9.9.9.9" and place("100.64.0.7", ["3.3.3.3"], "private") == "100.64.0.7"
+    assert place("172.28.0.9", [], "private") == "172.28.0.9"

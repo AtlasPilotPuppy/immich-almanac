@@ -18,8 +18,8 @@ server: it starts work, shows what it costs and how far it is. Of other people i
 - Each person looks with their own eyes: photos they cannot open in Immich do not show here either.
 - Five wrong passwords for one login from one place mean five minutes of waiting there. Fifty from everywhere together do the same for that
   login. Whoever signed in from a place before is spared that there. Behind a proxy give
-  its address with `--behind-proxy` (`ALMANAC_PROXY` in `deploy/.env`; for a proxy on the same machine that is the gateway of the Docker network), or
-  everybody counts as one place. What changes anything must come from the page itself (`Origin`).
+  its address with `--behind-proxy` (`ALMANAC_PROXY` in `deploy/.env`), or everybody counts as one place. `private` means any private address, the
+  rule Immich has too, and is for a page that only this machine can reach. That is all the address is used for: nobody is signed in by a header. What changes anything must come from the page itself (`Origin`).
 
 ## A run
 
@@ -204,7 +204,7 @@ The new pages are in `web/`: Next.js, exported as plain files, with shadcn/ui, R
   corrects only where one disagrees. Keys 0 to 9, T for ten, N for next.
 - A colour belongs to a step (scoring, labels, texts) wherever it appears, and is never the only sign.
 
-To build: `cd web && npm ci && npm run build`. Without Node on the server, copy `web/out` there, or say where it is with `ALMANAC_WEB`.
+The image builds the pages itself. By hand: `cd web && npm ci && npm run build`; `ALMANAC_WEB` says where they are, if not in `web/out`.
 
 ## Before others can reach it
 

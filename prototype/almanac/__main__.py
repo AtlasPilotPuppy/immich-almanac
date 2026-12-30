@@ -41,7 +41,8 @@ def main(argv=None) -> None:
         if name == "serve":
             s.add_argument("--port", type=int, default=8766)
             s.add_argument("--host", default="127.0.0.1", help="any other address: people sign in with Immich, and there is no secret link")
-            s.add_argument("--behind-proxy", metavar="ADDRESS", type=lambda x: str(ipaddress.ip_network(x, strict=False)), help="address or network of the proxy in front, which says in X-Forwarded-For who is asking")
+            s.add_argument("--behind-proxy", metavar="ADDRESS", type=lambda x: x if x == "private" else str(ipaddress.ip_network(x, strict=False)),
+                           help="address or network of the proxy in front, or `private` for any private address, as Immich does it, which says in X-Forwarded-For who is asking")
         if name == "watch":
             s.add_argument("--every", type=int, help="seconds between two looks for changes in Immich; default: what an admin chose on the page")
             s.add_argument("--once", action="store_true", help="one round only")

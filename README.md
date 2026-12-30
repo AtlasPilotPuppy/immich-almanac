@@ -37,7 +37,7 @@ Read [security and privacy](docs/security-privacy.md) before you switch it on fo
 ## What you need
 
 - Immich **4.0.0 or 4.0.1**. Almanac reads Immich's database, so it refuses to run with a version nobody has tested. An update of Immich can stop Almanac until it was checked, never Immich itself.
-- Docker with Compose, the superuser of Immich's Postgres once (to make a login that can only read), and Node 22 to build the pages.
+- Docker with Compose, the superuser of Immich's Postgres once (to make a login that can only read). Everything else is built into an image.
 - Little memory while idle. Sorting a large library takes several GB: the limits in the compose file add up to 12.5 GB.
 
 **[Install](docs/install.md)**

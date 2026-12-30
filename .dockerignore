@@ -1,0 +1,18 @@
+# Only what the image needs. Never local/ or eval/data: settings, keys and photos are there.
+*
+!LICENSE
+!NOTICE.md
+!contracts
+!deploy/compose.yml
+!deploy/with-immich.yml
+!deploy/init-db.sh
+!deploy/backup.sh
+!prototype
+!web
+prototype/tests
+**/__pycache__
+**/*.egg-info
+**/.env*
+web/node_modules
+web/.next
+web/out

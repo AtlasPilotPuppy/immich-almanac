@@ -3,16 +3,15 @@
 For Immich 4.0.0 and 4.0.1 in Docker, on the same machine. Take a backup of Immich's database first. The steps use a folder `immich-almanac`; every command
 runs in it.
 
-## 1. Get it, and build the pages
+## 1. Get it
 
 ```sh
 git clone https://github.com/AtlasPilotPuppy/immich-almanac && cd immich-almanac
-(cd web && npm ci && npm run build)          # Node 22; makes web/out
 mkdir -p local/almanac-data/sheets local/almanac-data/score local/weather local/backup/nightly eval/data/places
 ```
 
 The programs run as user 1000 in their containers. If you are somebody else: `sudo chown -R 1000:1000 local eval/data`. Make the folders before the first
-start, or Docker makes them as root.
+start: a missing one stops it. Code and pages are built into an image; nothing else is needed on the machine.
 
 ## 2. Settings
 
@@ -70,8 +69,10 @@ docker logs almanac-page
 ## Others, and HTTPS
 
 People type their Immich password into the page, so put it behind HTTPS before letting anybody in. The page listens on 127.0.0.1 only; point your reverse proxy at it.
-Set `ALMANAC_PROXY` to the proxy's address as the page sees it: for a proxy on the machine itself that is the gateway of the page's Docker network
-(`docker network inspect immich_default`). Otherwise all visitors count as one, and wrong passwords of one lock out the others.
+Then say who the proxy is, or all visitors count as one, and wrong passwords of one lock out the others. With a proxy on the same machine: `ALMANAC_PROXY=private`. It is then
+recognised by its private address, as in Immich, under Docker and under rootless Podman. Use that only while the page is published on 127.0.0.1. If you publish it on your home
+network, give the address of the proxy instead: otherwise a device there could say it is somebody else, and escape the brake on wrong passwords from one place. The
+brakes for each login and for all together hold in any case.
 
 If Immich signs people in through OAuth, add `https://<this page>/signin/back` to the redirect addresses of **Immich's** client at your provider.
 
@@ -79,12 +80,17 @@ If Immich signs people in through OAuth, add `https://<this page>/signin/back` t
 
 One stack to start, stop and update: see the head of `deploy/with-immich.yml`. Moving an existing installation there changes the name of the volume, so copy the data first.
 
+## Podman
+
+`deploy/image.sh` makes an image of a commit, named after it (`BUILDER=podman` builds it there); `ALMANAC_IMAGE` in `deploy/.env` chooses it. Every service names its user, and
+none needs a capability, a mount or a namespace of its own.
+
 ## Update
 
 ```sh
 docker exec almanac-db pg_dump -U postgres -Fc almanac > local/backup/before-update.dump
-git pull && (cd web && npm ci && npm run build)
-docker compose -f deploy/compose.yml up -d --build --force-recreate
+git pull
+docker compose -f deploy/compose.yml up -d --build
 ```
 
 New tables are added by themselves. **Before updating Immich**, look at `SUPPORTED_VERSIONS` in `prototype/almanac/source/db.py`: with another version Almanac stops and

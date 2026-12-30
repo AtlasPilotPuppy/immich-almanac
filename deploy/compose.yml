@@ -4,12 +4,14 @@
 #   worker   holds the keys of the providers and of Immich. Never sees Immich's tables
 #   backup   a dump every night, restored once to see that it can be
 # Everything comes back by itself after a restart of the machine.
-# To run it as part of Immich's own stack instead, see with-immich.yml.
+# To run it as part of Immich's own stack instead, see with-immich.yml. To work on the code, see compose.dev.yml.
+# The code and the pages are in the image. Folders have to be there before the start: a missing one stops it, instead of starting with an empty one.
 name: almanac
 x-program: &program
-  build: .
-  image: almanac:local
+  build: {context: .., dockerfile: deploy/Dockerfile}
+  image: ${ALMANAC_IMAGE:-localhost/almanac:local}
   pull_policy: missing  # it is built here
+  user: "1000:1000"
   init: true
   read_only: true
   tmpfs: [/tmp]
@@ -17,7 +19,7 @@ x-program: &program
   security_opt: ["no-new-privileges:true"]
   restart: unless-stopped
   depends_on: [almanac-db]  # they wait for the tables themselves: a trouble here never holds up a stack this file is part of
-x-code: [&code_prototype "../prototype:/almanac/prototype:ro", &code_contracts "../contracts:/almanac/contracts:ro"]
+x-settings: &settings {type: bind, source: "${ALMANAC_SETTINGS:-../local/almanac.toml}", target: /almanac/local/almanac.toml, read_only: true, bind: {create_host_path: false}}
 x-own: &own "host=almanac-db user=almanac_app dbname=almanac password=${ALMANAC_DB_PASSWORD:?set by the secrets manager}"
 x-immich: &immich
   ALMANAC_DSN: *own
@@ -25,18 +27,16 @@ x-immich: &immich
   ALMANAC_IMMICH_URL: ${ALMANAC_IMMICH_URL:-http://immich-server:2283}
   ALMANAC_ML_URL: ${ALMANAC_ML_URL:-http://immich-machine-learning:3003}
 x-photos: &photos
-  - ../prototype:/almanac/prototype:ro
-  - ../contracts:/almanac/contracts:ro
-  - ../web/out:/almanac/web/out:ro
-  - ../local/almanac.toml:/almanac/local/almanac.toml:ro
-  - ../local/almanac-data:/almanac/local/almanac-data
-  - ../local/weather:/almanac/local/weather:ro
-  - ../eval/data/places:/almanac/eval/data/places:ro
+  - *settings
+  - {type: bind, source: "${ALMANAC_DATA:-../local/almanac-data}", target: /almanac/local/almanac-data, bind: {create_host_path: false}}
+  - {type: bind, source: "${ALMANAC_WEATHER:-../local/weather}", target: /almanac/local/weather, read_only: true, bind: {create_host_path: false}}
+  - {type: bind, source: "${ALMANAC_PLACES:-../eval/data/places}", target: /almanac/eval/data/places, read_only: true, bind: {create_host_path: false}}
   - ${IMMICH_FILES:?the folder Immich mounts as its upload folder}:${IMMICH_FILES}:ro  # previews only are read; path_map in almanac.toml names this folder
 services:
   almanac-db:
     container_name: almanac-db
-    image: postgres:19
+    image: docker.io/library/postgres:19
+    user: "999:999"  # postgres, in this image
     # Postgres expects a spinning disk and very little memory unless it is told otherwise. All of Almanac's tables fit into this.
     command: [postgres, -c, shared_buffers=256MB, -c, work_mem=16MB, -c, effective_cache_size=2GB, -c, random_page_cost=1.2, -c, jit=off, -c, wal_compression=on]
     environment:
@@ -55,7 +55,7 @@ services:
     command: [migrate]
     restart: on-failure
     environment: {ALMANAC_DSN: *own}
-    volumes: [*code_prototype, *code_contracts, "../local/almanac.toml:/almanac/local/almanac.toml:ro"]
+    volumes: [*settings]
     networks: [data]
   almanac-page:
     <<: *program
@@ -92,16 +92,14 @@ services:
       ALMANAC_SMTP: ${ALMANAC_SMTP:-}  # {"host", "port", "username", "password", "from", "secure"}: only for mail to guests
     extra_hosts: ["host.docker.internal:host-gateway"]
     volumes:
-      - *code_prototype
-      - *code_contracts
-      - ../local/almanac.toml:/almanac/local/almanac.toml:ro
-      - ../local/almanac-data/sheets:/almanac/local/almanac-data/sheets:ro
-      - ../local/almanac-data/score:/almanac/local/almanac-data/score:ro
+      - *settings
+      - {type: bind, source: "${ALMANAC_DATA:-../local/almanac-data}/sheets", target: /almanac/local/almanac-data/sheets, read_only: true, bind: {create_host_path: false}}
+      - {type: bind, source: "${ALMANAC_DATA:-../local/almanac-data}/score", target: /almanac/local/almanac-data/score, read_only: true, bind: {create_host_path: false}}
     mem_limit: 2g
     networks: [data, worker]
   almanac-backup:
     container_name: almanac-backup
-    image: postgres:19
+    image: docker.io/library/postgres:19
     init: true
     entrypoint: [bash, /backup.sh]
     environment: {PGHOST: almanac-db, PGUSER: postgres, PGPASSWORD: "${ALMANAC_DB_ADMIN_PASSWORD}", KEEP: "${ALMANAC_BACKUPS_KEPT:-14}"}

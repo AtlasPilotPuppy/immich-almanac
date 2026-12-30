@@ -39,10 +39,14 @@ ALWAYS = {"Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
 NEVER, ASK, WHILE, EVER = "no-store", "private, no-cache", "private, max-age=300", "public, max-age=31536000, immutable"
 MOST = 400_000  # bytes somebody may send
 SILENT = "The database did not answer. Please try again."
+# What Immich trusts by itself too: a proxy on this machine or in a network of containers. Under rootless Podman no narrower rule holds, as
+# whoever comes through a published port has the container's own address.
+PRIVATE = [ipaddress.ip_network(n) for n in ("127.0.0.0/8", "::1/128", "169.254.0.0/16", "fe80::/10", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")]
 
 
 def place(peer: str, told: list[str], proxy: str | None) -> str:
-    """The address somebody comes from. If it is our proxy that asks, then what the proxy added at the very end; what stands before could be made up."""
+    """The address somebody comes from. If it is our proxy that asks, then what the proxy added at the very end; what stands before could be made up.
+    proxy: an address, a network, or "private". Only the brake on wrong passwords asks for this: nobody is signed in by it."""
     def read(text: str):
         text = text.strip()
         if text.startswith("["):  # [address]:port
@@ -53,7 +57,8 @@ def place(peer: str, told: list[str], proxy: str | None) -> str:
         return getattr(ip, "ipv4_mapped", None) or ip
     try:
         ip = read(peer)
-        if proxy and told and (net := ipaddress.ip_network(proxy, strict=False)).version == ip.version and ip in net:
+        ours = PRIVATE if proxy == "private" else [ipaddress.ip_network(proxy, strict=False)] if proxy else []
+        if told and any(net.version == ip.version and ip in net for net in ours):
             ip = read(",".join(told).rsplit(",", 1)[-1])
         return str(ipaddress.ip_network((ip, 64), strict=False)) if ip.version == 6 else str(ip)  # one household has a whole /64
     except ValueError:
