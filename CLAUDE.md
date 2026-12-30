@@ -29,12 +29,73 @@ few paid model calls on contact sheets, then a person says yes. It keeps up by i
 | `contracts/` | migrations, prompts, thresholds, lists of activities and festivals: shared with a later Rust port |
 | `web/` | the pages: Next.js as plain files, shadcn/ui, Recharts, SWR |
 | `deploy/`, `deploy/testbed/` | compose files, database roles; the throwaway Immich and the probes |
-| `docs/` | `architecture.md` how it fits together, `console.md` each page, `data-model.md` each table, `pipeline/` a spec for each stage, `decisions/` why, `research/` what we know of Immich, `roadmap.md` what is open |
+| `docs/` | see the next table |
 
-Processes meet only in the `almanac` schema: jobs in `job`, writes to Immich in `change` and `written`, paid calls in `model_call`.
+## Which doc to read
+Read the one for your part, not all of them. The code wins over a spec that says less; then fix the spec.
+
+| You work on | Read |
+|---|---|
+| anything for the first time | `docs/architecture.md`, then `docs/walkthrough.md`: one photo from Immich to its caption |
+| tables, queries | `docs/data-model.md`; skill `almanac-schema` |
+| a page, a setting, a run, credits | `docs/console.md`; skill `almanac-web` |
+| moments, trips, big days | `docs/pipeline/moments-and-trips.md`; several people on one trip: `shared-trips.md`, `docs/decisions/0005-shared-pools.md` |
+| stacks; scores and worth; stars; print picks | `docs/pipeline/`: `similarity-and-stacking.md`, `quality-gate.md`, `ratings.md`, `print-and-frame.md` |
+| people and places, the knowledge graph | `docs/pipeline/people-and-place-index.md`, `docs/research/knowledge-graphs.md` |
+| what makes a photo good, and what can be measured | `docs/research/photo-judging.md`, `quality-signals.md` |
+| captions, voices, the judge | `docs/pipeline/captions.md` |
+| which model does what, prices, batches | `docs/pipeline/cloud-tiers.md`, `docs/costs.md`, `docs/benchmark.md`, `docs/decisions/0003-provider-neutral-models.md`, `0004-models-per-task.md`; providers: `docs/research/{fireworks,decision-models,model-selection}.md` |
+| reading or writing Immich | `docs/research/immich-api.md`, `immich-capabilities.md`, `docs/decisions/0002-two-write-backends.md`; skill `almanac-immich` |
+| guests, albums for everybody, the map | `docs/plan-sharing-and-map.md` |
+| what may be seen, sent or stored | `docs/security-privacy.md` |
+| install, update, proxy, Podman | `docs/install.md`; skill `almanac-deploy` |
+| setup, tests, probes | `docs/development.md`; skill `almanac-test` |
+| something others may have built already | `docs/research/prior-art.md`, `immich-power-tools.md`; mind the licences |
+| what is open or was put off | `docs/roadmap.md`, `docs/requirements.md` |
+
+Not built yet, only specs: `highlights-and-recaps.md`, `history-correction.md`. Kept as history: `docs/architecture-review.md` (before the first paid run), `docs/decisions/0001-own-schema.md` (replaced).
+
+## Architecture to keep
+```
+Immich's Postgres --reads--> runner, page --> schema almanac <-- worker --> model providers, Immich's REST API
+```
+- **Three processes, split by what they may touch.** The page writes down what people decide, the runner sorts and plans, the worker acts and checks again first. Do not
+  give one what belongs to another: no provider keys in page or runner, no tables of Immich in the worker. Exceptions are settings that are off by default (`db_write`, `map_url`).
+- **They meet only in Almanac's own Postgres**: jobs in `job`, writes to Immich in `change` and `written`, paid calls in `model_call`. No calls between them, no second queue,
+  no Redis. A stage reads and writes tables, so it can run again, or be written anew, alone.
+- **Cheap before dear**: free local work, one best photo of a stack, small sheets, small models, and the large model only for special trips. A new step says where it stands in that order.
+- **What Python and a later Rust share is in `contracts/`**: migrations, prompts, thresholds. Do not bury a threshold or a prompt in code.
+- The pages are plain files made by `next build`; there is no Next server, so no ISR, server actions or route handlers. Everything alive comes from `/api` through SWR.
+- A decision that changes one of these gets a short file in `docs/decisions/`.
+
+## Keeping it quick
+The reasons and what was measured: "Speed" and "What Rust would gain" in `docs/architecture.md`. Use what is there before you build something:
+
+| Need | Use |
+|---|---|
+| a database connection in the page | the pool, `lines.py` (`Lines`); never one opened by hand for a request |
+| the same rows twice in one sort or answer | `ImmichDB.once()` and `kept()` in `source/db.py`, `Kept` in `lines.py` |
+| to know whether anything changed | `states()`, `album_states()` and `watch.Now`: one question for everybody, then only the groups it touches |
+| an answer that is slow and often asked | its name in `SLOW` (`web/__init__.py`); it is kept until a table changes |
+| a long list | a page at a time: `Site.listed` on the server, `usePages` and `More` in `web/` |
+| small pictures, contact sheets, "can this file be opened" | `web/small.py`; `sheets.keep` and `kept`; `sheets.Files` |
+| more work at once | more jobs in `job`; idle workers wait at `worker.Door` instead of each asking |
+
+- **Ask once for many** (`= ANY(%s)`), never once for each photo. **Write only rows that differ**: a second sort of the same photos writes nothing.
+- One new photo costs its own trip, not the library. A sort of everything happens once a night, or after `RULES` was raised.
+- **Idle means idle**: no short polling, and what a sort read is let go of afterwards (`Pipeline.rest`). Whole libraries stay in memory for minutes, not for good.
+- An index in `almanac` for what is asked often. Never one in Immich's tables.
+- In `web/`: charts, maps and what is further down come with `next/dynamic`; a change shows at once and is saved behind it.
+- **Measure before and after**, on the test copy with as many photos as a real library: time, rows written (`pg_stat_user_tables`), `EXPLAIN (ANALYZE, BUFFERS)`, and that the result is the same.
+  Say in the commit message what it gained. No gain worth it: leave the simpler code.
+
+## Where it runs
+A running Almanac is a built image of a commit (`deploy/image.sh`), with its settings and data elsewhere. Nothing is mounted from this folder, so a change here is not live
+until its owner switches to a new image: skill `almanac-deploy`. What is particular to the installation on this machine is in a file that is never committed; read it
+before you touch or explain what runs: @local/deployment.md
 
 ## How to work here
-1. Read the spec or doc of the part first. If code and doc disagree, say so and fix one of them.
+1. Read the doc of the part first. If code and doc disagree, say so and fix one of them.
 2. Look for what exists: a standard library or component before writing one, an index or one better query before a cache.
 3. Test on what can go wrong: twice in a row, cut off halfway, two people at once, a photo that is gone.
 4. Anything that relies on how Immich behaves is **probed on a real one** in the testbed. Its docs and a stand-in in a test do not show races.
@@ -44,6 +105,7 @@ Skills in `.claude/skills` hold the steps: `almanac-test`, `almanac-immich`, `al
 `almanac-diagnose`. Read the one that fits before you start.
 
 ```sh
+uv sync --all-packages                       # the Python environment, in .venv; never pip or venv by hand
 deploy/testbed/suite.sh                      # everything, in parallel, about 90 s
 deploy/testbed/suite.sh prototype/tests/test_heard.py
 (cd web && npx tsc --noEmit && npx eslint app components lib && npm run build)   # not beside the suite: too much for one machine

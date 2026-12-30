@@ -93,6 +93,9 @@ git pull
 docker compose -f deploy/compose.yml up -d --build
 ```
 
+To be able to go back, give each version its own image: `deploy/image.sh` prints its name, `ALMANAC_IMAGE` in `deploy/.env` chooses it, and then `up -d` without `--build`. Going back is
+the name before in that line, and `up -d` again. Newer tables do not disturb an older version. A restart alone never brings new code.
+
 New tables are added by themselves. **Before updating Immich**, look at `SUPPORTED_VERSIONS` in `prototype/almanac/source/db.py`: with another version Almanac stops and
 says so, and goes on once it knows that version.
 
